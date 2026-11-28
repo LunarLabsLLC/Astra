@@ -3,10 +3,18 @@ use zeroize::Zeroizing;
 
 use crate::{Algorithm, Digits, Period, Secret};
 
-pub const MAX_URI_LEN: usize = 2048;
+pub const MAX_URI_LEN: usize = 4096;
 pub const MAX_TEXT_LEN: usize = 256;
 
 const SCHEME: &str = "otpauth://";
+const MAX_SERIALIZED_LEN: usize = SCHEME.len()
+    + "hotp/".len()
+    + 3 * 3 * MAX_TEXT_LEN
+    + ":?secret=&issuer=&algorithm=SHA512&digits=10&counter=".len()
+    + Secret::MAX_LEN.div_ceil(5) * 8
+    + u64::MAX.ilog10() as usize
+    + 1;
+const _: () = assert!(MAX_SERIALIZED_LEN <= MAX_URI_LEN);
 const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
@@ -169,7 +177,9 @@ impl OtpUri {
     }
 
     pub fn to_uri(&self) -> Zeroizing<String> {
-        let mut uri = Zeroizing::new(String::from(SCHEME));
+        let mut uri = Zeroizing::new(String::with_capacity(MAX_SERIALIZED_LEN));
+        let capacity = uri.capacity();
+        uri.push_str(SCHEME);
         uri.push_str(match self.kind {
             OtpKind::Totp { .. } => "totp/",
             OtpKind::Hotp { .. } => "hotp/",
@@ -199,6 +209,7 @@ impl OtpUri {
                 uri.push_str(&counter.to_string());
             }
         }
+        debug_assert_eq!(uri.capacity(), capacity);
         uri
     }
 

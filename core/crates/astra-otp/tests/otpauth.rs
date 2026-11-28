@@ -151,3 +151,28 @@ proptest! {
         let _ = OtpUri::parse(&format!("otpauth://hotp/a?secret=GEZDGNBVGY3TQOJQGEZA&{tail}"));
     }
 }
+
+#[test]
+fn the_largest_accepted_entry_serializes_within_the_uri_limit() {
+    let longest = "!".repeat(astra_otp::MAX_TEXT_LEN);
+    let entry = OtpUri::new(
+        OtpKind::Hotp { counter: u64::MAX },
+        Secret::from_bytes(vec![0xff; Secret::MAX_LEN]).unwrap(),
+        Algorithm::Sha512,
+        Digits::new(Digits::MAX).unwrap(),
+        Some(longest.clone()),
+        longest,
+    )
+    .unwrap();
+    let uri = entry.to_uri();
+    assert!(uri.len() <= astra_otp::MAX_URI_LEN);
+    assert!(OtpUri::parse(&uri).unwrap() == entry);
+}
+
+#[test]
+fn a_short_import_with_long_text_round_trips() {
+    let longest = "!".repeat(astra_otp::MAX_TEXT_LEN);
+    let uri = format!("otpauth://totp/{longest}:{longest}?secret=GEZDGNBVGY3TQOJQ");
+    let parsed = OtpUri::parse(&uri).unwrap();
+    assert!(OtpUri::parse(&parsed.to_uri()).unwrap() == parsed);
+}
