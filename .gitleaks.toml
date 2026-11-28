@@ -14,3 +14,9 @@ description = "RFC 4226 and RFC 6238 public test seed 12345678901234567890 in ba
 paths = ['''^(spec/vectors/otp/otpauth\.json|core/fuzz/seeds/otpauth_parse/[^/]+)$''']
 regexes = ['''(?i)GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ''']
 condition = "AND"
+
+[[allowlists]]
+description = "hex keys in published test vectors, derived from fixed public test inputs and never used outside tests; owner engineering, no ticket, review by 2027-05-28"
+paths = ['''^spec/vectors/(crypto|vault)/[a-z0-9-]+\.json$''']
+regexes = ['''^[0-9a-f]{32,128}$''']
+condition = "AND"
