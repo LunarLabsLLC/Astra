@@ -1,0 +1,62 @@
+# Roadmap
+
+Astra is in the planning phase. Nothing is implemented, so every item below is a plan. Phases and priorities come from the product requirements draft (v0.1) and are proposals until a maintainer approves them. No dates are set.
+
+Phases are build stages. A release is cut only when the phase 6 gate passes.
+
+## Phases
+
+| Phase | Name | Status | Scope | Exit criteria |
+| --- | --- | --- | --- | --- |
+| 0 | Discovery | In progress | Product requirements, competitor matrix, user interviews, threat model draft, stack decision proposed | Maintainers approve product direction. Open questions have owners and dates. The stack decision is recorded |
+| 1 | Design | Not started | Identity, design system, tokens, flows for add, import, backup, recovery, lock and approval. Accessibility annotations. Reference-device list and provisional performance targets | Maintainers approve the visual identity. Engineering reviews security-sensitive flows |
+| 2 | Security foundation | Not started | Final threat model, key and vault design, cryptographic library review, CI scanning, signed-release pipeline, repository skeleton | Threat model reviewed. Stack decision approved. A test build produces signed artifacts and an SBOM |
+| 3 | Core authenticator | Not started | One-time codes, entry management, import and export, vault, app lock on iOS, Android and Linux | Every requirement assigned to phase 3 is met |
+| 4 | Sync and recovery | Not started | Encrypted backup, recovery secret, end-to-end sync, self-hosted service, device list | Every requirement assigned to phase 4 is met. Engineering review of sync is complete |
+| 5 | Advanced authentication | Not started | Approval protocol with number matching, passkey provider, optional Halo integration, published specs and reference verifier, macOS and Windows, widgets and tray | Every requirement assigned to phase 5 is met |
+| 6 | Production readiness | Not started | Independent audit, accessibility audit, performance tuning, store submission, signed releases, SBOM, docs, disclosure process, beta | Audit report published. Zero open WCAG 2.2 AA failures. Every P0 criterion re-run. Maintainers approve the release |
+
+The requirement-to-phase table is in section 10.1 of the product requirements. The product requirements, ADRs and other documents named here are in `docs/`, which is kept local.
+
+### Phase 0 today
+
+What exists, all as drafts or proposals:
+
+- product requirements, draft v0.1
+- competitor matrix, draft v0.1
+- preliminary threat model with an engineering review section
+- architecture overview, proposal
+- ADR 0001 (technology stack) and ADR 0002 (cryptography), both Accepted 2026-11-28
+- platform restrictions research, preliminary
+- a proposed design direction and tokens, not approved
+
+Not found in the documents: a record of user interviews, owners and dates for the open questions, and maintainer approval of product direction. Phase 0 cannot exit without them.
+
+## Decisions waiting for approval
+
+Each of these needs a maintainer before it binds.
+
+| Decision | State | Needed by |
+| --- | --- | --- |
+| Technology stack (ADR 0001) | Accepted 2026-11-28. Five spikes still gate it; a failed spike reopens that choice: the iOS extension, the Android credential provider, the Windows plugin authenticator, the Linux desktop app on Wayland and X11, and reproducible core builds | Recorded in phase 0, approved by the end of phase 2 |
+| Cryptography (ADR 0002) | Accepted 2026-11-28: RustCrypto and dalek primary, libsodium fallback for unaudited crates. An external cryptography review before 1.0 | Approval and an external cryptography review before any release (ADR 0002). Library review is phase 2 scope |
+| Visual identity | A direction and tokens are proposed and not approved | End of phase 1 |
+| iOS background push against SLF-05 | Decided 2026-11-28: operator opt-in exception to SLF-05, off by default; default self-hosted installs show requests when the app opens | Done |
+| Push gateway: multi-app or separate instance | Agreed with Halo 2026-11-28: separate `astra-push` deployment of the HaloPush code, one reviewed PR for env-selected event sets, per-server send-only credentials. Astra never uses Halo's push credentials | Phase 5 |
+| Sign-in approvals in Astra, access-request approvals in the Halo app | Decided 2026-11-28. Sign-in approvals use the Astra protocol. Governance and admin approvals stay in the Halo app | No date set. Related PRD questions OQ-6 and OQ-13 are due in phase 1 |
+| External audit: vendor, scope and budget | Approved in principle 2026-11-28; vendor, scope and budget not chosen. Astra will not be called audited before a report is published | Phase 2 (PRD question OQ-7) |
+| License | Private and proprietary for now (owner, 2026-11-28). Revisit if any part is opened up, including whether the sync service shares a license | Before any public release (PRD question OQ-5) |
+| Minimum OS versions | Accepted 2026-11-28: iOS and iPadOS 18, macOS 14, Android 9 (14 for passkeys), Windows 11, and Linux distributions with GNOME 48 or Plasma 6 for global shortcuts | Phase 1 (PRD question OQ-11) |
+
+Also open and due at phase 0 exit:
+
+- whether the first public release waits for phase 5, or ships the P0 scope only (OQ-1)
+- whether Scala Studios runs a hosted sync service, or self-hosting is the only route at launch (OQ-2)
+
+The engineering review of the threat model also proposes a configurable hold on device-less restore with the Recovery Key. The review says it limits a stolen printed Recovery Key without adding any server-side recovery path. Accepted 2026-11-28 and folded into threat model T16.
+
+## What this roadmap does not promise
+
+- No date, version number or store availability.
+- No claim that any feature works, is hardware-backed, is end-to-end encrypted or has been audited.
+- No commitment to P2 items, which are unscheduled.

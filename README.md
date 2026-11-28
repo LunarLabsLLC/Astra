@@ -2,4 +2,45 @@
 
 # Astra
 
-Created in [T3 Code](https://t3.codes).
+Your identity. Without boundaries.
+
+Astra will be a privacy-first authenticator by Scala Studios. It will generate one-time codes, move accounts in and out through documented import and export, sync between devices without letting the sync service read their contents, and offer an open sign-in approval flow with number matching. It will work fully with no account, no network and no Scala Studios service.
+
+> [!IMPORTANT]
+> **Status: planning, nothing implemented yet.** This repository has no application code, no build and no release. Every feature on this page is a plan. Nothing here is audited, and no key protection is claimed until code, tests and a report prove it.
+
+## Planned platforms
+
+iOS, iPadOS, macOS, Android, Windows and Linux. The first release scope is proposed as iOS, Android and Linux with local use, backup, recovery and sync (phases 2 to 4 in the [roadmap](ROADMAP.md)). macOS, Windows, approvals, passkeys and Halo integration come later. The scope is not approved.
+
+## Principles
+
+- **Works without any account.** The plan is that adding, generating, backing up and exporting codes needs no account, no network and no Scala Studios service.
+- **Halo is optional.** Halo integration adds features and removes none. Every core feature has to pass with Halo absent.
+- **Zero-knowledge sync.** Sync and self-hosted servers are planned to hold only encrypted data and public keys, never seeds or vault keys.
+- **Honest claims.** Astra will not say "audited", "hardware-backed" or "end-to-end encrypted" until code, tests and a published report support it.
+- **Open and portable.** Formats and protocols are planned to be documented so people can leave.
+- **No telemetry.** The plan is that secrets and vault data never reach logs, analytics or crash reports.
+
+## Documentation
+
+The design documents live in `docs/`. That folder is currently kept local and is not pushed to the repository, so the links below work only in a checkout that has it.
+
+- [docs/README.md](docs/README.md): index of every document and its status
+- [Product requirements](docs/product/prd.md)
+- [Architecture overview](docs/architecture/overview.md)
+- [Threat model](docs/security/threat-model.md)
+- [ADR 0001: technology stack](docs/adr/0001-technology-stack.md) (Accepted)
+- [ADR 0002: cryptography](docs/adr/0002-cryptography.md) (Accepted)
+
+In the repository:
+
+- [ROADMAP.md](ROADMAP.md): phases and decisions waiting for approval
+- [SECURITY.md](SECURITY.md): how to report a vulnerability
+- [CONTRIBUTING.md](CONTRIBUTING.md): conventions for changes
+
+## License
+
+Private and proprietary. Copyright Scala Studios. No license is granted to use, copy or distribute this code. A license will be chosen if that changes.
+
+Astra is developed, published and copyrighted by Scala Studios.
