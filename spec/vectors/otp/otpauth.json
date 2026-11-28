@@ -1,0 +1,190 @@
+{
+  "description": "otpauth:// parsing; canonical is the serializer output for the parsed entry",
+  "valid": [
+    {
+      "uri": "otpauth://totp/Example:alice@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example",
+      "kind": "totp",
+      "period": 30,
+      "algorithm": "SHA1",
+      "digits": 6,
+      "issuer": "Example",
+      "account": "alice@example.com",
+      "secret_hex": "3132333435363738393031323334353637383930",
+      "canonical": "otpauth://totp/Example:alice%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example&algorithm=SHA1&digits=6&period=30"
+    },
+    {
+      "uri": "otpauth://totp/ACME%20Co:john.doe%40email.com?secret=gezdgnbvgy3tqojqgezdgnbvgy3tqojq&issuer=ACME%20Co&algorithm=sha256&digits=8&period=60",
+      "kind": "totp",
+      "period": 60,
+      "algorithm": "SHA256",
+      "digits": 8,
+      "issuer": "ACME Co",
+      "account": "john.doe@email.com",
+      "secret_hex": "3132333435363738393031323334353637383930",
+      "canonical": "otpauth://totp/ACME%20Co:john.doe%40email.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=ACME%20Co&algorithm=SHA256&digits=8&period=60"
+    },
+    {
+      "uri": "otpauth://hotp/bob?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=42&digits=10&algorithm=SHA512",
+      "kind": "hotp",
+      "counter": 42,
+      "algorithm": "SHA512",
+      "digits": 10,
+      "issuer": null,
+      "account": "bob",
+      "secret_hex": "3132333435363738393031323334353637383930",
+      "canonical": "otpauth://hotp/bob?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA512&digits=10&counter=42"
+    },
+    {
+      "uri": "OTPAUTH://TOTP/Example%3A%20alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ====&image=https%3A%2F%2Fexample.com%2Fi.png",
+      "kind": "totp",
+      "period": 30,
+      "algorithm": "SHA1",
+      "digits": 6,
+      "issuer": "Example",
+      "account": "alice",
+      "secret_hex": "3132333435363738393031323334353637383930",
+      "canonical": "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example&algorithm=SHA1&digits=6&period=30"
+    },
+    {
+      "uri": "otpauth://totp/%E6%97%A5%E6%9C%AC:%C3%BCser?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "kind": "totp",
+      "period": 30,
+      "algorithm": "SHA1",
+      "digits": 6,
+      "issuer": "日本",
+      "account": "üser",
+      "secret_hex": "3132333435363738393031323334353637383930",
+      "canonical": "otpauth://totp/%E6%97%A5%E6%9C%AC:%C3%BCser?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=%E6%97%A5%E6%9C%AC&algorithm=SHA1&digits=6&period=30"
+    }
+  ],
+  "invalid": [
+    {
+      "uri": "https://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_scheme"
+    },
+    {
+      "uri": "otpauth://motp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_type"
+    },
+    {
+      "uri": "otpauth://totp/a",
+      "error": "missing_query"
+    },
+    {
+      "uri": "otpauth://totp/a?issuer=x",
+      "error": "missing_secret"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=AAAA",
+      "error": "invalid_secret"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=ABC1DEFG",
+      "error": "invalid_secret"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "error": "invalid_secret"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "duplicate_parameter"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=6&digits=8",
+      "error": "duplicate_parameter"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=MD5",
+      "error": "invalid_algorithm"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=5",
+      "error": "invalid_digits"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=11",
+      "error": "invalid_digits"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=-6",
+      "error": "invalid_digits"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&period=0",
+      "error": "invalid_period"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&period=9",
+      "error": "invalid_period"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&period=301",
+      "error": "invalid_period"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=1",
+      "error": "parameter_not_allowed"
+    },
+    {
+      "uri": "otpauth://hotp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "missing_counter"
+    },
+    {
+      "uri": "otpauth://hotp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=1&period=30",
+      "error": "parameter_not_allowed"
+    },
+    {
+      "uri": "otpauth://hotp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=18446744073709551616",
+      "error": "invalid_counter"
+    },
+    {
+      "uri": "otpauth://totp/Evil:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example",
+      "error": "issuer_mismatch"
+    },
+    {
+      "uri": "otpauth://totp/a:b:c?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text"
+    },
+    {
+      "uri": "otpauth://totp/a%0Ab?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=a%3Ab",
+      "error": "invalid_text"
+    },
+    {
+      "uri": "otpauth://totp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text"
+    },
+    {
+      "uri": "otpauth://totp/Example:?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "missing_account"
+    },
+    {
+      "uri": "otpauth://totp/a%zz?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_encoding"
+    },
+    {
+      "uri": "otpauth://totp/a%FF?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_encoding"
+    },
+    {
+      "uri": "otpauth://totp/a b?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_character"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ#frag",
+      "error": "invalid_character"
+    },
+    {
+      "uri": "otpauth://totp/ä?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_character"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&x=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "error": "too_long"
+    }
+  ]
+}
