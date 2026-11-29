@@ -241,7 +241,20 @@ impl BackupContents {
                         .collect::<Result<_, VaultError>>()?,
                 })
             })
-            .collect::<Result<_, VaultError>>()?;
+            .collect::<Result<Vec<BackupVault>, VaultError>>()?;
+        let mut vault_ids = BTreeSet::new();
+        for vault in &vaults {
+            let mut items = BTreeSet::new();
+            let unique_items = vault
+                .folders
+                .iter()
+                .map(|(id, _)| id)
+                .chain(vault.entries.iter().map(|(id, _)| id))
+                .all(|id| items.insert(*id));
+            if !vault_ids.insert(vault.id) || !unique_items {
+                return Err(VaultError::InvalidField);
+            }
+        }
         Ok(Self {
             personal: VaultId(wire.personal.into_array()),
             vaults,
@@ -349,12 +362,16 @@ impl VaultStore {
             favourite_positions.insert((index, id), next_favourite);
             next_favourite = next_position(next_favourite)?;
         }
+        let mut targets = BTreeSet::new();
         for (index, backup) in contents.vaults.iter().enumerate() {
             let target = if backup.id == contents.personal {
                 self.personal_vault()
             } else {
                 backup.id
             };
+            if !targets.insert(target) {
+                return Err(VaultError::InvalidField);
+            }
             let existing = self.vaults.get(&target);
             if existing.is_some_and(|state| state.vault.kind() != VaultKind::Personal) {
                 continue;
@@ -1109,5 +1126,98 @@ mod review_regressions {
             after_last([3, u64::MAX].into_iter()).err(),
             Some(VaultError::InvalidField)
         );
+    }
+
+    fn vault(
+        id: VaultId,
+        folders: Vec<(ItemId, Folder)>,
+        entries: Vec<(ItemId, Entry)>,
+    ) -> BackupVault {
+        BackupVault {
+            id,
+            vault: Vault::new(VaultKind::Personal, "Vault".to_owned(), 0).unwrap(),
+            folders,
+            entries,
+        }
+    }
+
+    #[test]
+    fn duplicate_vault_or_item_ids_in_backup_contents_are_rejected() {
+        let entry = || Entry::new(otp("luna", b"12345678901234567890"), 1);
+        let (first, second) = (VaultId([1; ID_LEN]), VaultId([2; ID_LEN]));
+        let item = ItemId([3; ID_LEN]);
+        let cases = [
+            vec![
+                vault(first, Vec::new(), Vec::new()),
+                vault(first, Vec::new(), Vec::new()),
+            ],
+            vec![vault(
+                first,
+                Vec::new(),
+                vec![(item, entry()), (item, entry())],
+            )],
+            vec![vault(
+                first,
+                vec![(item, folder("Work", None))],
+                vec![(item, entry())],
+            )],
+            vec![vault(
+                first,
+                vec![(item, folder("Work", None)), (item, folder("Home", None))],
+                Vec::new(),
+            )],
+        ];
+        for vaults in cases {
+            let encoded = BackupContents {
+                personal: first,
+                vaults,
+            }
+            .to_cbor();
+            assert_eq!(
+                BackupContents::from_cbor(&encoded).err(),
+                Some(VaultError::InvalidField)
+            );
+        }
+        let distinct = BackupContents {
+            personal: first,
+            vaults: vec![
+                vault(first, Vec::new(), vec![(item, entry())]),
+                vault(second, Vec::new(), vec![(item, entry())]),
+            ],
+        }
+        .to_cbor();
+        assert!(BackupContents::from_cbor(&distinct).is_ok());
+    }
+
+    #[test]
+    fn two_backup_vaults_mapping_to_one_target_refuse_the_restore() {
+        let mut fixture = fixture();
+        let personal = fixture.store.personal_vault();
+        let backup = BackupContents {
+            personal: VaultId([1; ID_LEN]),
+            vaults: vec![
+                vault(
+                    VaultId([1; ID_LEN]),
+                    Vec::new(),
+                    vec![(
+                        ItemId([4; ID_LEN]),
+                        Entry::new(otp("one", b"12345678901234567890"), 1),
+                    )],
+                ),
+                vault(
+                    personal,
+                    Vec::new(),
+                    vec![(
+                        ItemId([5; ID_LEN]),
+                        Entry::new(otp("two", b"abcdefghijabcdefghij"), 1),
+                    )],
+                ),
+            ],
+        };
+        assert_eq!(
+            fixture.store.restore_backup(&backup).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert!(fixture.store.entries(personal).unwrap().is_empty());
     }
 }
