@@ -1,5 +1,5 @@
 {
-  "confirmed_by": "SHA-256 of each body and every Ed25519 signature checked with the Python cryptography package; the CBOR layout comes from the Rust core",
+  "confirmed_by": "SHA-256 of each body and every Ed25519 signature checked with the Python cryptography package; every body and entry rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the public keys, the recovery id and the signatures from this file",
   "description": "Account registry entries: deterministic CBOR {body: bstr(entry_body), sigs: [ed25519]}; entry_body is {v, seq, body, prev, type, epoch, signer, account}; prev is SHA-256 of the previous entry_body; each signature covers \"astra/v1/registry-entry\" || entry_body",
   "entries": [
     {

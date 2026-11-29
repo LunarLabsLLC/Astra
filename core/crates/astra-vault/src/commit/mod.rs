@@ -740,7 +740,7 @@ mod tests {
         };
         json!({
             "description": "Vault commits: deterministic CBOR {sig, body: bstr(commit_body)}; the signature covers \"astra/v1/vault-commit\" || commit_body; prev is SHA-256 of the previous commit_body; records.digest is SHA-256 of the record-set preimage, the CBOR array [\"astra/v1/record-set\", vault, epoch, [leaf...]] with leaves {env?, key?, item, live, version} sorted by item",
-            "confirmed_by": "SHA-256 of the preimage and of each body, and every Ed25519 signature, checked with the Python cryptography package; the CBOR layout comes from the Rust core",
+            "confirmed_by": "SHA-256 of the preimage and of each body, and every Ed25519 signature, checked with the Python cryptography package; the preimage, every body and commit rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the signatures, the meta ciphertext and the wrapped vault key from this file",
             "vault_id_hex": hex::encode(VAULT.0),
             "vault_key_hex": hex::encode([0x42u8; KEY_LEN]),
             "user_key_hex": hex::encode([0x55u8; KEY_LEN]),

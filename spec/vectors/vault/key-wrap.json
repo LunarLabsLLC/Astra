@@ -1,6 +1,6 @@
 {
   "description": "Wrapped keys: deterministic CBOR {v, ct, nonce, suite}; ct is XChaCha20-Poly1305 of the 32-byte key under HKDF-SHA-256(wrapping key, \"astra/v1/key-wrap\"); aad is the deterministic CBOR map {v, kid?, item?, kind, salt?, label, store?, suite, vault?, argon2?, device?, generation?} naming what is wrapped",
-  "confirmed_by": "cbor2 canonical encoding; XChaCha20-Poly1305 from libsodium (PyNaCl); HKDF from the Python standard library",
+  "confirmed_by": "cbor2 canonical encoding; XChaCha20-Poly1305 from libsodium (PyNaCl); HKDF from the Python standard library; every aad, including account-state and account-keyring, rebuilt by the standard-library CBOR encoder in spec/tools/check_vectors.py",
   "wrapping_key_hex": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
   "key_hex": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
   "nonce_hex": "505152535455565758595a5b5c5d5e5f6061626364656667",

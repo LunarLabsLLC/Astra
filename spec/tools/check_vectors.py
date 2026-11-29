@@ -1,0 +1,277 @@
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+VECTORS = Path(__file__).resolve().parents[1] / "vectors" / "vault"
+
+
+def head(major, value):
+    if value < 24:
+        return bytes([major << 5 | value])
+    for extra, size in ((24, 1), (25, 2), (26, 4), (27, 8)):
+        if value < 1 << (8 * size):
+            return bytes([major << 5 | extra]) + value.to_bytes(size, "big")
+    raise ValueError("integer too large")
+
+
+def encode(value):
+    if isinstance(value, bool):
+        return b"\xf5" if value else b"\xf4"
+    if isinstance(value, int):
+        return head(0, value) if value >= 0 else head(1, -1 - value)
+    if isinstance(value, bytes):
+        return head(2, len(value)) + value
+    if isinstance(value, str):
+        data = value.encode()
+        return head(3, len(data)) + data
+    if isinstance(value, list):
+        return head(4, len(value)) + b"".join(encode(item) for item in value)
+    if isinstance(value, dict):
+        pairs = sorted((encode(key), encode(item)) for key, item in value.items())
+        if len({key for key, _ in pairs}) != len(pairs):
+            raise ValueError("duplicate map key")
+        return head(5, len(pairs)) + b"".join(key + item for key, item in pairs)
+    raise TypeError(type(value))
+
+
+def decode(data):
+    value, end = decode_at(data, 0)
+    if end != len(data):
+        raise ValueError("trailing bytes")
+    return value
+
+
+def decode_at(data, at):
+    major, info = data[at] >> 5, data[at] & 31
+    at += 1
+    if major == 7:
+        simple = {20: False, 21: True}
+        if info not in simple:
+            raise ValueError("unsupported simple value")
+        return simple[info], at
+    if info < 24:
+        length = info
+    elif info <= 27:
+        size = 1 << (info - 24)
+        length = int.from_bytes(data[at : at + size], "big")
+        at += size
+    else:
+        raise ValueError("indefinite length")
+    if major == 0:
+        return length, at
+    if major == 1:
+        return -1 - length, at
+    if major in (2, 3):
+        chunk = data[at : at + length]
+        if len(chunk) != length:
+            raise ValueError("short string")
+        return (chunk if major == 2 else chunk.decode()), at + length
+    if major == 4:
+        items = []
+        for _ in range(length):
+            item, at = decode_at(data, at)
+            items.append(item)
+        return items, at
+    if major == 5:
+        entries = {}
+        for _ in range(length):
+            key, at = decode_at(data, at)
+            entries[key], at = decode_at(data, at)
+        return entries, at
+    raise ValueError("unsupported major type")
+
+
+def load(name):
+    return json.loads((VECTORS / name).read_text())
+
+
+def unhex(text):
+    return bytes.fromhex(text)
+
+
+def sha256(data):
+    return hashlib.sha256(data).digest()
+
+
+failures = []
+
+
+def expect(name, built, stored):
+    if built != stored:
+        failures.append(name)
+
+
+def canonical(name, data):
+    try:
+        expect(name, encode(decode(data)), data)
+    except (ValueError, TypeError, UnicodeDecodeError, IndexError):
+        failures.append(name)
+
+
+def check_registry():
+    vectors = load("registry.json")
+    keys = vectors["keys"]
+    account = bytes([0x0A] * 16)
+    first, second, third = (bytes([byte] * 16) for byte in (0x11, 0x22, 0x33))
+    personal, work = bytes([0xA0] * 16), bytes([0xA1] * 16)
+    recovery_id = unhex(keys["recovery"]["recovery_id_hex"])
+
+    def public(name):
+        return unhex(keys[name]["public_hex"])
+
+    def device(id):
+        return {"device": id}
+
+    chain = [
+        ("genesis with a recovery key", "genesis", device(first), {
+            "device": first,
+            "server": "local",
+            "dsk_pub": public("first"),
+            "personal": personal,
+            "recovery": {
+                "id": recovery_id,
+                "sign_pub": public("recovery"),
+                "blob_hash": bytes([0xBB] * 32),
+            },
+        }),
+        ("keyring", "keyring", device(first), {
+            "keyring": {"ct": bytes([0xCC] * 48), "nonce": bytes([0x24] * 24)},
+        }),
+        ("vault-add", "vault-add", device(first), {"vault": work, "kind": "personal"}),
+        ("add-device signed by the recovery key", "add-device", {"recovery": recovery_id}, {
+            "device": second,
+            "dsk_pub": public("second"),
+            "via": "recovery",
+        }),
+        ("replace-device", "replace-device", device(second), {
+            "old": first,
+            "new": second,
+            "final": [{"vault": personal, "counter": 9}],
+        }),
+        ("add-device after a device credential", "add-device", device(second), {
+            "device": third,
+            "dsk_pub": public("third"),
+            "via": "device-credential",
+        }),
+        ("revoke-device with last counters", "revoke-device", {"recovery": recovery_id}, {
+            "device": third,
+            "final": [{"vault": personal, "counter": 3}, {"vault": work, "counter": 7}],
+        }),
+        ("vault-delete", "vault-delete", device(second), {"vault": work}),
+        ("set-recovery to none", "set-recovery", device(second), {}),
+    ]
+    stored = vectors["entries"]
+    expect("registry: entry count", len(stored), len(chain))
+    prev = bytes(32)
+    for seq, ((name, kind, signer, fields), entry) in enumerate(zip(chain, stored)):
+        body = encode({
+            "v": 1,
+            "seq": seq,
+            "body": fields,
+            "prev": prev,
+            "type": kind,
+            "epoch": 0,
+            "signer": signer,
+            "account": account,
+        })
+        sigs = [unhex(signature) for signature in entry["signatures_hex"]]
+        expect(f"registry: {name}: name", entry["name"], name)
+        expect(f"registry: {name}: body", body, unhex(entry["body_hex"]))
+        expect(f"registry: {name}: hash", sha256(body), unhex(entry["hash_hex"]))
+        expect(f"registry: {name}: entry", encode({"body": body, "sigs": sigs}), unhex(entry["entry_hex"]))
+        prev = sha256(body)
+    for entry in stored:
+        canonical(f"registry: {entry['name']}: canonical entry", unhex(entry["entry_hex"]))
+        canonical(f"registry: {entry['name']}: canonical body", unhex(entry["body_hex"]))
+
+
+def check_commits():
+    vectors = load("commit.json")
+    vault = unhex(vectors["vault_id_hex"])
+    first, second = (unhex(signer["device_id_hex"]) for signer in vectors["signers"])
+    leaves = [
+        {"env": bytes([0xE1] * 32), "key": bytes([0xF1] * 32), "item": bytes([1] * 16), "live": True, "version": 1},
+        {"env": bytes([0xE2] * 32), "key": bytes([0xF2] * 32), "item": bytes([2] * 16), "live": True, "version": 4},
+        {"item": bytes([3] * 16), "live": False, "version": 2},
+    ]
+    preimage = encode(["astra/v1/record-set", vault, 0, leaves])
+    expect("commit: record-set preimage", preimage, unhex(vectors["record_set"]["preimage_hex"]))
+    expect("commit: record-set digest", sha256(preimage), unhex(vectors["record_set"]["digest_hex"]))
+    stored = vectors["commits"]
+    opaque = [decode(unhex(commit["body_hex"])) for commit in stored]
+
+    def change(leaf):
+        built = {"op": "put" if leaf["live"] else "delete", "base": leaf["version"] - 1}
+        built.update({name: leaf[name] for name in ("env", "key", "item", "version") if name in leaf})
+        return built
+
+    def body(seq, prev, device, counters, registry, changes, nonce, extra):
+        built = {
+            "v": 2,
+            "seq": seq,
+            "kind": "personal",
+            "meta": {"ct": opaque[seq]["meta"]["ct"], "nonce": bytes([nonce] * 24)},
+            "prev": prev,
+            "epoch": 0,
+            "rekey": False,
+            "vault": vault,
+            "argon2": "standard",
+            "device": device,
+            "changes": changes,
+            "counter": 1,
+            "records": {"count": 3, "digest": sha256(preimage)},
+            "counters": [{"device": id, "counter": count} for id, count in counters],
+            "registry": {"seq": registry[0], "hash": bytes([registry[1]] * 32)},
+            "min_suite": 1,
+        }
+        built.update(extra)
+        return encode(built)
+
+    genesis = body(0, bytes(32), first, [(first, 1)], (1, 0x77), [change(leaf) for leaf in leaves], 0x24,
+                   {"vault_key": opaque[0]["vault_key"]})
+    following = body(1, sha256(genesis), second, [(first, 1), (second, 1)], (2, 0x78), [], 0x26, {})
+    for built, commit in zip((genesis, following), stored):
+        name = commit["name"]
+        expect(f"commit: {name}: body", built, unhex(commit["body_hex"]))
+        expect(f"commit: {name}: hash", sha256(built), unhex(commit["hash_hex"]))
+        expect(f"commit: {name}: commit", encode({"sig": unhex(commit["signature_hex"]), "body": built}),
+               unhex(commit["commit_hex"]))
+        canonical(f"commit: {name}: canonical commit", unhex(commit["commit_hex"]))
+        canonical(f"commit: {name}: canonical body", unhex(commit["body_hex"]))
+    canonical("commit: wrapped vault key", opaque[0]["vault_key"])
+    for commit in vectors["chain_failures"]:
+        canonical(f"commit: {commit['name']}: canonical", unhex(commit["commit_hex"]))
+
+
+def check_key_wrap():
+    vectors = load("key-wrap.json")
+    fields = {
+        "device_id_hex": "device",
+        "store_id_hex": "store",
+        "salt_hex": "salt",
+        "argon2": "argon2",
+        "vault_id_hex": "vault",
+        "item_id_hex": "item",
+        "kid_hex": "kid",
+        "generation": "generation",
+        "account_id_hex": "account",
+        "epoch": "epoch",
+    }
+    for case in vectors["cases"]:
+        aad = {"v": 1, "kind": case["context"], "label": "astra/v1/key-wrap", "suite": 1}
+        for name, field in fields.items():
+            if name in case:
+                aad[field] = unhex(case[name]) if name.endswith("_hex") else case[name]
+        expect(f"key-wrap: {case['context']}: aad", encode(aad), unhex(case["aad_hex"]))
+        canonical(f"key-wrap: {case['context']}: wrapped", unhex(case["wrapped_hex"]))
+
+
+check_registry()
+check_commits()
+check_key_wrap()
+for failure in failures:
+    print(f"mismatch: {failure}", file=sys.stderr)
+if failures:
+    sys.exit(1)
+print("registry, commit and key-wrap vectors match the independent encoder")

@@ -1190,7 +1190,7 @@ mod tests {
         let key = |key: &SigningKey| hex::encode(key.verifying_key().to_bytes());
         json!({
             "description": "Account registry entries: deterministic CBOR {body: bstr(entry_body), sigs: [ed25519]}; entry_body is {v, seq, body, prev, type, epoch, signer, account}; prev is SHA-256 of the previous entry_body; each signature covers \"astra/v1/registry-entry\" || entry_body",
-            "confirmed_by": "SHA-256 of each body and every Ed25519 signature checked with the Python cryptography package; the CBOR layout comes from the Rust core",
+            "confirmed_by": "SHA-256 of each body and every Ed25519 signature checked with the Python cryptography package; every body and entry rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the public keys, the recovery id and the signatures from this file",
             "keys": {
                 "first": {"seed_hex": hex::encode([1u8; KEY_LEN]), "public_hex": key(&keys.first)},
                 "second": {"seed_hex": hex::encode([2u8; KEY_LEN]), "public_hex": key(&keys.second)},
