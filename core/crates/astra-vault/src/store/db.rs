@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use astra_crypto::{Argon2Profile, Purpose, SymmetricKey};
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::{
@@ -120,18 +121,52 @@ pub(crate) fn open(path: &Path) -> Result<Connection, VaultError> {
     if version != SCHEMA_VERSION {
         return Err(VaultError::UnsupportedVersion);
     }
+    let expected = Connection::open_in_memory()?;
+    expected.execute_batch(SCHEMA)?;
+    if schema(&connection)? != schema(&expected)? {
+        return Err(VaultError::Tampered);
+    }
     Ok(connection)
 }
 
 fn configure(connection: &Connection) -> Result<(), VaultError> {
-    connection.pragma_update(None, "secure_delete", "ON")?;
-    connection.pragma_update(None, "trusted_schema", "OFF")?;
-    let secure_delete: i64 =
-        connection.pragma_query_value(None, "secure_delete", |row| row.get(0))?;
-    if secure_delete != 1 {
-        return Err(VaultError::Storage);
+    for (config, enabled) in [
+        (DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true),
+        (DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false),
+        (DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false),
+        (DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false),
+        (DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY, false),
+    ] {
+        if connection.set_db_config(config, enabled)? != enabled {
+            return Err(VaultError::Storage);
+        }
+    }
+    for (pragma, value) in [
+        ("secure_delete", 1),
+        ("trusted_schema", 0),
+        ("recursive_triggers", 0),
+        ("foreign_keys", 0),
+    ] {
+        connection.pragma_update(None, pragma, value)?;
+        let actual: i64 = connection.pragma_query_value(None, pragma, |row| row.get(0))?;
+        if actual != value {
+            return Err(VaultError::Storage);
+        }
     }
     Ok(())
+}
+
+type SchemaRow = (String, String, String, Option<String>);
+
+fn schema(connection: &Connection) -> Result<Vec<SchemaRow>, VaultError> {
+    let mut statement = connection
+        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name")?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
 }
 
 pub(crate) fn slot(connection: &Connection, name: &str) -> Result<Option<Vec<u8>>, VaultError> {

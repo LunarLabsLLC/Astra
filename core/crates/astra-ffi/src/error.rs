@@ -62,9 +62,10 @@ impl From<VaultError> for AstraError {
             VaultError::TooLarge | VaultError::InvalidField => Self::InvalidInput,
             VaultError::Malformed | VaultError::NonCanonical => Self::InvalidData,
             VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => Self::Unsupported,
-            VaultError::Downgrade | VaultError::Rollback | VaultError::UnknownSigner => {
-                Self::Tampered
-            }
+            VaultError::Downgrade
+            | VaultError::Rollback
+            | VaultError::UnknownSigner
+            | VaultError::Tampered => Self::Tampered,
             VaultError::CredentialRequired => Self::CredentialTooWeak,
             VaultError::NotFound => Self::NotFound,
             VaultError::PersonalVault

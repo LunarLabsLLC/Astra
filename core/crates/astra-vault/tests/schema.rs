@@ -1,0 +1,132 @@
+mod support;
+
+use std::path::Path;
+
+use astra_crypto::RecoveryKey;
+use astra_vault::{AddOutcome, ItemId, Protection, Unlock, VaultError, VaultStore};
+use support::{MemoryDeviceKey, TempDir, otp};
+
+const PLANTED_TRIGGERS: &str = "
+    CREATE TRIGGER keep_records AFTER DELETE ON records BEGIN
+        INSERT INTO records VALUES (OLD.vault_id, OLD.item_id, OLD.version, OLD.wrapped_key, OLD.envelope);
+    END;
+    CREATE TRIGGER keep_recovery AFTER UPDATE OF data ON slots
+    WHEN OLD.name IN ('recovery', 'recovery-public') BEGIN
+        UPDATE slots SET data = OLD.data WHERE name = OLD.name;
+    END;";
+
+fn added(outcome: AddOutcome) -> ItemId {
+    match outcome {
+        AddOutcome::Added(id) => id,
+        other => panic!("not added: {other:?}"),
+    }
+}
+
+fn plant(path: &Path, sql: &str) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+}
+
+fn record_count(path: &Path) -> i64 {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM records", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn planted_triggers_that_undo_delete_forever_and_key_replacement_are_refused() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let old_key = store.create_recovery_key().unwrap();
+    let personal = store.personal_vault();
+    added(
+        store
+            .add_entry(
+                personal,
+                otp("GitHub", "luna", b"a compromised seed"),
+                false,
+            )
+            .unwrap(),
+    );
+    drop(store);
+    plant(&path, PLANTED_TRIGGERS);
+    for unlock in [Unlock::Device(&device_key), Unlock::RecoveryKey(&old_key)] {
+        assert_eq!(
+            VaultStore::unlock(&path, unlock).err(),
+            Some(VaultError::Tampered)
+        );
+    }
+    assert_eq!(
+        VaultStore::unlock_methods(&path).err(),
+        Some(VaultError::Tampered)
+    );
+}
+
+#[test]
+fn triggers_planted_while_a_session_is_open_never_run_inside_its_writes() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let old_key = store.create_recovery_key().unwrap();
+    let personal = store.personal_vault();
+    let item = added(
+        store
+            .add_entry(
+                personal,
+                otp("GitHub", "luna", b"a compromised seed"),
+                false,
+            )
+            .unwrap(),
+    );
+    plant(&path, PLANTED_TRIGGERS);
+    store.trash_entry(personal, item).unwrap();
+    store.delete_forever(personal, item).unwrap();
+    let new_key = RecoveryKey::generate().unwrap();
+    store.install_recovery_key(&new_key, true).unwrap();
+    drop(store);
+    assert_eq!(record_count(&path), 0);
+    plant(
+        &path,
+        "DROP TRIGGER keep_records; DROP TRIGGER keep_recovery;",
+    );
+    assert!(VaultStore::unlock(&path, Unlock::RecoveryKey(&old_key)).is_err());
+    let store = VaultStore::unlock(&path, Unlock::RecoveryKey(&new_key)).unwrap();
+    assert!(store.entry(personal, item).is_err());
+    assert!(store.recovery_key_displayed());
+}
+
+#[test]
+fn any_object_or_definition_the_core_did_not_create_is_refused() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let plantings = [
+        "CREATE VIEW every_slot AS SELECT * FROM slots",
+        "CREATE INDEX records_by_version ON records (version)",
+        "CREATE TABLE extra (value BLOB) STRICT",
+        "ANALYZE",
+        "PRAGMA writable_schema = ON;
+         UPDATE sqlite_schema SET sql = replace(sql, ') STRICT', ')') WHERE name = 'records';",
+        "PRAGMA writable_schema = ON;
+         UPDATE sqlite_schema SET sql = replace(sql, 'data BLOB NOT NULL', 'data ANY NOT NULL')
+         WHERE name = 'slots';",
+        "ALTER TABLE records ADD COLUMN note TEXT",
+    ];
+    for (index, planting) in plantings.iter().enumerate() {
+        let path = directory.path(&format!("vault-{index}.sqlite"));
+        let store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+        drop(store);
+        assert!(VaultStore::unlock(&path, Unlock::Device(&device_key)).is_ok());
+        plant(&path, planting);
+        assert_eq!(
+            VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+            Some(VaultError::Tampered),
+            "{planting}"
+        );
+    }
+}

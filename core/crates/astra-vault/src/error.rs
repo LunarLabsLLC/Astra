@@ -50,6 +50,8 @@ pub enum VaultError {
     PreviewOutdated,
     #[error("this action needs a verified credential")]
     CredentialRequired,
+    #[error("the vault store file holds objects Astra did not create")]
+    Tampered,
     #[error("the entry is not counter based")]
     NotCounterBased,
     #[error(transparent)]
