@@ -5,7 +5,7 @@ mod error;
 mod model;
 mod store;
 
-pub use device::{DeviceKey, DeviceKeyError, ProtectionLevel};
+pub use device::{AgreementKey, DeviceKey, DeviceKeyError, ProtectionLevel, WrappingKey};
 pub use error::AstraError;
 pub use model::{
     AddResult, BackupCredential, BackupInfo, BackupProtection, Credential, CurrentCode,

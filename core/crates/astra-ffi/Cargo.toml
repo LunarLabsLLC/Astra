@@ -26,5 +26,8 @@ thiserror = "2.0.21"
 uniffi = "0.33.0"
 zeroize = "1.9.2"
 
+[dev-dependencies]
+p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "getrandom"] }
+
 [lints]
 workspace = true

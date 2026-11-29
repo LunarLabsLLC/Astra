@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use zeroize::Zeroizing;
 
 use crate::{AstraError, DeviceKey};
@@ -9,6 +7,10 @@ pub struct SecretBytes(Zeroizing<Vec<u8>>);
 impl SecretBytes {
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.0
+    }
+
+    pub(crate) fn into_zeroizing(self) -> Zeroizing<Vec<u8>> {
+        self.0
     }
 
     pub(crate) fn text(&self) -> Result<&str, AstraError> {
@@ -28,7 +30,7 @@ uniffi::custom_type!(SecretBytes, Vec<u8>, {
 
 #[derive(uniffi::Enum)]
 pub enum Credential {
-    Device { key: Arc<dyn DeviceKey> },
+    Device { key: DeviceKey },
     RecoveryKey { recovery_key: SecretBytes },
     Password { password: SecretBytes },
 }
@@ -42,7 +44,7 @@ pub enum PasswordProfile {
 #[derive(uniffi::Enum)]
 pub enum NewProtection {
     Device {
-        key: Arc<dyn DeviceKey>,
+        key: DeviceKey,
     },
     Password {
         password: SecretBytes,

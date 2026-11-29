@@ -22,6 +22,7 @@ use crate::{
 struct Session {
     store: VaultStore,
     protection: Option<ProtectionLevel>,
+    new_recovery_key: Option<RecoveryKey>,
 }
 
 #[derive(uniffi::Object)]
@@ -53,14 +54,14 @@ impl AstraStore {
         })
     }
 
-    pub fn create(&self, protection: NewProtection) -> Result<RecoveryKeyDisplay, AstraError> {
+    pub fn create(&self, protection: NewProtection) -> Result<(), AstraError> {
         let mut guard = self.guard()?;
         if guard.is_some() {
             return Err(AstraError::AlreadyUnlocked);
         }
         let (store, protection) = match protection {
             NewProtection::Device { key } => {
-                let platform = PlatformKey::new(key.as_ref());
+                let platform = PlatformKey::new(&key);
                 let store = VaultStore::create(&self.path, Protection::Device(&platform))
                     .map_err(|error| device_error(&platform, error))?;
                 (store, Some(platform.protection_level()))
@@ -77,8 +78,17 @@ impl AstraStore {
                 (store, None)
             }
         };
-        let session = guard.insert(Session { store, protection });
-        display(session.store.create_recovery_key()?)
+        let session = guard.insert(Session {
+            store,
+            protection,
+            new_recovery_key: None,
+        });
+        session.new_recovery_key = Some(session.store.create_recovery_key()?);
+        Ok(())
+    }
+
+    pub fn take_new_recovery_key(&self) -> Result<Option<RecoveryKeyDisplay>, AstraError> {
+        self.with(|session| Ok(session.new_recovery_key.take().map(display)))
     }
 
     pub fn unlock(&self, credential: Credential) -> Result<(), AstraError> {
@@ -88,7 +98,11 @@ impl AstraStore {
         }
         let (store, protection) =
             with_credential(credential, |unlock| VaultStore::unlock(&self.path, unlock))?;
-        *guard = Some(Session { store, protection });
+        *guard = Some(Session {
+            store,
+            protection,
+            new_recovery_key: None,
+        });
         Ok(())
     }
 
@@ -108,9 +122,9 @@ impl AstraStore {
         self.with(|session| Ok(session.protection))
     }
 
-    pub fn enrol_device(&self, key: Arc<dyn DeviceKey>) -> Result<(), AstraError> {
+    pub fn enrol_device(&self, key: DeviceKey) -> Result<(), AstraError> {
         self.with(|session| {
-            let platform = PlatformKey::new(key.as_ref());
+            let platform = PlatformKey::new(&key);
             session
                 .store
                 .set_device_key(&platform)
@@ -126,7 +140,8 @@ impl AstraStore {
     ) -> Result<RecoveryKeyDisplay, AstraError> {
         self.with(|session| {
             reauthenticate(&session.store, credential)?;
-            display(session.store.create_recovery_key()?)
+            session.new_recovery_key = None;
+            Ok(display(session.store.create_recovery_key()?))
         })
     }
 
@@ -564,7 +579,7 @@ fn with_credential<T>(
 ) -> Result<(T, Option<ProtectionLevel>), AstraError> {
     match credential {
         Credential::Device { key } => {
-            let platform = PlatformKey::new(key.as_ref());
+            let platform = PlatformKey::new(&key);
             let value =
                 run(Unlock::Device(&platform)).map_err(|error| device_error(&platform, error))?;
             Ok((value, Some(platform.protection_level())))
@@ -591,11 +606,11 @@ fn recovery(text: &SecretBytes) -> Result<RecoveryKey, AstraError> {
     Ok(RecoveryKey::parse(text.text()?)?)
 }
 
-fn display(recovery_key: RecoveryKey) -> Result<RecoveryKeyDisplay, AstraError> {
+fn display(recovery_key: RecoveryKey) -> RecoveryKeyDisplay {
     let mut grouped = recovery_key.encode();
-    Ok(RecoveryKeyDisplay {
+    RecoveryKeyDisplay {
         grouped: std::mem::take(&mut *grouped),
-    })
+    }
 }
 
 fn views(store: &VaultStore, ids: Vec<(VaultId, ItemId)>) -> Result<Vec<EntryView>, AstraError> {

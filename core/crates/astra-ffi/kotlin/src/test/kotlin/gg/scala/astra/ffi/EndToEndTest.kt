@@ -15,7 +15,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-class SoftwareDeviceKey : DeviceKey {
+class SoftwareDeviceKey : WrappingKey {
     private val random = SecureRandom()
     private val secret = SecretKeySpec(ByteArray(32).also(random::nextBytes), "AES")
 
@@ -66,8 +66,10 @@ class EndToEndTest {
         val store = AstraStore(directory.resolve("vault.sqlite").toString())
         assertFalse(store.exists())
 
-        val recoveryKey = store.create(NewProtection.Device(key))
+        store.create(NewProtection.Device(DeviceKey.Wrapping(key)))
+        val recoveryKey = store.takeNewRecoveryKey()!!
         assertEquals(69, recoveryKey.grouped.length)
+        assertEquals(null, store.takeNewRecoveryKey())
         assertEquals(ProtectionLevel.SOFTWARE, store.deviceProtection())
 
         val personal = store.vaults().single { it.personal }.id
@@ -92,11 +94,11 @@ class EndToEndTest {
         assertFailsWith<AstraException.Locked> { store.currentCode(personal, added.entryId) }
 
         assertFailsWith<AstraException.DeviceKey> {
-            store.unlock(Credential.Device(SoftwareDeviceKey()))
+            store.unlock(Credential.Device(DeviceKey.Wrapping(SoftwareDeviceKey())))
         }
         assertTrue(store.isLocked())
 
-        store.unlock(Credential.Device(key))
+        store.unlock(Credential.Device(DeviceKey.Wrapping(key)))
         assertFalse(store.needsDeviceEnrolment())
         assertEquals(ProtectionLevel.SOFTWARE, store.deviceProtection())
         val reopened = store.currentCode(personal, added.entryId)
@@ -107,7 +109,7 @@ class EndToEndTest {
         store.unlock(Credential.RecoveryKey(recoveryKey.grouped.toByteArray()))
         assertEquals(null, store.deviceProtection())
         assertTrue(store.needsDeviceEnrolment())
-        store.enrolDevice(key)
+        store.enrolDevice(DeviceKey.Wrapping(key))
         assertEquals(ProtectionLevel.SOFTWARE, store.deviceProtection())
         store.close()
     }
