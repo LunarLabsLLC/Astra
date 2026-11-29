@@ -115,6 +115,7 @@ pub mod fuzzing {
         std::fs::copy(&template.path, &case).expect("fuzz copy");
         {
             let connection = rusqlite::Connection::open(&case).expect("fuzz open");
+            let _ = connection.execute_batch("PRAGMA writable_schema = ON");
             let update = format!("UPDATE {table} SET {column} = ?1 WHERE rowid = ?2");
             let _ = match mode % 3 {
                 0 => connection.execute(&update, rusqlite::params![payload, rowid]),
@@ -261,6 +262,10 @@ pub mod fuzzing {
                 (
                     "records",
                     &["vault_id", "item_id", "version", "wrapped_key", "envelope"][..],
+                ),
+                (
+                    "sqlite_schema",
+                    &["type", "name", "tbl_name", "rootpage", "sql"][..],
                 ),
             ] {
                 let rowids: Vec<i64> = connection
