@@ -229,6 +229,9 @@ fn a_password_unlock_re_enrols_a_device_store_and_is_otherwise_not_enrolled() {
             recovery(),
             b"correct horse battery".to_vec().into(),
             PasswordProfile::Constrained,
+            false,
+            None,
+            None,
         )
         .unwrap();
     store.lock();
@@ -577,6 +580,9 @@ fn a_password_backup_needs_the_same_credential_as_export() {
             },
             b"the real master password".to_vec().into(),
             PasswordProfile::Constrained,
+            false,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(
@@ -616,7 +622,7 @@ fn replacing_the_recovery_key_is_two_phase() {
             .is_err()
     );
     assert_eq!(
-        store.confirm_recovery_key().err(),
+        store.confirm_recovery_key(Some(wrapping(&key)), None).err(),
         Some(AstraError::NoPendingRecoveryKey)
     );
     let abandoned = store.replace_recovery_key(device(&key)).unwrap();
@@ -627,7 +633,7 @@ fn replacing_the_recovery_key_is_two_phase() {
     );
     unlock_with(&first).unwrap();
     assert_eq!(
-        store.confirm_recovery_key().err(),
+        store.confirm_recovery_key(Some(wrapping(&key)), None).err(),
         Some(AstraError::NoPendingRecoveryKey)
     );
     assert_eq!(
@@ -637,7 +643,9 @@ fn replacing_the_recovery_key_is_two_phase() {
     store.lock();
     store.unlock(device(&key)).unwrap();
     let second = store.replace_recovery_key(device(&key)).unwrap();
-    store.confirm_recovery_key().unwrap();
+    store
+        .confirm_recovery_key(Some(wrapping(&key)), None)
+        .unwrap();
     assert!(store.recovery_key_displayed().unwrap());
     assert_eq!(unlock_with(&first).err(), Some(AstraError::WrongCredential));
     let mut mistyped = second.grouped().into_bytes();
@@ -1423,6 +1431,9 @@ fn locking_during_a_platform_callback_wins() {
             },
             b"long master password".to_vec().into(),
             PasswordProfile::Constrained,
+            false,
+            None,
+            None,
         )
         .unwrap();
     assert!(store.is_locked());
@@ -1613,7 +1624,10 @@ fn setting_a_master_password_needs_a_verified_credential() {
             .set_master_password(
                 device(&TestKey::new(Ok(ProtectionLevel::Tee))),
                 password(),
-                PasswordProfile::Constrained
+                PasswordProfile::Constrained,
+                false,
+                None,
+                None
             )
             .err(),
         Some(AstraError::DeviceKey {
@@ -1625,14 +1639,24 @@ fn setting_a_master_password_needs_a_verified_credential() {
             .set_master_password(
                 device(&key),
                 b"fourteen chars".to_vec().into(),
-                PasswordProfile::Constrained
+                PasswordProfile::Constrained,
+                false,
+                None,
+                None
             )
             .err(),
         Some(AstraError::PasswordTooWeak)
     );
     assert!(!store.unlock_methods().unwrap().password);
     store
-        .set_master_password(device(&key), password(), PasswordProfile::Standard)
+        .set_master_password(
+            device(&key),
+            password(),
+            PasswordProfile::Standard,
+            false,
+            None,
+            None,
+        )
         .unwrap();
     assert_eq!(
         store
@@ -1641,7 +1665,10 @@ fn setting_a_master_password_needs_a_verified_credential() {
                     recovery_key: recovery_key.grouped().into_bytes().into(),
                 },
                 password(),
-                PasswordProfile::Constrained
+                PasswordProfile::Constrained,
+                false,
+                None,
+                None
             )
             .err(),
         Some(AstraError::NotAllowed)
@@ -1678,7 +1705,14 @@ fn setting_a_master_password_needs_a_verified_credential() {
     software.create(new_device(&weak_key)).unwrap();
     assert_eq!(
         software
-            .set_master_password(device(&weak_key), password(), PasswordProfile::Constrained)
+            .set_master_password(
+                device(&weak_key),
+                password(),
+                PasswordProfile::Constrained,
+                false,
+                None,
+                None
+            )
             .err(),
         Some(AstraError::CredentialTooWeak)
     );
@@ -1926,7 +1960,10 @@ fn a_weak_master_password_is_refused_before_any_prompt() {
             .set_master_password(
                 device(&key),
                 b"fourteen chars".to_vec().into(),
-                PasswordProfile::Constrained
+                PasswordProfile::Constrained,
+                false,
+                None,
+                None
             )
             .err(),
         Some(AstraError::PasswordTooWeak)
@@ -1936,7 +1973,10 @@ fn a_weak_master_password_is_refused_before_any_prompt() {
             .set_master_password(
                 device(&key),
                 b"long master password".to_vec().into(),
-                PasswordProfile::Constrained
+                PasswordProfile::Constrained,
+                false,
+                None,
+                None
             )
             .err(),
         Some(AstraError::DeviceKey {
@@ -1985,4 +2025,162 @@ fn a_failed_preview_clears_the_pending_ticket() {
         store.apply_restore(preview.ticket).err(),
         Some(AstraError::NoPendingRestore)
     );
+}
+
+#[test]
+fn confirming_a_replacement_recovery_key_rotates_every_key() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::StrongBox));
+    let first = create(&store, new_device(&key));
+    let password = || -> SecretBytes { b"long master password".to_vec().into() };
+    store
+        .set_master_password(
+            device(&key),
+            password(),
+            PasswordProfile::Constrained,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+    let personal = store.vaults().unwrap()[0].id.clone();
+    store
+        .add_from_uri(personal, uri("GitHub", "luna"), false)
+        .unwrap();
+    let second = store.replace_recovery_key(device(&key)).unwrap();
+    assert_eq!(
+        store.confirm_recovery_key(None, Some(password())).err(),
+        Some(AstraError::CredentialTooWeak)
+    );
+    assert!(!store.rotation_pending().unwrap());
+    store
+        .confirm_recovery_key(Some(wrapping(&key)), Some(password()))
+        .unwrap();
+    assert!(!store.rotation_pending().unwrap());
+    assert!(store.recovery_key_displayed().unwrap());
+    store.lock();
+    assert_eq!(
+        store
+            .unlock(Credential::RecoveryKey {
+                recovery_key: first.grouped().into_bytes().into(),
+            })
+            .err(),
+        Some(AstraError::WrongCredential)
+    );
+    for credential in [
+        Credential::RecoveryKey {
+            recovery_key: second.grouped().into_bytes().into(),
+        },
+        Credential::Password {
+            password: password(),
+        },
+        device(&key),
+    ] {
+        store.lock();
+        store.unlock(credential).unwrap();
+        assert_eq!(store.search("GitHub".to_owned()).unwrap().len(), 1);
+    }
+    store.resume_rotation(None, None).unwrap();
+}
+
+#[test]
+fn a_master_password_that_may_have_leaked_rotates_with_the_recovery_key() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::StrongBox));
+    let recovery_key = create(&store, new_device(&key));
+    let old = || -> SecretBytes { b"long master password".to_vec().into() };
+    let new = || -> SecretBytes { b"another long master password".to_vec().into() };
+    store
+        .set_master_password(
+            device(&key),
+            old(),
+            PasswordProfile::Constrained,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+    let leaked = |recovery: Option<SecretBytes>| {
+        store.set_master_password(
+            device(&key),
+            new(),
+            PasswordProfile::Constrained,
+            true,
+            recovery,
+            None,
+        )
+    };
+    assert_eq!(leaked(None).err(), Some(AstraError::CredentialTooWeak));
+    let other =
+        RecoveryKeyDisplay::grouped(&create(&directory.store("other.sqlite"), new_device(&key)));
+    assert_eq!(
+        leaked(Some(other.into_bytes().into())).err(),
+        Some(AstraError::WrongCredential)
+    );
+    assert!(!store.rotation_pending().unwrap());
+    leaked(Some(recovery_key.grouped().into_bytes().into())).unwrap();
+    store.lock();
+    assert_eq!(
+        store.unlock(Credential::Password { password: old() }).err(),
+        Some(AstraError::WrongCredential)
+    );
+    store
+        .unlock(Credential::Password { password: new() })
+        .unwrap();
+    store.lock();
+    store
+        .unlock(Credential::RecoveryKey {
+            recovery_key: recovery_key.grouped().into_bytes().into(),
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_keyring_store_changes_its_master_password_with_the_device_key_passed_separately() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Keyring));
+    let recovery_key = create(&store, new_device(&key));
+    let typed = || Credential::RecoveryKey {
+        recovery_key: recovery_key.grouped().into_bytes().into(),
+    };
+    let old = || -> SecretBytes { b"long master password".to_vec().into() };
+    let new = || -> SecretBytes { b"another long master password".to_vec().into() };
+    store
+        .set_master_password(
+            typed(),
+            old(),
+            PasswordProfile::Constrained,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+    let change = |may_have_leaked: bool, key: Option<DeviceKey>| {
+        store.set_master_password(
+            Credential::Password { password: old() },
+            new(),
+            PasswordProfile::Constrained,
+            may_have_leaked,
+            Some(recovery_key.grouped().into_bytes().into()),
+            key,
+        )
+    };
+    assert_eq!(
+        change(false, None).err(),
+        Some(AstraError::CredentialTooWeak)
+    );
+    assert_eq!(
+        change(true, None).err(),
+        Some(AstraError::CredentialTooWeak)
+    );
+    change(true, Some(wrapping(&key))).unwrap();
+    store.lock();
+    store.unlock(device(&key)).unwrap();
+    store.lock();
+    store
+        .unlock(Credential::Password { password: new() })
+        .unwrap();
 }

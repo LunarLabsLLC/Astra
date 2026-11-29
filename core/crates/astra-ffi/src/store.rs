@@ -3,11 +3,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use astra_crypto::{Argon2Profile, RecoveryKey};
+use astra_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
 use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
 use astra_vault::{
     AddOutcome, BackupFile, BackupUnlock, Entry, EntryEdit, Existing, ID_LEN, ItemId, Protection,
-    RestoreReport, Unlock, VaultError, VaultId, VaultStore,
+    RestoreReport, Rotation, RotationRecovery, Unlock, VaultError, VaultId, VaultStore,
 };
 use data_encoding::HEXLOWER;
 use zeroize::Zeroizing;
@@ -171,18 +171,62 @@ impl AstraStore {
         })
     }
 
-    pub fn confirm_recovery_key(&self) -> Result<(), AstraError> {
-        self.with(|session| {
+    pub fn confirm_recovery_key(
+        &self,
+        key: Option<DeviceKey>,
+        password: Option<SecretBytes>,
+    ) -> Result<(), AstraError> {
+        self.with_released_write(|session| {
             let recovery_key = session
                 .pending_recovery_key
                 .take()
                 .ok_or(AstraError::NoPendingRecoveryKey)?;
-            if let Err(error) = session.store.install_recovery_key(&recovery_key, true) {
+            let platform = key.as_ref().map(PlatformKey::new);
+            let rotated = session.store.rotate_keys(Rotation {
+                recovery: RotationRecovery::Replace(&recovery_key),
+                device_key: platform
+                    .as_ref()
+                    .map(|platform| platform as &dyn DeviceWrappingKey),
+                password: password.as_ref().map(SecretBytes::bytes),
+                profile: None,
+            });
+            if let Err(error) = rotated {
                 session.pending_recovery_key = Some(recovery_key);
-                return Err(error.into());
+                return Err(match platform.as_ref().and_then(PlatformKey::failure) {
+                    Some(reason) => AstraError::DeviceKey { reason },
+                    None => error.into(),
+                });
             }
             session.new_recovery_key = None;
             Ok(())
+        })
+    }
+
+    pub fn rotation_pending(&self) -> Result<bool, AstraError> {
+        self.with(|session| Ok(session.store.rotation_pending()?))
+    }
+
+    pub fn resume_rotation(
+        &self,
+        key: Option<DeviceKey>,
+        password: Option<SecretBytes>,
+    ) -> Result<(), AstraError> {
+        self.with_released_write(|session| {
+            let platform = key.as_ref().map(PlatformKey::new);
+            session
+                .store
+                .resume_rotation(
+                    platform
+                        .as_ref()
+                        .map(|platform| platform as &dyn DeviceWrappingKey),
+                    password.as_ref().map(SecretBytes::bytes),
+                )
+                .map_err(
+                    |error| match platform.as_ref().and_then(PlatformKey::failure) {
+                        Some(reason) => AstraError::DeviceKey { reason },
+                        None => error.into(),
+                    },
+                )
         })
     }
 
@@ -191,26 +235,51 @@ impl AstraStore {
         credential: Credential,
         password: SecretBytes,
         profile: PasswordProfile,
+        may_have_leaked: bool,
+        recovery_key: Option<SecretBytes>,
+        key: Option<DeviceKey>,
     ) -> Result<(), AstraError> {
         if astra_vault::password_strength(password.bytes()) == astra_vault::PasswordStrength::Weak {
             return Err(AstraError::PasswordTooWeak);
         }
         self.with_released_write(|session| {
             require_hardware(session, &credential)?;
+            let entered = recovery_key.as_ref().map(recovery).transpose()?;
+            let platform = key.as_ref().map(PlatformKey::new);
+            let extra = platform
+                .as_ref()
+                .map(|platform| platform as &dyn DeviceWrappingKey);
             let (set, _) = with_credential(credential, |unlock| {
-                let device_key = match unlock {
-                    Unlock::Device(key) => Some(key),
-                    _ => None,
+                let (device_key, typed) = match &unlock {
+                    Unlock::Device(key) => (Some(*key), None),
+                    Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
+                    Unlock::Password(_) => (extra, None),
                 };
                 session.store.reauthenticate(unlock)?;
-                Ok(session
-                    .store
-                    .set_master_password(password.bytes(), argon2(profile), device_key))
+                if !may_have_leaked {
+                    return Ok(session.store.set_master_password(
+                        password.bytes(),
+                        argon2(profile),
+                        device_key,
+                    ));
+                }
+                Ok(session.store.rotate_keys(Rotation {
+                    recovery: match typed.or(entered.as_ref()) {
+                        Some(recovery_key) => RotationRecovery::Entered(recovery_key),
+                        None => RotationRecovery::None,
+                    },
+                    device_key,
+                    password: Some(password.bytes()),
+                    profile: Some(argon2(profile)),
+                }))
             })?;
-            set.map_err(|error| match error {
-                VaultError::Downgrade => AstraError::NotAllowed,
-                other => other.into(),
-            })
+            set.map_err(
+                |error| match (error, platform.as_ref().and_then(PlatformKey::failure)) {
+                    (VaultError::Downgrade, _) => AstraError::NotAllowed,
+                    (_, Some(reason)) => AstraError::DeviceKey { reason },
+                    (other, None) => other.into(),
+                },
+            )
         })
     }
 
