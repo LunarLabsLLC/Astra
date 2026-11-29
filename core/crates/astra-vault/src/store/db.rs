@@ -159,11 +159,6 @@ pub(crate) fn put_vault(
     Ok(())
 }
 
-pub(crate) fn delete_slot(connection: &Connection, name: &str) -> Result<(), VaultError> {
-    connection.execute("DELETE FROM slots WHERE name = ?1", [name])?;
-    Ok(())
-}
-
 pub(crate) fn delete_vault(connection: &Connection, vault: VaultId) -> Result<(), VaultError> {
     for table in ["records", "manifest_counters", "manifest_floors", "vaults"] {
         connection.execute(

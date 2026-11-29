@@ -574,11 +574,11 @@ fn storage_holds_no_plaintext_and_only_opaque_columns() {
     assert_eq!(
         slots,
         [
+            "chain",
             "device",
             "identity",
             "recovery",
             "recovery-public",
-            "signers",
             "store"
         ]
     );
@@ -677,54 +677,158 @@ fn manifest_of(path: &std::path::Path, vault: astra_vault::VaultId) -> astra_vau
     astra_vault::SignedManifest::from_cbor(&bytes).unwrap()
 }
 
+struct VaultRows {
+    vault: (Vec<u8>, Vec<u8>),
+    floor: (i64, String, Vec<u8>),
+    counters: Vec<(Vec<u8>, i64, Vec<u8>)>,
+}
+
+fn vault_rows(path: &std::path::Path, vault: astra_vault::VaultId) -> VaultRows {
+    let connection = rusqlite::Connection::open(path).unwrap();
+    let vault_row = connection
+        .query_row(
+            "SELECT wrapped_key, manifest FROM vaults WHERE vault_id = ?1",
+            [vault.0],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let floor = connection
+        .query_row(
+            "SELECT min_suite, argon2, device_id FROM manifest_floors WHERE vault_id = ?1",
+            [vault.0],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    let counters = connection
+        .prepare("SELECT device_id, counter, body FROM manifest_counters WHERE vault_id = ?1")
+        .unwrap()
+        .query_map([vault.0], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    VaultRows {
+        vault: vault_row,
+        floor,
+        counters,
+    }
+}
+
+fn put_vault_rows(path: &std::path::Path, vault: astra_vault::VaultId, rows: &VaultRows) {
+    let connection = rusqlite::Connection::open(path).unwrap();
+    connection
+        .execute(
+            "UPDATE vaults SET wrapped_key = ?1, manifest = ?2 WHERE vault_id = ?3",
+            rusqlite::params![rows.vault.0, rows.vault.1, vault.0],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE manifest_floors SET min_suite = ?1, argon2 = ?2, device_id = ?3 WHERE vault_id = ?4",
+            rusqlite::params![rows.floor.0, rows.floor.1, rows.floor.2, vault.0],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "DELETE FROM manifest_counters WHERE vault_id = ?1",
+            [vault.0],
+        )
+        .unwrap();
+    for (device, counter, body) in &rows.counters {
+        connection
+            .execute(
+                "INSERT INTO manifest_counters (vault_id, device_id, counter, body) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![vault.0, device, counter, body],
+            )
+            .unwrap();
+    }
+}
+
+fn slot(path: &std::path::Path, name: &str) -> Vec<u8> {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row("SELECT data FROM slots WHERE name = ?1", [name], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+fn put_slot(path: &std::path::Path, name: &str, data: &[u8]) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute(
+            "UPDATE slots SET data = ?1 WHERE name = ?2",
+            rusqlite::params![data, name],
+        )
+        .unwrap();
+}
+
+fn all_slots(path: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .prepare("SELECT name, data FROM slots ORDER BY name")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn edit_map(
+    bytes: &[u8],
+    edit: impl FnOnce(&mut Vec<(ciborium::Value, ciborium::Value)>),
+) -> Vec<u8> {
+    let mut value: ciborium::Value = ciborium::from_reader(bytes).unwrap();
+    edit(value.as_map_mut().unwrap());
+    let mut out = Vec::new();
+    ciborium::into_writer(&value, &mut out).unwrap();
+    out
+}
+
 #[test]
-fn a_copied_file_opened_with_the_recovery_key_becomes_a_new_device() {
+fn a_fallback_unlock_keeps_device_unlock_until_re_enrolment() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");
-    let copy = directory.path("copy.sqlite");
     let first_key = MemoryDeviceKey::new();
     let mut store = VaultStore::create(&path, Protection::Device(&first_key)).unwrap();
     let recovery_key = store.create_recovery_key().unwrap();
     let vault = store.create_vault("Shared").unwrap();
-    let first_device = store.device_id();
+    let enrolled = store.device_id();
+    assert!(!store.needs_device_enrolment());
     drop(store);
-    std::fs::copy(&path, &copy).unwrap();
 
-    let mut second = VaultStore::unlock(&copy, Unlock::RecoveryKey(&recovery_key)).unwrap();
-    let recovered_device = second.device_id();
-    assert_ne!(recovered_device, first_device);
-    assert!(!VaultStore::unlock_methods(&copy).unwrap().device);
+    let mut fallback = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+    assert!(fallback.needs_device_enrolment());
+    assert_ne!(fallback.device_id(), enrolled);
+    fallback.rename_vault(vault, "Renamed in recovery").unwrap();
+    drop(fallback);
+    assert!(VaultStore::unlock_methods(&path).unwrap().device);
+
+    let mut device = VaultStore::unlock(&path, Unlock::Device(&first_key)).unwrap();
+    assert!(!device.needs_device_enrolment());
+    assert_eq!(device.device_id(), enrolled);
+    assert_eq!(device.vault(vault).unwrap().name(), "Renamed in recovery");
+    device.rename_vault(vault, "Renamed on the device").unwrap();
+    assert_eq!(
+        manifest_of(&path, vault).unverified_header().device,
+        enrolled
+    );
+    drop(device);
+
     let second_key = MemoryDeviceKey::new();
-    second.set_device_key(&second_key).unwrap();
-    let second_device = second.device_id();
-    assert!(second_device != first_device && second_device != recovered_device);
-    second.rename_vault(vault, "Renamed on B").unwrap();
-    drop(second);
-
-    let mut first = VaultStore::unlock(&path, Unlock::Device(&first_key)).unwrap();
-    assert_eq!(first.device_id(), first_device);
-    first.rename_vault(vault, "Renamed on A").unwrap();
-    drop(first);
-
-    let on_a = *manifest_of(&path, vault).unverified_header();
-    let on_b = *manifest_of(&copy, vault).unverified_header();
-    assert_eq!((on_a.device, on_b.device), (first_device, second_device));
-    assert_eq!(
-        VaultStore::unlock(&copy, Unlock::Device(&first_key)).err(),
-        Some(VaultError::Crypto(astra_crypto::CryptoError::Decrypt))
-    );
-    assert_eq!(
-        VaultStore::unlock(&copy, Unlock::Device(&second_key))
-            .unwrap()
-            .vault(vault)
-            .unwrap()
-            .name(),
-        "Renamed on B"
-    );
+    let mut fallback = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+    fallback.set_device_key(&second_key).unwrap();
+    assert!(!fallback.needs_device_enrolment());
+    let replaced = fallback.device_id();
+    assert_ne!(replaced, enrolled);
+    drop(fallback);
+    assert!(VaultStore::unlock(&path, Unlock::Device(&first_key)).is_err());
+    let device = VaultStore::unlock(&path, Unlock::Device(&second_key)).unwrap();
+    assert_eq!(device.device_id(), replaced);
+    assert_eq!(device.vault(vault).unwrap().name(), "Renamed on the device");
 }
 
 #[test]
-fn a_manifest_from_an_unknown_or_superseded_signer_is_refused() {
+fn copies_share_a_device_only_when_they_share_the_device_key() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");
     let copy = directory.path("copy.sqlite");
@@ -732,44 +836,152 @@ fn a_manifest_from_an_unknown_or_superseded_signer_is_refused() {
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
     let recovery_key = store.create_recovery_key().unwrap();
     let vault = store.create_vault("Shared").unwrap();
+    let enrolled = store.device_id();
     drop(store);
     std::fs::copy(&path, &copy).unwrap();
-    drop(VaultStore::unlock(&copy, Unlock::RecoveryKey(&recovery_key)).unwrap());
-    let read = |path: &std::path::Path| -> Vec<u8> {
-        rusqlite::Connection::open(path)
+
+    VaultStore::unlock(&path, Unlock::Device(&device_key))
+        .unwrap()
+        .rename_vault(vault, "Renamed on A")
+        .unwrap();
+    let first = VaultStore::unlock(&copy, Unlock::RecoveryKey(&recovery_key)).unwrap();
+    let mut second = VaultStore::unlock(&copy, Unlock::RecoveryKey(&recovery_key)).unwrap();
+    assert!(first.device_id() != second.device_id() && second.device_id() != enrolled);
+    second.rename_vault(vault, "Renamed on B").unwrap();
+    let recovery_session = second.device_id();
+    drop((first, second));
+    assert_eq!(
+        manifest_of(&path, vault).unverified_header().device,
+        enrolled
+    );
+    assert_eq!(
+        manifest_of(&copy, vault).unverified_header().device,
+        recovery_session
+    );
+    assert_eq!(
+        VaultStore::unlock(&copy, Unlock::Device(&device_key))
             .unwrap()
-            .query_row(
-                "SELECT manifest FROM vaults WHERE vault_id = ?1",
-                [vault.0],
-                |row| row.get(0),
-            )
-            .unwrap()
-    };
-    let write = |path: &std::path::Path, manifest: &[u8]| {
-        rusqlite::Connection::open(path)
-            .unwrap()
-            .execute(
-                "UPDATE vaults SET manifest = ?1 WHERE vault_id = ?2",
-                rusqlite::params![manifest, vault.0],
-            )
-            .unwrap();
-    };
-    let original = read(&path);
-    write(&path, &read(&copy));
+            .device_id(),
+        enrolled
+    );
+
+    let foreign = vault_rows(&copy, vault);
+    let original = vault_rows(&path, vault);
+    put_vault_rows(&path, vault, &foreign);
     assert_eq!(
         VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
         Some(VaultError::UnknownSigner)
     );
-    write(&path, &original);
+    put_vault_rows(&path, vault, &original);
     assert!(VaultStore::unlock(&path, Unlock::Device(&device_key)).is_ok());
-    let mut store = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
-    store.set_device_key(&device_key).unwrap();
+}
+
+#[test]
+fn a_grafted_signer_or_restored_old_rows_are_refused() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    let vault = store.create_vault("Shared").unwrap();
     drop(store);
-    write(&path, &original);
+    let old_rows = vault_rows(&path, vault);
+    let old_chain = slot(&path, "chain");
+
+    VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key))
+        .unwrap()
+        .rename_vault(vault, "Renamed in recovery")
+        .unwrap();
+    let new_rows = vault_rows(&path, vault);
+    let new_chain = slot(&path, "chain");
+
+    put_vault_rows(&path, vault, &old_rows);
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).err(),
+        Some(VaultError::Rollback)
+    );
     assert_eq!(
         VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Rollback)
+    );
+    put_vault_rows(&path, vault, &new_rows);
+
+    put_slot(&path, "chain", &old_chain);
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).err(),
         Some(VaultError::UnknownSigner)
     );
+    let regenerated = edit_map(&new_chain, |map| {
+        for (key, value) in map.iter_mut() {
+            if key.as_text() == Some("generation") {
+                *value = ciborium::Value::Integer(1.into());
+            }
+        }
+    });
+    put_slot(&path, "chain", &regenerated);
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).err(),
+        Some(VaultError::Crypto(astra_crypto::CryptoError::Decrypt))
+    );
+    put_slot(&path, "chain", &new_chain);
+    let store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    assert_eq!(store.vault(vault).unwrap().name(), "Renamed in recovery");
+}
+
+#[test]
+fn a_device_unlock_without_the_identity_key_fails_and_keeps_every_slot() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    drop(VaultStore::create(&path, Protection::Device(&device_key)).unwrap());
+    let stripped = edit_map(&slot(&path, "identity"), |map| {
+        map.retain(|(key, _)| key.as_text() != Some("key"));
+    });
+    put_slot(&path, "identity", &stripped);
+    let before = all_slots(&path);
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Malformed)
+    );
+    assert_eq!(all_slots(&path), before);
+    assert!(VaultStore::unlock_methods(&path).unwrap().device);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_file_still_unlocks_with_every_method() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    store
+        .set_master_password(b"long master password", Argon2Profile::Constrained)
+        .unwrap();
+    let personal = store.personal_vault();
+    let item = added(
+        store
+            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .unwrap(),
+    );
+    drop(store);
+    let before = std::fs::read(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+    for unlock in [
+        Unlock::RecoveryKey(&recovery_key),
+        Unlock::Password(b"long master password"),
+        Unlock::Device(&device_key),
+    ] {
+        let mut store = VaultStore::unlock(&path, unlock).unwrap();
+        assert_eq!(store.entry(personal, item).unwrap().account(), "luna");
+        assert_eq!(
+            store.rename_vault(personal, "Read only").err(),
+            Some(VaultError::Storage)
+        );
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 #[test]
@@ -833,30 +1045,6 @@ fn lowering_a_manifest_floor_row_is_refused() {
     assert_eq!(
         manifest_of(&path, personal).unverified_header().argon2,
         Argon2Profile::Standard
-    );
-}
-
-#[test]
-fn copies_made_after_a_recovery_unlock_still_become_separate_devices() {
-    let directory = TempDir::new();
-    let path = directory.path("vault.sqlite");
-    let copy = directory.path("copy.sqlite");
-    let device_key = MemoryDeviceKey::new();
-    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
-    let recovery_key = store.create_recovery_key().unwrap();
-    drop(store);
-    let recovered = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key))
-        .unwrap()
-        .device_id();
-    std::fs::copy(&path, &copy).unwrap();
-    let first = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
-    let second = VaultStore::unlock(&copy, Unlock::RecoveryKey(&recovery_key)).unwrap();
-    assert!(first.device_id() != second.device_id());
-    assert!(first.device_id() != recovered && second.device_id() != recovered);
-    let personal = first.personal_vault();
-    assert!(
-        manifest_of(&path, personal).unverified_header().device
-            != manifest_of(&copy, personal).unverified_header().device
     );
 }
 

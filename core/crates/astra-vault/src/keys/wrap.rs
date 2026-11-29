@@ -37,8 +37,9 @@ pub enum WrapContext {
     DeviceSigningKey {
         device: DeviceId,
     },
-    DeviceSigner {
-        device: DeviceId,
+    SignerChain {
+        store: StoreId,
+        generation: u64,
     },
     RecoveryPublicKey,
 }
@@ -57,6 +58,7 @@ impl WrapContext {
             vault: None,
             argon2: None,
             device: None,
+            generation: None,
         };
         match *self {
             Self::UserKeyByDevice { device, store } => {
@@ -89,9 +91,10 @@ impl WrapContext {
                 aad.kind = "device-signing-key";
                 aad.device = Some(ByteArray::new(device.0));
             }
-            Self::DeviceSigner { device } => {
-                aad.kind = "device-signer";
-                aad.device = Some(ByteArray::new(device.0));
+            Self::SignerChain { store, generation } => {
+                aad.kind = "signer-chain";
+                aad.store = Some(ByteArray::new(store.0));
+                aad.generation = Some(generation);
             }
             Self::RecoveryPublicKey => aad.kind = "recovery-public-key",
         }
@@ -119,6 +122,8 @@ struct WrapAad {
     argon2: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     device: Option<ByteArray<ID_LEN>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,6 +253,7 @@ mod tests {
         kid_hex: Option<String>,
         device_id_hex: Option<String>,
         store_id_hex: Option<String>,
+        generation: Option<u64>,
         salt_hex: Option<String>,
         argon2: Option<String>,
         aad_hex: String,
@@ -275,8 +281,9 @@ mod tests {
                 device: DeviceId(array(&case.device_id_hex)),
                 store: StoreId(array(&case.store_id_hex)),
             },
-            "device-signer" => WrapContext::DeviceSigner {
-                device: DeviceId(array(&case.device_id_hex)),
+            "signer-chain" => WrapContext::SignerChain {
+                store: StoreId(array(&case.store_id_hex)),
+                generation: case.generation.unwrap(),
             },
             "user-key-recovery" => WrapContext::UserKeyByRecovery,
             "user-key-password" => WrapContext::UserKeyByPassword {

@@ -1,5 +1,5 @@
 {
-  "description": "Wrapped keys: deterministic CBOR {v, ct, nonce, suite}; ct is XChaCha20-Poly1305 of the 32-byte key under HKDF-SHA-256(wrapping key, \"astra/v1/key-wrap\"); aad is the deterministic CBOR map {v, kid?, item?, kind, salt?, label, store?, suite, vault?, argon2?, device?} naming what is wrapped",
+  "description": "Wrapped keys: deterministic CBOR {v, ct, nonce, suite}; ct is XChaCha20-Poly1305 of the 32-byte key under HKDF-SHA-256(wrapping key, \"astra/v1/key-wrap\"); aad is the deterministic CBOR map {v, kid?, item?, kind, salt?, label, store?, suite, vault?, argon2?, device?, generation?} naming what is wrapped",
   "confirmed_by": "cbor2 canonical encoding; XChaCha20-Poly1305 from libsodium (PyNaCl); HKDF from the Python standard library",
   "wrapping_key_hex": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
   "key_hex": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
@@ -52,10 +52,11 @@
       "wrapped_hex": "a461760162637458306552d82438884032cd6d0b9112c15e4a9c5c3d308278cd915c03ed13a50044da8a8a77295cb9e6e8e2c201e8e624c8b0656e6f6e63655818505152535455565758595a5b5c5d5e5f606162636465666765737569746501"
     },
     {
-      "context": "device-signer",
-      "device_id_hex": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
-      "aad_hex": "a5617601646b696e646d6465766963652d7369676e6572656c6162656c7161737472612f76312f6b65792d77726170657375697465016664657669636550d0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
-      "wrapped_hex": "a461760162637458306552d82438884032cd6d0b9112c15e4a9c5c3d308278cd915c03ed13a50044da055c2f609f22da0f9f633e76613eff7c656e6f6e63655818505152535455565758595a5b5c5d5e5f606162636465666765737569746501"
+      "context": "signer-chain",
+      "store_id_hex": "5a5b5c5d5e5f60616263646566676869",
+      "generation": 7,
+      "aad_hex": "a6617601646b696e646c7369676e65722d636861696e656c6162656c7161737472612f76312f6b65792d777261706573746f7265505a5b5c5d5e5f60616263646566676869657375697465016a67656e65726174696f6e07",
+      "wrapped_hex": "a461760162637458306552d82438884032cd6d0b9112c15e4a9c5c3d308278cd915c03ed13a50044da3cc01e8ca685f9ee14879c402cc561ee656e6f6e63655818505152535455565758595a5b5c5d5e5f606162636465666765737569746501"
     },
     {
       "context": "recovery-public-key",
