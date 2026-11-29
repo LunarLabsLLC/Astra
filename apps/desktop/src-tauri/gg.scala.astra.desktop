@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Astra
+Comment=Sign-in codes that stay on this device
+Exec=astra-desktop
+Icon=gg.scala.astra
+Categories=Utility;Security;
+StartupWMClass=gg.scala.astra
+Terminal=false
+Actions=QuickSearch;
+
+[Desktop Action QuickSearch]
+Name=Quick search
+Exec=astra-desktop --quick-search

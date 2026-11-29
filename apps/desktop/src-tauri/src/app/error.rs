@@ -1,0 +1,66 @@
+use astra_crypto::CryptoError;
+use astra_otp::{SecretError, UriError};
+use astra_vault::VaultError;
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UiError {
+    Locked,
+    Exists,
+    NoVault,
+    WrongPassword,
+    WeakPassword,
+    PasswordRequired,
+    KeyMissing,
+    Keyring,
+    Damaged,
+    Stale,
+    Storage,
+    InvalidKey,
+    NotSetupLink,
+    InvalidAccount,
+    NotFound,
+    Trashed,
+    Internal,
+}
+
+impl From<VaultError> for UiError {
+    fn from(error: VaultError) -> Self {
+        match error {
+            VaultError::Crypto(CryptoError::Decrypt) => Self::WrongPassword,
+            VaultError::WeakPassword => Self::WeakPassword,
+            VaultError::AlreadyExists => Self::Exists,
+            VaultError::Stale => Self::Stale,
+            VaultError::Storage | VaultError::InsecurePermissions => Self::Storage,
+            VaultError::NotFound => Self::NotFound,
+            VaultError::Trashed => Self::Trashed,
+            VaultError::Tampered
+            | VaultError::Damaged
+            | VaultError::Rollback
+            | VaultError::Downgrade
+            | VaultError::UnknownSigner
+            | VaultError::Malformed
+            | VaultError::NonCanonical
+            | VaultError::Envelope(_) => Self::Damaged,
+            _ => Self::Internal,
+        }
+    }
+}
+
+impl From<UriError> for UiError {
+    fn from(error: UriError) -> Self {
+        match error {
+            UriError::InvalidScheme => Self::NotSetupLink,
+            UriError::MissingSecret | UriError::InvalidSecret => Self::InvalidKey,
+            UriError::MissingAccount | UriError::InvalidText => Self::InvalidAccount,
+            _ => Self::NotSetupLink,
+        }
+    }
+}
+
+impl From<SecretError> for UiError {
+    fn from(_: SecretError) -> Self {
+        Self::InvalidKey
+    }
+}

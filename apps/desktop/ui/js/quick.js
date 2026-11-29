@@ -1,0 +1,139 @@
+import { h, icon, kbd, replace } from "./dom.js";
+import { applyTheme, invoke, listen, watchActivity } from "./ipc.js";
+import { Board, ref, rowNode } from "./rows.js";
+import { passwordField, unlockErrors } from "./forms.js";
+
+const root = document.getElementById("app");
+const announcer = document.getElementById("announce");
+const board = new Board();
+let rows = [];
+let selected = 0;
+let list = null;
+
+function announce(text) {
+  announcer.textContent = "";
+  requestAnimationFrame(() => (announcer.textContent = text));
+}
+
+const close = () => invoke("close_quick");
+
+async function render() {
+  board.stop();
+  const status = await invoke("status");
+  if (status.unlocked) return search();
+  return lockedView(status);
+}
+
+function lockedView(status) {
+  const field = status.password ? passwordField("Master password", "quick-password") : null;
+  const message = h("div", { class: "err", role: "alert", hidden: true });
+  const unlock = async () => {
+    try {
+      await invoke("unlock", { password: field ? field.input.value : null });
+      if (field) field.input.value = "";
+      await render();
+    } catch (code) {
+      message.hidden = false;
+      replace(message, icon("i-alert", false), code === "keyMissing" ? "The key to this vault is missing." : unlockErrors.words(code));
+      field?.input.focus();
+    }
+  };
+  const action = field
+    ? h("button", { type: "button", onclick: unlock }, kbd("Enter"), "Unlock")
+    : h("button", { class: "btn pri d", type: "button", onclick: unlock }, "Unlock", kbd("Enter"));
+  field?.input.addEventListener("keydown", (event) => event.key === "Enter" && unlock());
+  replace(
+    root,
+    h("div", { class: "psearch locked" }, icon("i-lock"), h("span", { class: "q ph grow", text: "Astra is locked" }), h("button", { type: "button", "aria-label": "Close", onclick: close }, kbd("Esc"))),
+    h("div", { class: "pbody" }, h("p", { text: "Unlock to search and copy codes." }), field?.label, field?.field, message, field ? null : action),
+    h("span", { class: "grow" }),
+    h("div", { class: "pfoot" }, field ? action : h("span"), h("span", { class: "grow" }), h("button", { type: "button", onclick: close }, "Close", kbd("Esc"))),
+  );
+  (field?.input ?? action).focus();
+}
+
+function paint(query, label) {
+  board.clear();
+  label.textContent = `${rows.length} ${rows.length === 1 ? "result" : "results"} in all vaults`;
+  const nodes = rows.map((row, index) => {
+    const parts = rowNode(row, query, {
+      onSelect: () => choose(index),
+      onCopy: () => copyAndClose(index),
+    });
+    parts.node.classList.toggle("sel", index === selected);
+    board.track(row, parts);
+    return parts.node;
+  });
+  replace(list, nodes);
+  board.tick().catch(() => {});
+}
+
+function choose(index) {
+  selected = Math.max(0, Math.min(rows.length - 1, index));
+  const nodes = [...list.querySelectorAll(".drow")];
+  nodes.forEach((node, position) => node.classList.toggle("sel", position === selected));
+  nodes[selected]?.scrollIntoView({ block: "nearest" });
+  if (nodes[selected]) announce(nodes[selected].getAttribute("aria-label"));
+}
+
+async function copyAndClose(index = selected) {
+  const row = rows[index];
+  if (!row) return;
+  await invoke("copy_code", { entry: ref(row) });
+  await close();
+}
+
+async function search() {
+  const input = h("input", { type: "search", "aria-label": "Search all vaults", placeholder: "Search all vaults", spellcheck: "false", autocomplete: "off" });
+  const label = h("div", { class: "plabel", "aria-live": "polite" });
+  list = h("ul", { class: "list", role: "list", "aria-label": "Results" });
+  const refresh = async () => {
+    try {
+      rows = await invoke("search", { query: input.value });
+    } catch {
+      return render();
+    }
+    selected = 0;
+    paint(input.value, label);
+  };
+  input.addEventListener("input", refresh);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      choose(selected + 1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      choose(selected - 1);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      copyAndClose();
+    }
+  });
+  replace(
+    root,
+    h("label", { class: "psearch" }, icon("i-search"), input, h("button", { type: "button", "aria-label": "Close", onclick: close }, kbd("Esc"))),
+    label,
+    list,
+    h("div", { class: "pfoot" }, h("button", { type: "button", onclick: () => copyAndClose() }, kbd("Enter"), "Copy and close"), h("span", { class: "grow" }), h("button", { type: "button", onclick: () => invoke("open_main") }, "Open Astra", kbd("Ctrl O"))),
+  );
+  input.focus();
+  await refresh();
+  board.start();
+}
+
+window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    close();
+  } else if (event.ctrlKey && event.key.toLowerCase() === "o") {
+    event.preventDefault();
+    invoke("open_main");
+  }
+});
+
+(async () => {
+  await applyTheme();
+  watchActivity();
+  await listen("astra://lock", () => render());
+  await render();
+})();

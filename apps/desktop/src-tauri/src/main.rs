@@ -1,0 +1,56 @@
+mod app;
+mod platform;
+mod shell;
+
+macro_rules! commands {
+    ($($extra:path),*) => {
+        tauri::generate_handler![
+            shell::ipc::status,
+            shell::ipc::password_strength,
+            shell::ipc::create_vault,
+            shell::ipc::take_recovery_key,
+            shell::ipc::copy_recovery_key,
+            shell::ipc::finish_recovery_key,
+            shell::ipc::unlock,
+            shell::ipc::lock,
+            shell::ipc::activity,
+            shell::ipc::library,
+            shell::ipc::entries,
+            shell::ipc::search,
+            shell::ipc::codes,
+            shell::ipc::copy_code,
+            shell::ipc::inspect_setup,
+            shell::ipc::add_account,
+            shell::ipc::edit_account,
+            shell::ipc::set_favourite,
+            shell::ipc::move_to_trash,
+            shell::ipc::restore,
+            shell::ipc::settings,
+            shell::ipc::set_theme,
+            shell::ipc::set_lock_after,
+            shell::ipc::open_main,
+            shell::ipc::close_quick,
+            $($extra),*
+        ]
+    };
+}
+
+const QUICK_FLAG: &str = "--quick-search";
+
+fn main() {
+    let quick_first = std::env::args().any(|argument| argument == QUICK_FLAG);
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _| {
+            shell::activate(app, argv.iter().any(|argument| argument == QUICK_FLAG));
+        }))
+        .setup(move |app| Ok(shell::setup(app.handle(), quick_first)?));
+    #[cfg(feature = "e2e")]
+    let builder = builder
+        .on_page_load(shell::e2e::on_page_load)
+        .invoke_handler(commands![shell::e2e::e2e_report]);
+    #[cfg(not(feature = "e2e"))]
+    let builder = builder.invoke_handler(commands![]);
+    builder
+        .run(tauri::generate_context!())
+        .expect("Astra could not start");
+}

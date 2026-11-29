@@ -1,0 +1,60 @@
+use astra_crypto::{
+    CryptoError, DeviceKeyKind, DeviceWrappingKey, KEY_LEN, NONCE_LEN, Nonce, Purpose, SubKey,
+    SymmetricKey, decrypt, encrypt,
+};
+use zeroize::Zeroizing;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeystoreError {
+    Unavailable,
+    Missing,
+    Failed,
+}
+
+pub trait Keystore: Send + Sync {
+    fn available(&self) -> bool;
+
+    fn create(&self) -> Result<DeviceKey, KeystoreError>;
+
+    fn load(&self) -> Result<DeviceKey, KeystoreError>;
+
+    fn remove(&self);
+}
+
+pub struct DeviceKey(SubKey);
+
+impl DeviceKey {
+    pub fn from_secret(secret: &[u8]) -> Result<Self, KeystoreError> {
+        let bytes: [u8; KEY_LEN] = secret.try_into().map_err(|_| KeystoreError::Failed)?;
+        Ok(Self(
+            SymmetricKey::from_bytes(bytes).derive(Purpose::KeyWrap),
+        ))
+    }
+
+    pub fn generate_secret() -> Result<Zeroizing<[u8; KEY_LEN]>, KeystoreError> {
+        astra_crypto::random_bytes::<KEY_LEN>()
+            .map(Zeroizing::new)
+            .map_err(|_| KeystoreError::Failed)
+    }
+}
+
+impl DeviceWrappingKey for DeviceKey {
+    fn kind(&self) -> DeviceKeyKind {
+        DeviceKeyKind::Wrapping
+    }
+
+    fn wrap(&self, aad: &[u8], key: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        let nonce = Nonce::generate()?;
+        let mut wrapped = nonce.as_bytes().to_vec();
+        wrapped.extend(encrypt(&self.0, &nonce, aad, key)?);
+        Ok(wrapped)
+    }
+
+    fn unwrap(&self, aad: &[u8], wrapped: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+        let (nonce, ciphertext) = wrapped
+            .split_first_chunk::<NONCE_LEN>()
+            .ok_or(CryptoError::DeviceKey)?;
+        let plaintext = decrypt(&self.0, &Nonce::from_bytes(*nonce), aad, ciphertext)?;
+        Ok(Zeroizing::new(plaintext.as_bytes().to_vec()))
+    }
+}
