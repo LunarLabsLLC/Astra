@@ -433,7 +433,8 @@ impl VaultStore {
                     vault_store.pending = entries;
                     vault_store.registry = registry;
                 }
-                Err(error) => vault_store.read_only = Some(error),
+                Err(VaultError::TooLarge) => vault_store.read_only = Some(VaultError::TooLarge),
+                Err(error) => return Err(error),
             }
         }
         vault_store.connection.execute_batch("COMMIT")?;
@@ -2444,6 +2445,65 @@ mod tests {
         assert_eq!(store.create_vault("Work").err(), Some(VaultError::TooLarge));
         drop(store);
         assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
+    }
+
+    fn swapped_recovery_signer(store: &VaultStore, new_id: bool) -> Vec<Change> {
+        let other = RecoveryKey::from_key(SymmetricKey::from_bytes([7; 32])).signing_key();
+        let current = store.registry.recovery().unwrap();
+        let id = if new_id { [0x77; 32] } else { current.id };
+        let mut registry = store.registry.clone();
+        let set = registry
+            .append(
+                EntryKind::SetRecovery {
+                    recovery: Some(Box::new(RecoveryInfo {
+                        id,
+                        sign: other.verifying_key(),
+                        blob: current.blob,
+                    })),
+                },
+                Signer::Device(store.device),
+                &[&store.signer, &other],
+            )
+            .unwrap();
+        let keyring = store.keyring.with_recovery(Some(RecoveryPublic {
+            seal: store.keyring.recovery.unwrap().seal,
+            sign: other.verifying_key(),
+        }));
+        let ring = registry
+            .append(
+                EntryKind::Keyring {
+                    keyring: keyring
+                        .seal(&store.user_key, registry.account(), registry.epoch())
+                        .unwrap(),
+                },
+                Signer::Device(store.device),
+                &[&store.signer],
+            )
+            .unwrap();
+        vec![Change::Registry(set), Change::Registry(ring)]
+    }
+
+    #[test]
+    fn a_recovery_key_unlock_refuses_a_registry_that_names_another_recovery_signer() {
+        for new_id in [false, true] {
+            let fixture = fixture();
+            let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+            let recovery_key = store.create_recovery_key().unwrap();
+            store
+                .apply(swapped_recovery_signer(&store, new_id))
+                .unwrap();
+            drop(store);
+            assert!(
+                unlock_with_password(&fixture.path)
+                    .registry
+                    .recovery()
+                    .is_some()
+            );
+            assert!(
+                VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).is_err(),
+                "new id: {new_id}"
+            );
+        }
     }
 
     fn planted_recovery_public(store: &VaultStore) -> Vec<Change> {
