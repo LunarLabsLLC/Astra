@@ -783,6 +783,7 @@ mod tests {
                 device: FIRST,
                 key: signer(1).verifying_key(),
                 personal: VAULT,
+                server: crate::registry::LOCAL_SERVER.to_owned(),
                 recovery: None,
             },
             &[&signer(1)],

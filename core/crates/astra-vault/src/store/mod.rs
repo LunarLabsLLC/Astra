@@ -1939,6 +1939,7 @@ pub(crate) fn new_registry(
             device,
             key: signer.verifying_key(),
             personal,
+            server: crate::registry::LOCAL_SERVER.to_owned(),
             recovery: recovery.map(|(info, _)| Box::new(info)),
         },
         &keys,

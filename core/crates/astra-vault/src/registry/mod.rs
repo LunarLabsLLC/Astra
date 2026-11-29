@@ -15,7 +15,7 @@ pub(crate) const REGISTRY_VERSION: u64 = 1;
 pub(crate) const MAX_ENTRY_LEN: usize = 16 * 1024;
 pub(crate) const MAX_ACTIVE_DEVICES: usize = 50;
 pub(crate) const MAX_VAULTS: usize = 100;
-const LOCAL_SERVER: &str = "local";
+pub(crate) const LOCAL_SERVER: &str = "local";
 
 pub(crate) type Hash = [u8; KEY_LEN];
 
@@ -71,6 +71,7 @@ pub(crate) enum EntryKind {
         device: DeviceId,
         key: VerifyingKey,
         personal: VaultId,
+        server: String,
         recovery: Option<Box<RecoveryInfo>>,
     },
     AddDevice {
@@ -123,12 +124,13 @@ impl EntryKind {
                 device,
                 key,
                 personal,
+                server,
                 recovery,
             } => {
                 wire.device = Some(ByteArray::new(device.0));
                 wire.dsk_pub = Some(ByteArray::new(key.to_bytes()));
                 wire.personal = Some(ByteArray::new(personal.0));
-                wire.server = Some(LOCAL_SERVER.to_owned());
+                wire.server = Some(server.clone());
                 wire.recovery = recovery.as_deref().map(WireRecovery::from_info);
             }
             Self::AddDevice { device, key, via } => {
@@ -189,6 +191,7 @@ impl EntryKind {
                     device: DeviceId(id(&wire.device)?),
                     key: key()?,
                     personal: VaultId(id(&wire.personal)?),
+                    server: LOCAL_SERVER.to_owned(),
                     recovery: recovery()?,
                 }
             }
@@ -351,7 +354,7 @@ struct DeviceRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Registry {
     account: AccountId,
-    server: &'static str,
+    server: String,
     epoch: u64,
     personal: VaultId,
     hashes: Vec<Hash>,
@@ -393,6 +396,7 @@ impl Registry {
             device,
             key,
             personal,
+            server,
             recovery,
         } = &entry.kind
         else {
@@ -410,7 +414,7 @@ impl Registry {
         entry.verify(&keys)?;
         Ok(Self {
             account: entry.account,
-            server: LOCAL_SERVER,
+            server: server.clone(),
             epoch: 0,
             personal: *personal,
             hashes: vec![entry.hash()],
@@ -846,6 +850,7 @@ mod tests {
                 device: FIRST,
                 key: keys.first.verifying_key(),
                 personal: PERSONAL,
+                server: LOCAL_SERVER.to_owned(),
                 recovery: Some(Box::new(recovery_info(keys))),
             },
             Signer::Device(FIRST),
@@ -1324,21 +1329,26 @@ mod tests {
     #[test]
     fn self_enrolment_is_accepted_only_on_a_local_registry() {
         let keys = keys();
-        let (local, _) = Registry::genesis(
-            ACCOUNT,
-            EntryKind::Genesis {
-                device: FIRST,
-                key: keys.first.verifying_key(),
-                personal: PERSONAL,
-                recovery: None,
-            },
-            &[&keys.first],
-        )
-        .unwrap();
-        let synced = Registry {
-            server: "https://sync.scala.gg",
-            ..local.clone()
+        let genesis = |server: &str| {
+            Registry::genesis(
+                ACCOUNT,
+                EntryKind::Genesis {
+                    device: FIRST,
+                    key: keys.first.verifying_key(),
+                    personal: PERSONAL,
+                    server: server.to_owned(),
+                    recovery: None,
+                },
+                &[&keys.first],
+            )
+            .unwrap()
         };
+        let (local, _) = genesis(LOCAL_SERVER);
+        let (synced, synced_genesis) = genesis("https://sync.scala.gg");
+        assert_eq!(
+            Entry::from_cbor(&synced_genesis).err(),
+            Some(VaultError::UnsupportedVersion)
+        );
         for via in [Via::PasswordCredential, Via::Recovery] {
             let enrol = |mut registry: Registry| {
                 registry.append(
@@ -1365,6 +1375,7 @@ mod tests {
                 device: FIRST,
                 key: keys.first.verifying_key(),
                 personal: PERSONAL,
+                server: LOCAL_SERVER.to_owned(),
                 recovery: None,
             },
             &[&keys.first],
