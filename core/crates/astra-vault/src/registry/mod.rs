@@ -191,7 +191,7 @@ impl EntryKind {
                     device: DeviceId(id(&wire.device)?),
                     key: key()?,
                     personal: VaultId(id(&wire.personal)?),
-                    server: LOCAL_SERVER.to_owned(),
+                    server: wire.server.clone().ok_or(VaultError::Malformed)?,
                     recovery: recovery()?,
                 }
             }
@@ -1324,6 +1324,20 @@ mod tests {
                 failure["name"]
             );
         }
+    }
+
+    #[test]
+    fn a_decoded_genesis_keeps_the_server_it_names() {
+        let entry = chain(&keys()).remove(0).1;
+        let bytes = entry.to_cbor();
+        let decoded = Entry::from_cbor(&bytes).unwrap();
+        assert!(matches!(
+            &decoded.kind,
+            EntryKind::Genesis { server, .. } if server == LOCAL_SERVER
+        ));
+        assert_eq!(decoded.to_cbor(), bytes);
+        let registry = Registry::from_entries([bytes.as_slice()].into_iter()).unwrap();
+        assert_eq!(registry.server, LOCAL_SERVER);
     }
 
     #[test]
