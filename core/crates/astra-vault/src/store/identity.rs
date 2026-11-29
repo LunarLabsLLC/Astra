@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use astra_crypto::{
     DeviceWrappingKey, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, Purpose, SigningKey, SymmetricKey,
-    VerifyingKey, unwrap_with_device, wrap_with_device,
+    VerifyingKey,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -34,9 +34,9 @@ impl StoredIdentity {
         signer: &SigningKey,
         device_key: &dyn DeviceWrappingKey,
     ) -> Result<Vec<u8>, VaultError> {
-        let key = wrap_with_device(
+        let key = super::device::seal(
             device_key,
-            &WrapContext::DeviceSigningKey { device }.aad(),
+            &WrapContext::DeviceSigningKey { device },
             signer.seed(),
         )?;
         Ok(encode(&WireIdentity {
@@ -57,12 +57,11 @@ impl StoredIdentity {
         &self,
         device_key: &dyn DeviceWrappingKey,
     ) -> Result<SigningKey, VaultError> {
-        let seed = unwrap_with_device(
+        let seed = super::device::open(
             device_key,
             &WrapContext::DeviceSigningKey {
                 device: self.device,
-            }
-            .aad(),
+            },
             &self.key,
         )?;
         Ok(SigningKey::from_seed(seed))

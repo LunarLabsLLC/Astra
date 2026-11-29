@@ -4,7 +4,7 @@ use astra_crypto::Argon2Profile;
 use astra_vault::{
     AddOutcome, EntryEdit, Protection, Unlock, UnlockMethods, VaultError, VaultStore,
 };
-use support::{MemoryDeviceKey, TempDir, otp};
+use support::{MemoryDeviceKey, TempDir, UnwrapFailsKey, otp};
 
 const SECRET: &[u8] = b"12345678901234567890";
 
@@ -1137,4 +1137,147 @@ fn a_stale_second_session_is_refused_instead_of_rewinding_a_head() {
         assert_eq!(store.vault(vault).unwrap().name(), "Renamed first");
         assert_eq!(store.vaults().len(), 2);
     }
+}
+
+#[test]
+fn reauthentication_checks_every_credential_without_writing() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    store
+        .set_master_password(b"correct horse battery", Argon2Profile::Constrained)
+        .unwrap();
+    let before = all_slots(&path);
+    store.reauthenticate(Unlock::Device(&device_key)).unwrap();
+    store
+        .reauthenticate(Unlock::RecoveryKey(&recovery_key))
+        .unwrap();
+    store
+        .reauthenticate(Unlock::Password(b"correct horse battery"))
+        .unwrap();
+    assert!(store.reauthenticate(Unlock::Password(b"wrong")).is_err());
+    assert!(
+        store
+            .reauthenticate(Unlock::Device(&MemoryDeviceKey::new()))
+            .is_err()
+    );
+    let other_key = astra_crypto::RecoveryKey::generate().unwrap();
+    assert!(
+        store
+            .reauthenticate(Unlock::RecoveryKey(&other_key))
+            .is_err()
+    );
+    assert_eq!(all_slots(&path), before);
+    store.create_vault("Work").unwrap();
+}
+
+#[test]
+fn reauthentication_refuses_a_credential_for_another_store() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut first = VaultStore::create(
+        &directory.path("first.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    let mut second = VaultStore::create(
+        &directory.path("second.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    let first_recovery = first.create_recovery_key().unwrap();
+    second.create_recovery_key().unwrap();
+    assert!(
+        second
+            .reauthenticate(Unlock::RecoveryKey(&first_recovery))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_device_key_that_does_not_round_trip_is_never_enrolled() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let broken = UnwrapFailsKey(MemoryDeviceKey::new());
+    assert_eq!(
+        VaultStore::create(&path, Protection::Device(&broken)).err(),
+        Some(VaultError::Crypto(astra_crypto::CryptoError::DeviceKey))
+    );
+    assert!(!path.exists());
+    let mut store = VaultStore::create(
+        &path,
+        Protection::Password(b"correct horse battery", Argon2Profile::Constrained),
+    )
+    .unwrap();
+    let before = all_slots(&path);
+    assert_eq!(
+        store.set_device_key(&broken).err(),
+        Some(VaultError::Crypto(astra_crypto::CryptoError::DeviceKey))
+    );
+    assert_eq!(all_slots(&path), before);
+    assert!(store.needs_device_enrolment());
+    store.create_vault("Work").unwrap();
+}
+
+#[test]
+fn the_recovery_key_display_state_follows_the_current_key() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    assert!(!store.recovery_key_displayed());
+    assert_eq!(
+        store.mark_recovery_key_displayed().err(),
+        Some(VaultError::NoRecoveryKey)
+    );
+    let first = store.create_recovery_key().unwrap();
+    assert!(!store.recovery_key_displayed());
+    store.mark_recovery_key_displayed().unwrap();
+    drop(store);
+    let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    assert!(store.recovery_key_displayed());
+    let second = astra_crypto::RecoveryKey::generate().unwrap();
+    store.install_recovery_key(&second, false).unwrap();
+    assert!(!store.recovery_key_displayed());
+    drop(store);
+    let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    assert!(!store.recovery_key_displayed());
+    let third = astra_crypto::RecoveryKey::generate().unwrap();
+    store.install_recovery_key(&third, true).unwrap();
+    drop(store);
+    assert!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key))
+            .unwrap()
+            .recovery_key_displayed()
+    );
+    assert!(VaultStore::unlock(&path, Unlock::RecoveryKey(&first)).is_err());
+    assert!(VaultStore::unlock(&path, Unlock::RecoveryKey(&second)).is_err());
+    VaultStore::unlock(&path, Unlock::RecoveryKey(&third)).unwrap();
+}
+
+#[test]
+fn a_legacy_raw_blob_device_slot_is_rejected() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    drop(VaultStore::create(&path, Protection::Device(&device_key)).unwrap());
+    let versioned = slot(&path, "device");
+    let value: ciborium::Value = ciborium::from_reader(versioned.as_slice()).unwrap();
+    let raw_blob = value
+        .as_map()
+        .unwrap()
+        .iter()
+        .find(|(key, _)| key.as_text() == Some("blob"))
+        .and_then(|(_, blob)| blob.as_bytes())
+        .unwrap()
+        .clone();
+    put_slot(&path, "device", &raw_blob);
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Malformed)
+    );
+    put_slot(&path, "device", &versioned);
+    VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
 }

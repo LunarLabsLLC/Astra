@@ -7,6 +7,7 @@ compile_error!(
 compile_error!("select a sealing backend: enable the hpke-rustcrypto feature");
 
 mod aead;
+mod agreement;
 mod asymmetric;
 mod error;
 mod key;
@@ -16,6 +17,10 @@ mod recovery;
 mod suite;
 
 pub use aead::{NONCE_LEN, Nonce, Plaintext, TAG_LEN, decrypt, encrypt};
+pub use agreement::{
+    AGREEMENT_PUBLIC_KEY_LEN, AGREEMENT_SHARED_SECRET_LEN, DEVICE_AGREEMENT_LABEL,
+    DeviceKeyAgreement, unwrap_with_agreement, wrap_with_agreement,
+};
 pub use asymmetric::{
     ENCAPPED_KEY_LEN, PUBLIC_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SIGNATURE_LEN, SealedKey, SealingKey,
     SealingPublicKey, Signature, SigningKey, VerifyingKey, seal_key,
@@ -25,7 +30,8 @@ pub use key::{
     KEY_LEN, Purpose, RECOVERY_ID_LABEL, RecoveryId, SubKey, SymmetricKey, random_bytes,
 };
 pub use keywrap::{
-    DeviceWrappingKey, WRAPPED_KEY_LEN, unwrap_key, unwrap_with_device, wrap_key, wrap_with_device,
+    DeviceKeyKind, DeviceWrappingKey, WRAPPED_KEY_LEN, unwrap_key, unwrap_with_device, wrap_key,
+    wrap_with_device,
 };
 pub use password::{Argon2Profile, SALT_LEN, derive_password_key};
 pub use recovery::{

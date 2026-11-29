@@ -1,0 +1,142 @@
+package gg.scala.astra.ffi
+
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.security.SecureRandom
+import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/**
+ * @author Luna
+ * @date 2026-11-28
+ */
+class SoftwareDeviceKey : WrappingKey {
+    private val random = SecureRandom()
+    private val secret = SecretKeySpec(ByteArray(32).also(random::nextBytes), "AES")
+
+    override fun wrap(aad: ByteArray, key: ByteArray): ByteArray {
+        val iv = ByteArray(IV_LEN).also(random::nextBytes)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secret, GCMParameterSpec(TAG_BITS, iv))
+        cipher.updateAAD(aad)
+        try {
+            return iv + cipher.doFinal(key)
+        } finally {
+            key.fill(0)
+        }
+    }
+
+    override fun unwrap(aad: ByteArray, wrapped: ByteArray): ByteArray {
+        if (wrapped.size <= IV_LEN) throw DeviceKeyException.Failed()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(TAG_BITS, wrapped, 0, IV_LEN))
+        cipher.updateAAD(aad)
+        try {
+            return cipher.doFinal(wrapped, IV_LEN, wrapped.size - IV_LEN)
+        } catch (error: AEADBadTagException) {
+            throw DeviceKeyException.Invalidated()
+        }
+    }
+
+    override fun protectionLevel(): ProtectionLevel = ProtectionLevel.SOFTWARE
+
+    private companion object {
+        const val IV_LEN = 12
+        const val TAG_BITS = 128
+    }
+}
+
+/**
+ * @author Luna
+ * @date 2026-11-28
+ */
+class EndToEndTest {
+    private val directory = Files.createTempDirectory("astra-ffi-kotlin")
+    private val seed = "kotlin binding test seed 0123".toByteArray()
+
+    @AfterTest
+    fun cleanUp() {
+        directory.toFile().deleteRecursively()
+    }
+
+    @Test
+    fun createAddCodeLockAndUnlockWithAKotlinDeviceKey() {
+        val key = SoftwareDeviceKey()
+        val store = AstraStore(directory.resolve("vault.sqlite").toString())
+        assertFalse(store.exists())
+
+        store.create(NewProtection.Device(DeviceKey.Wrapping(key)))
+        val recoveryKey = store.takeNewRecoveryKey()!!
+        val grouped = recoveryKey.grouped()
+        assertEquals(69, grouped.length)
+        assertFalse(recoveryKey.toString().contains(grouped))
+        assertEquals(null, store.takeNewRecoveryKey())
+        assertTrue(store.recoveryKeyDisplayed())
+        assertEquals(ProtectionLevel.SOFTWARE, store.deviceProtection())
+
+        val personal = store.vaults().single { it.personal }.id
+        val uri = "otpauth://totp/Forge:luna?secret=${base32(seed)}&issuer=Forge".toByteArray()
+        val added = store.addFromUri(personal, uri, false) as AddResult.Added
+        uri.fill(0)
+
+        val entry = store.entries(personal).single()
+        assertEquals("Forge", entry.issuer)
+        assertEquals("luna", entry.label)
+        assertEquals(EntryKind.Totp(30u), entry.kind)
+        assertFalse(entry.toString().contains(base32(seed)))
+
+        val before = System.currentTimeMillis() / 1000
+        val code = store.currentCode(personal, added.entryId)
+        val after = System.currentTimeMillis() / 1000
+        assertTrue(code.code in setOf(totp(seed, before), totp(seed, after)), code.code)
+        assertTrue(code.secondsRemaining!! in 1u..30u)
+
+        store.lock()
+        assertTrue(store.isLocked())
+        assertFailsWith<AstraException.Locked> { store.currentCode(personal, added.entryId) }
+
+        assertFailsWith<AstraException.DeviceKey> {
+            store.unlock(Credential.Device(DeviceKey.Wrapping(SoftwareDeviceKey())))
+        }
+        assertTrue(store.isLocked())
+
+        store.unlock(Credential.Device(DeviceKey.Wrapping(key)))
+        assertFalse(store.needsDeviceEnrolment())
+        assertEquals(ProtectionLevel.SOFTWARE, store.deviceProtection())
+        val reopened = store.currentCode(personal, added.entryId)
+        val now = System.currentTimeMillis() / 1000
+        assertTrue(reopened.code in setOf(totp(seed, now - 1), totp(seed, now)), reopened.code)
+
+        store.lock()
+        store.unlock(Credential.RecoveryKey(grouped.toByteArray()))
+        assertEquals(null, store.deviceProtection())
+        assertTrue(store.needsDeviceEnrolment())
+        store.enrolDevice(DeviceKey.Wrapping(key))
+        assertEquals(ProtectionLevel.SOFTWARE, store.deviceProtection())
+        store.close()
+    }
+
+    private fun totp(secret: ByteArray, unixSeconds: Long): String {
+        val mac = Mac.getInstance("HmacSHA1")
+        mac.init(SecretKeySpec(secret, "HmacSHA1"))
+        val digest = mac.doFinal(ByteBuffer.allocate(8).putLong(unixSeconds / 30).array())
+        val offset = digest.last().toInt() and 0x0f
+        val binary = ByteBuffer.wrap(digest, offset, 4).int and 0x7fffffff
+        return (binary % 1_000_000).toString().padStart(6, '0')
+    }
+
+    private fun base32(bytes: ByteArray): String {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+        val bits = bytes.joinToString("") { (it.toInt() and 0xff).toString(2).padStart(8, '0') }
+        return bits.chunked(5).joinToString("") { alphabet[it.padEnd(5, '0').toInt(2)].toString() }
+    }
+}
