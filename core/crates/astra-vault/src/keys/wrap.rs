@@ -296,7 +296,9 @@ mod tests {
         kid_hex: Option<String>,
         device_id_hex: Option<String>,
         store_id_hex: Option<String>,
+        account_id_hex: Option<String>,
         generation: Option<u64>,
+        epoch: Option<u64>,
         salt_hex: Option<String>,
         argon2: Option<String>,
         aad_hex: String,
@@ -354,6 +356,15 @@ mod tests {
             },
             "recovery-public-key" => WrapContext::RecoveryPublicKey,
             "recovery-key-displayed" => WrapContext::RecoveryKeyDisplayed,
+            "account-state" => WrapContext::AccountState {
+                store: StoreId(array(&case.store_id_hex)),
+                account: AccountId(array(&case.account_id_hex)),
+                generation: case.generation.unwrap(),
+            },
+            "account-keyring" => WrapContext::AccountKeyring {
+                account: AccountId(array(&case.account_id_hex)),
+                epoch: case.epoch.unwrap(),
+            },
             other => panic!("unknown context {other}"),
         }
     }
@@ -372,7 +383,7 @@ mod tests {
             .derive(Purpose::KeyWrap);
         let key: [u8; 32] = array(&Some(vectors.key_hex.clone()));
         let nonce = Nonce::from_bytes(array(&Some(vectors.nonce_hex.clone())));
-        assert_eq!(vectors.cases.len(), 11);
+        assert_eq!(vectors.cases.len(), 13);
         let mut aads = std::collections::HashSet::new();
         for case in &vectors.cases {
             let context = context(case);

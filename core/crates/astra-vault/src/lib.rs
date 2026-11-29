@@ -348,6 +348,8 @@ mod tests {
             VaultError::InvalidField => "invalid_field",
             VaultError::Downgrade => "downgrade",
             VaultError::Rollback => "rollback",
+            VaultError::Tampered => "tampered",
+            VaultError::UnknownSigner => "unknown_signer",
             VaultError::Crypto(_) => "crypto",
             other => panic!("unexpected error {other}"),
         }

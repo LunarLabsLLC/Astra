@@ -281,3 +281,77 @@ struct WireKeyring {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sign_pub: Option<ByteArray<PUBLIC_KEY_LEN>>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use astra_crypto::RecoveryKey;
+
+    #[test]
+    fn the_keyring_opens_only_for_its_account_and_epoch() {
+        let user_key = SymmetricKey::from_bytes([0x55; KEY_LEN]);
+        let account = AccountId([0x0a; ID_LEN]);
+        let recovery_key = RecoveryKey::from_key(SymmetricKey::from_bytes([5; KEY_LEN]));
+        let recovery = RecoveryPublic {
+            seal: recovery_key.sealing_key().unwrap().public_key(),
+            sign: recovery_key.signing_key().verifying_key(),
+        };
+        let keyring = Keyring::generate(None)
+            .unwrap()
+            .with_recovery(Some(recovery));
+        let sealed = keyring.seal(&user_key, account, 0).unwrap();
+        let opened = Keyring::open(&user_key, account, 0, &sealed).unwrap();
+        assert_eq!(opened.recovery, Some(recovery));
+        assert_eq!((*opened.uek, *opened.ask), (*keyring.uek, *keyring.ask));
+        assert_ne!(*keyring.uek, *keyring.ask);
+        for (key, account, epoch) in [
+            (SymmetricKey::from_bytes([0x56; KEY_LEN]), account, 0),
+            (
+                SymmetricKey::from_bytes([0x55; KEY_LEN]),
+                AccountId([0x0b; ID_LEN]),
+                0,
+            ),
+            (SymmetricKey::from_bytes([0x55; KEY_LEN]), account, 1),
+        ] {
+            assert!(Keyring::open(&key, account, epoch, &sealed).is_err());
+        }
+        let cleared = keyring
+            .with_recovery(None)
+            .seal(&user_key, account, 0)
+            .unwrap();
+        assert_eq!(
+            Keyring::open(&user_key, account, 0, &cleared)
+                .unwrap()
+                .recovery,
+            None
+        );
+    }
+
+    #[test]
+    fn the_account_state_round_trips_and_binds_its_generation() {
+        let user_key = SymmetricKey::from_bytes([0x55; KEY_LEN]);
+        let store = StoreId([0x5a; ID_LEN]);
+        let state = AccountState {
+            account: AccountId([0x0a; ID_LEN]),
+            generation: 3,
+            epoch: 0,
+            registry: (4, [1; KEY_LEN]),
+            vaults: BTreeMap::from([(VaultId([2; ID_LEN]), (5, [3; KEY_LEN]))]),
+            slots: BTreeMap::from([("password".to_owned(), [4; KEY_LEN])]),
+        };
+        let sealed = state.seal(&user_key, store).unwrap();
+        assert_eq!(
+            AccountState::open(&user_key, store, &sealed).unwrap(),
+            state
+        );
+        let mut wire: ciborium::Value = ciborium::from_reader(&sealed[..]).unwrap();
+        for (key, value) in wire.as_map_mut().unwrap() {
+            if key.as_text() == Some("generation") {
+                *value = ciborium::Value::Integer(2.into());
+            }
+        }
+        let mut regenerated = Vec::new();
+        ciborium::into_writer(&wire, &mut regenerated).unwrap();
+        assert!(AccountState::open(&user_key, store, &regenerated).is_err());
+    }
+}

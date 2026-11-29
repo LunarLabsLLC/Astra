@@ -241,6 +241,10 @@ impl Commit {
 }
 
 pub(crate) fn record_set_digest(vault: VaultId, epoch: u64, leaves: &[Leaf]) -> Hash {
+    sha256(&record_set_preimage(vault, epoch, leaves))
+}
+
+fn record_set_preimage(vault: VaultId, epoch: u64, leaves: &[Leaf]) -> Vec<u8> {
     let leaves: Vec<WireLeaf> = leaves
         .iter()
         .map(|leaf| WireLeaf {
@@ -251,12 +255,7 @@ pub(crate) fn record_set_digest(vault: VaultId, epoch: u64, leaves: &[Leaf]) -> 
             version: leaf.version,
         })
         .collect();
-    sha256(&encode(&(
-        RECORD_SET_LABEL,
-        ByteArray::new(vault.0),
-        epoch,
-        leaves,
-    )))
+    encode(&(RECORD_SET_LABEL, ByteArray::new(vault.0), epoch, leaves))
 }
 
 fn signed_message(body: &[u8]) -> Vec<u8> {
@@ -480,4 +479,337 @@ struct WireLeaf {
     item: ByteArray<ID_LEN>,
     live: bool,
     version: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::error_name;
+    use crate::{WrapContext, model::vault::Vault as VaultModel};
+    use serde_json::{Value, json};
+
+    const VAULT: VaultId = VaultId([0xa0; ID_LEN]);
+    const FIRST: DeviceId = DeviceId([0x11; ID_LEN]);
+    const SECOND: DeviceId = DeviceId([0x22; ID_LEN]);
+
+    fn signer(byte: u8) -> SigningKey {
+        SigningKey::from_seed(SymmetricKey::from_bytes([byte; KEY_LEN]))
+    }
+
+    fn vault_key() -> SymmetricKey {
+        SymmetricKey::from_bytes([0x42; KEY_LEN])
+    }
+
+    fn meta() -> VaultModel {
+        VaultModel::new(VaultKind::Personal, "Personal".to_owned(), 0).unwrap()
+    }
+
+    fn leaves() -> Vec<Leaf> {
+        vec![
+            Leaf {
+                item: ItemId([0x01; ID_LEN]),
+                version: 1,
+                live: Some(([0xe1; KEY_LEN], [0xf1; KEY_LEN])),
+            },
+            Leaf {
+                item: ItemId([0x02; ID_LEN]),
+                version: 4,
+                live: Some(([0xe2; KEY_LEN], [0xf2; KEY_LEN])),
+            },
+            Leaf {
+                item: ItemId([0x03; ID_LEN]),
+                version: 2,
+                live: None,
+            },
+        ]
+    }
+
+    fn seal(header: CommitHeader, key: &SigningKey, nonce: u8) -> Commit {
+        Commit::seal_with_nonce(
+            key,
+            header,
+            &vault_key(),
+            &meta(),
+            Nonce::from_bytes([nonce; NONCE_LEN]),
+        )
+        .unwrap()
+    }
+
+    fn genesis() -> Commit {
+        let mut header = CommitHeader::after(None, VAULT, VaultKind::Personal, FIRST).unwrap();
+        header.registry = (1, [0x77; KEY_LEN]);
+        header.vault_key = Some(
+            WrappedKey::wrap_with_nonce(
+                &SymmetricKey::from_bytes([0x55; KEY_LEN]).derive(Purpose::KeyWrap),
+                &WrapContext::VaultKey { vault: VAULT },
+                Nonce::from_bytes([0x25; NONCE_LEN]),
+                &vault_key(),
+            )
+            .unwrap(),
+        );
+        header.changes = leaves()
+            .iter()
+            .map(|leaf| RecordChange {
+                item: leaf.item,
+                version: leaf.version,
+                base: leaf.version - 1,
+                put: leaf.live,
+            })
+            .collect();
+        header.records = (3, record_set_digest(VAULT, 0, &leaves()));
+        header.argon2 = Argon2Profile::Standard;
+        seal(header, &signer(1), 0x24)
+    }
+
+    fn second(genesis: &Commit) -> CommitHeader {
+        let mut header =
+            CommitHeader::after(Some(genesis), VAULT, VaultKind::Personal, SECOND).unwrap();
+        header.registry = (2, [0x78; KEY_LEN]);
+        header.records = genesis.header().records;
+        header
+    }
+
+    fn signed_body(wire: &WireBody) -> Vec<u8> {
+        let body = encode(wire);
+        encode(&WireCommit {
+            sig: ByteArray::new(signer(1).sign(&signed_message(&body)).to_bytes()),
+            body: ByteBuf::from(body),
+        })
+    }
+
+    fn decode_failures(genesis: &Commit) -> Vec<(&'static str, Vec<u8>, &'static str)> {
+        let wire = || WireBody::from_header(genesis.header(), &genesis.nonce, &genesis.ciphertext);
+        let edit = |change: &dyn Fn(&mut WireBody)| {
+            let mut body = wire();
+            change(&mut body);
+            signed_body(&body)
+        };
+        vec![
+            (
+                "a rekey commit",
+                edit(&|body| body.rekey = true),
+                "unsupported_version",
+            ),
+            (
+                "a newer version",
+                edit(&|body| body.v = 3),
+                "unsupported_version",
+            ),
+            (
+                "an unknown suite",
+                edit(&|body| body.min_suite = 0),
+                "unsupported_suite",
+            ),
+            (
+                "unsorted changes",
+                edit(&|body| body.changes.reverse()),
+                "non_canonical",
+            ),
+            (
+                "a delete that names an envelope",
+                edit(&|body| body.changes[2].env = Some(ByteArray::new([0xe3; KEY_LEN]))),
+                "invalid_field",
+            ),
+            (
+                "a counter missing from counters",
+                edit(&|body| body.counter = 2),
+                "invalid_field",
+            ),
+            (
+                "an unknown kind",
+                edit(&|body| body.kind = "shared".to_owned()),
+                "invalid_field",
+            ),
+            (
+                "trailing bytes",
+                [genesis.to_cbor(), vec![0]].concat(),
+                "non_canonical",
+            ),
+        ]
+    }
+
+    fn chain_failures(genesis: &Commit) -> Vec<(&'static str, Commit, &'static str)> {
+        let build = |change: &dyn Fn(&mut CommitHeader)| {
+            let mut header = second(genesis);
+            change(&mut header);
+            seal(header, &signer(2), 0x26)
+        };
+        vec![
+            (
+                "a skipped counter",
+                build(&|header| {
+                    header.counter = 2;
+                    header.counters.insert(SECOND, 2);
+                }),
+                "rollback",
+            ),
+            (
+                "a dropped counter of another device",
+                build(&|header| {
+                    header.counters.remove(&FIRST);
+                }),
+                "rollback",
+            ),
+            (
+                "a lower registry head",
+                build(&|header| header.registry = (0, [0x76; KEY_LEN])),
+                "rollback",
+            ),
+            ("a skipped seq", build(&|header| header.seq = 2), "tampered"),
+            (
+                "a wrong prev",
+                build(&|header| header.prev = [0; KEY_LEN]),
+                "tampered",
+            ),
+            (
+                "a lower argon2 floor",
+                build(&|header| header.argon2 = Argon2Profile::Constrained),
+                "downgrade",
+            ),
+            (
+                "a vault key outside genesis",
+                build(&|header| header.vault_key = genesis.header().vault_key),
+                "invalid_field",
+            ),
+            (
+                "a changed kind",
+                build(&|header| header.kind = VaultKind::Organisation),
+                "invalid_field",
+            ),
+            (
+                "a later epoch",
+                build(&|header| header.epoch = 1),
+                "unsupported_version",
+            ),
+        ]
+    }
+
+    fn render() -> Value {
+        let genesis = genesis();
+        let next = seal(second(&genesis), &signer(2), 0x26);
+        let commit = |name: &str, commit: &Commit| {
+            json!({
+                "name": name,
+                "commit_hex": hex::encode(commit.to_cbor()),
+                "body_hex": hex::encode(&commit.body),
+                "hash_hex": hex::encode(commit.hash()),
+                "signature_hex": hex::encode(commit.signature.to_bytes()),
+            })
+        };
+        json!({
+            "description": "Vault commits: deterministic CBOR {sig, body: bstr(commit_body)}; the signature covers \"astra/v1/vault-commit\" || commit_body; prev is SHA-256 of the previous commit_body; records.digest is SHA-256 of the record-set preimage, the CBOR array [\"astra/v1/record-set\", vault, epoch, [leaf...]] with leaves {env?, key?, item, live, version} sorted by item",
+            "confirmed_by": "SHA-256 of the preimage and of each body, and every Ed25519 signature, checked with the Python cryptography package; the CBOR layout comes from the Rust core",
+            "vault_id_hex": hex::encode(VAULT.0),
+            "vault_key_hex": hex::encode([0x42u8; KEY_LEN]),
+            "user_key_hex": hex::encode([0x55u8; KEY_LEN]),
+            "signers": [
+                {"device_id_hex": hex::encode(FIRST.0), "seed_hex": hex::encode([1u8; KEY_LEN]), "public_hex": hex::encode(signer(1).verifying_key().to_bytes())},
+                {"device_id_hex": hex::encode(SECOND.0), "seed_hex": hex::encode([2u8; KEY_LEN]), "public_hex": hex::encode(signer(2).verifying_key().to_bytes())},
+            ],
+            "record_set": {
+                "preimage_hex": hex::encode(record_set_preimage(VAULT, 0, &leaves())),
+                "digest_hex": hex::encode(record_set_digest(VAULT, 0, &leaves())),
+            },
+            "commits": [commit("genesis", &genesis), commit("second device", &next)],
+            "decode_failures": decode_failures(&genesis).into_iter().map(|(name, bytes, error)| json!({
+                "name": name, "commit_hex": hex::encode(bytes), "error": error,
+            })).collect::<Vec<_>>(),
+            "chain_failures": chain_failures(&genesis).into_iter().map(|(name, commit, error)| json!({
+                "name": name, "commit_hex": hex::encode(commit.to_cbor()), "error": error,
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    fn vectors() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../../spec/vectors/vault/commit.json"
+        ))
+        .unwrap()
+    }
+
+    fn commit(text: &Value) -> Result<Commit, VaultError> {
+        Commit::from_cbor(&hex::decode(text.as_str().unwrap()).unwrap())
+    }
+
+    #[test]
+    fn commits_and_the_record_set_match_the_shared_vectors() {
+        assert_eq!(render(), vectors());
+    }
+
+    #[test]
+    fn the_shared_commits_verify_chain_and_open() {
+        let vectors = vectors();
+        let genesis = commit(&vectors["commits"][0]["commit_hex"]).unwrap();
+        let next = commit(&vectors["commits"][1]["commit_hex"]).unwrap();
+        genesis.check_genesis().unwrap();
+        next.check_follows(&genesis).unwrap();
+        genesis.verify(&signer(1).verifying_key()).unwrap();
+        next.verify(&signer(2).verifying_key()).unwrap();
+        assert_eq!(
+            genesis.verify(&signer(2).verifying_key()).err(),
+            Some(VaultError::Crypto(astra_crypto::CryptoError::Signature))
+        );
+        assert_eq!(next.open_meta(&vault_key()).unwrap().name(), "Personal");
+        assert!(
+            next.open_meta(&SymmetricKey::from_bytes([0; KEY_LEN]))
+                .is_err()
+        );
+        assert_eq!(next.check_genesis().err(), Some(VaultError::InvalidField));
+        assert_eq!(
+            genesis.check_follows(&next).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(
+            next.header().counters,
+            BTreeMap::from([(FIRST, 1), (SECOND, 1)])
+        );
+    }
+
+    #[test]
+    fn invalid_commits_are_refused_with_the_shared_errors() {
+        let vectors = vectors();
+        let genesis = commit(&vectors["commits"][0]["commit_hex"]).unwrap();
+        for failure in vectors["decode_failures"].as_array().unwrap() {
+            assert_eq!(
+                commit(&failure["commit_hex"]).err().map(error_name),
+                failure["error"].as_str(),
+                "{}",
+                failure["name"]
+            );
+        }
+        for failure in vectors["chain_failures"].as_array().unwrap() {
+            assert_eq!(
+                commit(&failure["commit_hex"])
+                    .and_then(|candidate| candidate.check_follows(&genesis))
+                    .err()
+                    .map(error_name),
+                failure["error"].as_str(),
+                "{}",
+                failure["name"]
+            );
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn record_set_digest_cost() {
+        let leaves: Vec<Leaf> = (0..10_000u32)
+            .map(|index| {
+                let mut item = [0; ID_LEN];
+                item[..4].copy_from_slice(&index.to_be_bytes());
+                Leaf {
+                    item: ItemId(item),
+                    version: 1,
+                    live: Some(([1; KEY_LEN], [2; KEY_LEN])),
+                }
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let digest = record_set_digest(VAULT, 0, &leaves);
+        println!(
+            "10000 leaves: {:?} ({})",
+            started.elapsed(),
+            hex::encode(digest)
+        );
+    }
 }

@@ -2305,4 +2305,37 @@ mod tests {
             VaultStore::unlock(&fixture.path, Unlock::Password(b"plain test password")).is_err()
         );
     }
+
+    #[test]
+    #[ignore]
+    fn a_write_to_a_full_vault_costs() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let personal = store.personal_vault();
+        let changes = (0..crate::MAX_VAULT_ENTRIES)
+            .map(|index| {
+                let otp = OtpUri::parse(&format!(
+                    "otpauth://totp/Bulk:user{index}?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Bulk"
+                ))
+                .unwrap();
+                Change::Entry(
+                    personal,
+                    ItemId(crate::envelope::random_id().unwrap()),
+                    Box::new(Entry::new(otp, 0)),
+                )
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        store.apply(changes).unwrap();
+        println!("one apply with 10000 entries: {:?}", started.elapsed());
+        let started = std::time::Instant::now();
+        store.rename_vault(personal, "Renamed").unwrap();
+        println!("rename on a full vault: {:?}", started.elapsed());
+        drop(store);
+        let started = std::time::Instant::now();
+        drop(
+            VaultStore::unlock(&fixture.path, Unlock::Password(b"correct horse battery")).unwrap(),
+        );
+        println!("unlock of a full vault: {:?}", started.elapsed());
+    }
 }
