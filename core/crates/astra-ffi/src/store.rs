@@ -175,7 +175,7 @@ impl AstraStore {
         password: SecretBytes,
         profile: PasswordProfile,
     ) -> Result<(), AstraError> {
-        self.with_released(|session| {
+        self.with_released_write(|session| {
             reauthenticate(session, credential)?;
             session
                 .store

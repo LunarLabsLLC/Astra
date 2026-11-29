@@ -1132,6 +1132,30 @@ fn locking_during_a_platform_callback_wins() {
     assert_eq!(store.vaults().err(), Some(AstraError::Locked));
     store.unlock(device(&other)).unwrap();
     assert!(!store.needs_device_enrolment().unwrap());
+
+    let confirming = Arc::new(ProbingKey {
+        inner: other.clone(),
+        store: std::sync::OnceLock::new(),
+        seen: Mutex::new(Vec::new()),
+        lock_during_call: true,
+        unlocks_after_lock: Mutex::new(Vec::new()),
+    });
+    confirming.store.set(store.clone()).ok().unwrap();
+    store
+        .set_master_password(
+            Credential::Device {
+                key: DeviceKey::Wrapping { key: confirming },
+            },
+            b"long master password".to_vec().into(),
+            PasswordProfile::Constrained,
+        )
+        .unwrap();
+    assert!(store.is_locked());
+    store
+        .unlock(Credential::Password {
+            password: b"long master password".to_vec().into(),
+        })
+        .unwrap();
 }
 
 #[test]
@@ -1464,4 +1488,49 @@ fn counters_selections_and_trash_matches_cross_the_boundary() {
         .unwrap();
     assert!(store.trash().unwrap().is_empty());
     assert!(store.entries(personal).unwrap().is_empty());
+}
+
+#[test]
+fn a_damaged_backup_is_reported_apart_from_a_wrong_key() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let recovery_key = create(
+        &store,
+        new_device(&TestKey::new(Ok(ProtectionLevel::Software))),
+    );
+    let personal = store.vaults().unwrap()[0].id.clone();
+    added(
+        store
+            .add_from_uri(personal, uri("GitHub", "luna"), false)
+            .unwrap(),
+    );
+    let backup = store.create_backup(BackupProtection::RecoveryKey).unwrap();
+    let right = || BackupCredential::RecoveryKey {
+        recovery_key: recovery_key.grouped().into_bytes().into(),
+    };
+    let other = create(
+        &directory.store("other.sqlite"),
+        new_device(&TestKey::new(Ok(ProtectionLevel::Software))),
+    );
+    let wrong = || BackupCredential::RecoveryKey {
+        recovery_key: other.grouped().into_bytes().into(),
+    };
+    let damaged = (0..backup.len())
+        .map(|index| {
+            let mut damaged = backup.clone();
+            damaged[index] ^= 1;
+            damaged
+        })
+        .find(|damaged| {
+            store.preview_restore(damaged.clone(), right()).err() == Some(AstraError::Damaged)
+        })
+        .unwrap();
+    assert_eq!(
+        store.preview_restore(damaged, wrong()).err(),
+        Some(AstraError::WrongCredential)
+    );
+    assert_eq!(
+        store.preview_restore(backup, wrong()).err(),
+        Some(AstraError::WrongCredential)
+    );
 }
