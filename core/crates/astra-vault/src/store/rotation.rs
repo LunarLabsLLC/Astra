@@ -80,6 +80,23 @@ impl VaultStore {
         self.rotate_with(&rotation, Some(device), |_| Ok(()))
     }
 
+    pub fn resume_rotation(
+        &mut self,
+        device_key: Option<&dyn DeviceWrappingKey>,
+        password: Option<&[u8]>,
+    ) -> Result<(), VaultError> {
+        if !self.rotation_pending()? {
+            return Ok(());
+        }
+        let seals = self.rotation_seals(&Rotation {
+            recovery: RotationRecovery::None,
+            device_key,
+            password,
+            profile: None,
+        })?;
+        self.finish_rotation(&seals, &|_| Ok(()))
+    }
+
     pub fn rotation_pending(&self) -> Result<bool, VaultError> {
         Ok(db::slot(&self.connection, PENDING_EPOCH_SLOT)?.is_some())
     }
@@ -100,7 +117,7 @@ impl VaultStore {
         self.finish_rotation(&seals, &interrupt)
     }
 
-    pub(super) fn resume_rotation(
+    pub(super) fn finish_on_unlock(
         &mut self,
         device_key: Option<&dyn DeviceWrappingKey>,
         password: Option<&[u8]>,
@@ -738,11 +755,10 @@ mod tests {
                     unlocks(kind, &key, &recovery_key).pop().unwrap(),
                 )
                 .unwrap();
-                if store.rotation_pending().unwrap() {
-                    store
-                        .rotate_keys(rotation(kind, &key, &recovery_key))
-                        .unwrap();
-                }
+                let rotation = rotation(kind, &key, &recovery_key);
+                store
+                    .resume_rotation(rotation.device_key, rotation.password)
+                    .unwrap();
                 assert_one_epoch(&store, 1);
                 assert!(!store.rotation_pending().unwrap());
                 assert_ne!(store.device_id(), device);

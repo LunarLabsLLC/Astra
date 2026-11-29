@@ -357,7 +357,7 @@ impl VaultStore {
             {
                 vault_store.read_only = Some(VaultError::NotEnrolled);
             }
-            vault_store.resume_rotation(device_key, password)?;
+            vault_store.finish_on_unlock(device_key, password)?;
         }
         Ok(vault_store)
     }
