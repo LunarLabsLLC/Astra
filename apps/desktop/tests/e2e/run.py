@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import shutil
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -164,6 +165,15 @@ class Run:
             while time.time() < deadline and self.clipboard().get("text"):
                 time.sleep(0.5)
             self.check(not self.clipboard().get("text"), "a lock clears the code Astra put on the clipboard")
+        elif name in ("pendingslot", "nopendingslot"):
+            vault = Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.sqlite"
+            connection = sqlite3.connect(f"file:{vault}?mode=ro", uri=True)
+            held = connection.execute("SELECT count(*) FROM slots WHERE name = 'recovery-pending'").fetchone()[0]
+            connection.close()
+            if name == "pendingslot":
+                self.check(held == 1, "the pending Recovery Key is sealed in the vault file while locked")
+            else:
+                self.check(held == 0, "confirming the Recovery Key deletes its pending slot")
         elif name == "killkeyring":
             self.keyring.terminate()
             self.keyring.wait(timeout=10)

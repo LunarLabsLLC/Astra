@@ -55,6 +55,8 @@
     await report(groups === 14 ? "ok" : "fail", `the Recovery Key shows ${groups} groups`);
     await invoke("lock");
     await until(() => heading("Vault locked"), "locked during the Recovery Key step");
+    await report(document.querySelector(".rkey") ? "fail" : "ok", "the locked window no longer shows the Recovery Key");
+    await report("wait", "pendingslot");
     if (config.mode === "password") {
       type(document.getElementById("unlock-password"), password);
       press("Enter");
@@ -62,13 +64,14 @@
       button("Unlock").click();
     }
     await until(() => heading("Save your Recovery Key"), "recovery key again", 30000);
-    await report(keyText() === recoveryKey ? "ok" : "fail", "a lock during the Recovery Key step keeps the same key pending");
+    await report(keyText() === recoveryKey ? "ok" : "fail", "after the lock the same Recovery Key comes back from the store");
     await shot("recovery-key");
     button("Copy").click();
     await until(() => document.querySelector(".col [role=status]")?.textContent.startsWith("Copied."), "copied line");
     document.querySelector("[role=checkbox]").click();
     (await until(() => button("Continue"), "continue")).click();
     await until(() => heading("Your vault is ready"), "ready");
+    await report("wait", "nopendingslot");
     await shot("ready");
     button("Add your first account").click();
     await until(() => document.getElementById("add-setup"), "add dialog");
