@@ -1,10 +1,13 @@
-use astra_crypto::{Argon2Profile, Purpose, SALT_LEN, SymmetricKey, derive_password_key};
+use astra_crypto::{
+    Argon2Profile, CryptoError, Purpose, SALT_LEN, SymmetricKey, derive_password_key,
+};
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 use unicode_normalization::UnicodeNormalization;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::cbor::{decode_canonical, encode};
+use crate::keys::strength::MAX_PASSWORD_LEN;
 use crate::{VaultError, WrapContext, WrappedKey};
 
 const MAX_PASSWORD_SLOT_LEN: usize = 256;
@@ -29,6 +32,9 @@ impl PasswordSlot {
         target: PasswordTarget,
         key: &SymmetricKey,
     ) -> Result<Self, VaultError> {
+        if password.len() > MAX_PASSWORD_LEN {
+            return Err(VaultError::TooLarge);
+        }
         let password = normalize_password(password);
         if password.is_empty() {
             return Err(VaultError::InvalidField);
@@ -52,6 +58,9 @@ impl PasswordSlot {
         password: &[u8],
         target: PasswordTarget,
     ) -> Result<SymmetricKey, VaultError> {
+        if password.len() > MAX_PASSWORD_LEN {
+            return Err(VaultError::Crypto(CryptoError::Decrypt));
+        }
         let password = normalize_password(password);
         let password_key = derive_password_key(&password, &self.salt, self.profile)?;
         self.wrapped.unwrap(

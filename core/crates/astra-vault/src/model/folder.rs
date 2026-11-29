@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 
 use crate::cbor::{decode_canonical, encode};
-use crate::model::entry::{MAX_RECORD_LEN, is_valid_text};
+use crate::model::entry::{MAX_RECORD_LEN, is_valid_display_text};
 use crate::{ID_LEN, ItemId, VaultError};
 
 const FOLDER_TYPE: &str = "folder";
@@ -16,7 +16,7 @@ pub struct Folder {
 
 impl Folder {
     pub fn new(name: String, parent: Option<ItemId>, order: u64) -> Result<Self, VaultError> {
-        if is_valid_text(&name) {
+        if is_valid_display_text(&name) {
             Ok(Self {
                 name,
                 parent,

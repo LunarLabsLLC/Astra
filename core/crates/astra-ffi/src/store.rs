@@ -129,13 +129,30 @@ impl AstraStore {
         self.with(|session| Ok(session.protection))
     }
 
-    pub fn enrol_device(&self, key: DeviceKey) -> Result<(), AstraError> {
+    pub fn enrol_device(
+        &self,
+        key: DeviceKey,
+        credential: Option<Credential>,
+    ) -> Result<(), AstraError> {
         self.with_released_write(|session| {
             let platform = PlatformKey::new(&key);
-            session
-                .store
-                .set_device_key(&platform)
-                .map_err(|error| device_error(&platform, error))?;
+            let enrolled = match credential {
+                Some(credential) => {
+                    require_hardware(session, &credential)?;
+                    with_credential(credential, |unlock| {
+                        session.store.set_device_key(&platform, Some(unlock))
+                    })
+                    .map(|_| ())
+                }
+                None => session
+                    .store
+                    .set_device_key(&platform, None)
+                    .map_err(AstraError::from),
+            };
+            enrolled.map_err(|error| match platform.failure() {
+                Some(reason) => AstraError::DeviceKey { reason },
+                None => error,
+            })?;
             session.protection = Some(platform.protection_level());
             Ok(())
         })
@@ -197,11 +214,11 @@ impl AstraStore {
         credential: Credential,
     ) -> Result<String, AstraError> {
         let mut uri = self.with_released(|session| {
+            session.store.check_current()?;
             reauthenticate(session, credential)?;
             Ok(session
                 .store
-                .entry(vault(&vault_id)?, item(&entry_id)?)?
-                .export_uri())
+                .export_entry_uri(vault(&vault_id)?, item(&entry_id)?)?)
         })?;
         Ok(std::mem::take(&mut *uri))
     }
@@ -539,21 +556,31 @@ impl AstraStore {
         })
     }
 
-    pub fn create_backup(&self, protection: BackupProtection) -> Result<Vec<u8>, AstraError> {
+    pub fn create_backup(
+        &self,
+        protection: BackupProtection,
+        credential: Option<Credential>,
+    ) -> Result<Vec<u8>, AstraError> {
         self.with_released(|session| {
-            Ok(match protection {
-                BackupProtection::RecoveryKey => session
-                    .store
-                    .create_backup(astra_vault::BackupProtection::RecoveryKey)?,
-                BackupProtection::Password { password } => session
-                    .store
-                    .create_backup(astra_vault::BackupProtection::Password(password.bytes()))?,
-                BackupProtection::RecoveryKeyAndPassword { password } => {
-                    session.store.create_backup(
-                        astra_vault::BackupProtection::RecoveryKeyAndPassword(password.bytes()),
-                    )?
+            let protection = match &protection {
+                BackupProtection::RecoveryKey => astra_vault::BackupProtection::RecoveryKey,
+                BackupProtection::Password { password } => {
+                    astra_vault::BackupProtection::Password(password.bytes())
                 }
-            })
+                BackupProtection::RecoveryKeyAndPassword { password } => {
+                    astra_vault::BackupProtection::RecoveryKeyAndPassword(password.bytes())
+                }
+            };
+            match credential {
+                Some(credential) => {
+                    require_hardware(session, &credential)?;
+                    Ok(with_credential(credential, |unlock| {
+                        session.store.create_backup(protection, Some(unlock))
+                    })?
+                    .0)
+                }
+                None => Ok(session.store.create_backup(protection, None)?),
+            }
         })
     }
 
@@ -893,13 +920,18 @@ fn with_credential<T>(
 }
 
 fn reauthenticate(session: &Session, credential: Credential) -> Result<(), AstraError> {
-    if let Credential::Device { key } = &credential
+    require_hardware(session, &credential)?;
+    with_credential(credential, |unlock| session.store.reauthenticate(unlock)).map(|_| ())
+}
+
+fn require_hardware(session: &Session, credential: &Credential) -> Result<(), AstraError> {
+    if let Credential::Device { key } = credential
         && (!session.protection.is_some_and(ProtectionLevel::is_hardware)
             || !PlatformKey::new(key).protection_level().is_hardware())
     {
         return Err(AstraError::CredentialTooWeak);
     }
-    with_credential(credential, |unlock| session.store.reauthenticate(unlock)).map(|_| ())
+    Ok(())
 }
 
 fn device_error(platform: &PlatformKey<'_>, error: VaultError) -> AstraError {

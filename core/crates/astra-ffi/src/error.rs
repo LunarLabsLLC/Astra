@@ -62,9 +62,11 @@ impl From<VaultError> for AstraError {
             VaultError::TooLarge | VaultError::InvalidField => Self::InvalidInput,
             VaultError::Malformed | VaultError::NonCanonical => Self::InvalidData,
             VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => Self::Unsupported,
-            VaultError::Downgrade | VaultError::Rollback | VaultError::UnknownSigner => {
-                Self::Tampered
-            }
+            VaultError::Downgrade
+            | VaultError::Rollback
+            | VaultError::UnknownSigner
+            | VaultError::Tampered => Self::Tampered,
+            VaultError::CredentialRequired => Self::CredentialTooWeak,
             VaultError::NotFound => Self::NotFound,
             VaultError::PersonalVault
             | VaultError::OrganisationVault
@@ -77,7 +79,7 @@ impl From<VaultError> for AstraError {
             VaultError::PreviewOutdated => Self::RestoreOutdated,
             VaultError::NoRecoveryKey => Self::NoRecoveryKey,
             VaultError::AlreadyExists => Self::AlreadyExists,
-            VaultError::Storage => Self::Storage,
+            VaultError::Storage | VaultError::InsecurePermissions => Self::Storage,
             VaultError::Stale => Self::Stale,
             VaultError::Envelope(error) => error.into(),
             VaultError::Crypto(error) => error.into(),

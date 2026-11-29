@@ -22,8 +22,18 @@ import kotlin.test.assertTrue
 class SoftwareDeviceKey : WrappingKey {
     private val random = SecureRandom()
     private val secret = SecretKeySpec(ByteArray(32).also(random::nextBytes), "AES")
+    var wraps = 0
+        private set
+    var unwraps = 0
+        private set
+
+    fun takeCalls(): Pair<Int, Int> = Pair(wraps, unwraps).also {
+        wraps = 0
+        unwraps = 0
+    }
 
     override fun wrap(aad: ByteArray, key: ByteArray): ByteArray {
+        wraps++
         val iv = ByteArray(IV_LEN).also(random::nextBytes)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, secret, GCMParameterSpec(TAG_BITS, iv))
@@ -36,6 +46,7 @@ class SoftwareDeviceKey : WrappingKey {
     }
 
     override fun unwrap(aad: ByteArray, wrapped: ByteArray): ByteArray {
+        unwraps++
         if (wrapped.size <= IV_LEN) throw DeviceKeyException.Failed()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(TAG_BITS, wrapped, 0, IV_LEN))
@@ -75,6 +86,7 @@ class EndToEndTest {
         assertFalse(store.exists())
 
         store.create(NewProtection.Device(DeviceKey.Wrapping(key)))
+        assertEquals(Pair(1, 1), key.takeCalls())
         val recoveryKey = store.takeNewRecoveryKey()!!
         val grouped = recoveryKey.grouped()
         assertEquals(69, grouped.length)
@@ -110,6 +122,7 @@ class EndToEndTest {
         assertTrue(store.isLocked())
 
         store.unlock(Credential.Device(DeviceKey.Wrapping(key)))
+        assertEquals(Pair(0, 1), key.takeCalls())
         assertFalse(store.needsDeviceEnrolment())
         assertEquals(ProtectionLevel.SOFTWARE, store.deviceProtection())
         val reopened = store.currentCode(personal, added.entryId)
@@ -120,8 +133,15 @@ class EndToEndTest {
         store.unlock(Credential.RecoveryKey(grouped.toByteArray()))
         assertEquals(null, store.deviceProtection())
         assertTrue(store.needsDeviceEnrolment())
-        store.enrolDevice(DeviceKey.Wrapping(key))
+        assertFailsWith<AstraException.CredentialTooWeak> {
+            store.enrolDevice(DeviceKey.Wrapping(key), null)
+        }
+        store.enrolDevice(DeviceKey.Wrapping(key), Credential.RecoveryKey(grouped.toByteArray()))
+        assertEquals(Pair(1, 1), key.takeCalls())
         assertEquals(ProtectionLevel.SOFTWARE, store.deviceProtection())
+        store.lock()
+        store.unlock(Credential.Device(DeviceKey.Wrapping(key)))
+        assertEquals(Pair(0, 1), key.takeCalls())
         store.close()
     }
 
@@ -132,11 +152,18 @@ class EndToEndTest {
 
         val source = AstraStore(directory.resolve("source.sqlite").toString())
         source.create(NewProtection.Device(DeviceKey.Wrapping(SoftwareDeviceKey())))
+        val recoveryKey = source.takeNewRecoveryKey()!!.grouped().toByteArray()
         val personal = source.vaults().single { it.personal }.id
         val uri = "otpauth://totp/Forge:luna?secret=${base32(seed)}&issuer=Forge".toByteArray()
         source.addFromUri(personal, uri, false)
         val password = "backup password".toByteArray()
-        val backup = source.createBackup(BackupProtection.Password(password))
+        assertFailsWith<AstraException.CredentialTooWeak> {
+            source.createBackup(BackupProtection.Password(password), null)
+        }
+        val backup = source.createBackup(
+            BackupProtection.Password(password),
+            Credential.RecoveryKey(recoveryKey),
+        )
         source.close()
 
         val target = AstraStore(directory.resolve("target.sqlite").toString())

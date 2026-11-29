@@ -19,7 +19,7 @@
   },
   "lockFileMaintenance": {
     "enabled": true,
-    "automerge": true
+    "automerge": false
   },
   "packageRules": [
     {
@@ -32,13 +32,61 @@
       ]
     },
     {
-      "matchUpdateTypes": [
-        "patch",
-        "pin",
-        "digest"
+      "matchManagers": [
+        "github-actions",
+        "custom.regex"
       ],
-      "matchCurrentVersion": "!/^v?0\\./",
-      "automerge": true
+      "automerge": false,
+      "labels": [
+        "dependencies",
+        "ci-review"
+      ],
+      "groupName": "ci actions and tools"
+    },
+    {
+      "matchFileNames": [
+        ".github/node/package.json"
+      ],
+      "automerge": false,
+      "groupName": "ci actions and tools",
+      "labels": [
+        "dependencies",
+        "ci-review"
+      ]
+    },
+    {
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "aead",
+        "argon2",
+        "chacha20poly1305",
+        "ciborium",
+        "crypto-common",
+        "curve25519-dalek",
+        "ed25519-dalek",
+        "elliptic-curve",
+        "getrandom",
+        "hkdf",
+        "hmac",
+        "hpke",
+        "libsqlite3-sys",
+        "p256",
+        "rusqlite",
+        "sha1",
+        "sha2",
+        "unicode-normalization",
+        "x25519-dalek",
+        "zeroize",
+        "/^uniffi/"
+      ],
+      "automerge": false,
+      "groupName": "cryptography and storage crates",
+      "labels": [
+        "dependencies",
+        "security-review"
+      ]
     }
   ],
   "customManagers": [
@@ -90,5 +138,6 @@
       "datasourceTemplate": "github-releases",
       "extractVersionTemplate": "^v(?<version>.+)$"
     }
-  ]
+  ],
+  "minimumReleaseAge": "7 days"
 }

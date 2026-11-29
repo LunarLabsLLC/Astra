@@ -94,7 +94,19 @@ fn a_device_key_can_be_enrolled_after_recovery() {
     drop(store);
     let new_key = MemoryDeviceKey::new();
     let mut store = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
-    store.set_device_key(&new_key).unwrap();
+    assert_eq!(
+        store.set_device_key(&new_key, None).err(),
+        Some(VaultError::CredentialRequired)
+    );
+    assert_eq!(
+        store
+            .set_device_key(&new_key, Some(Unlock::Device(&new_key)))
+            .err(),
+        Some(VaultError::Crypto(astra_crypto::CryptoError::Decrypt))
+    );
+    store
+        .set_device_key(&new_key, Some(Unlock::RecoveryKey(&recovery_key)))
+        .unwrap();
     drop(store);
     assert!(VaultStore::unlock(&path, Unlock::Device(&new_key)).is_ok());
     assert!(VaultStore::unlock(&path, Unlock::Device(&lost_key)).is_err());
@@ -842,7 +854,9 @@ fn a_fallback_unlock_keeps_device_unlock_until_re_enrolment() {
 
     let second_key = MemoryDeviceKey::new();
     let mut fallback = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
-    fallback.set_device_key(&second_key).unwrap();
+    fallback
+        .set_device_key(&second_key, Some(Unlock::RecoveryKey(&recovery_key)))
+        .unwrap();
     assert!(!fallback.needs_device_enrolment());
     let replaced = fallback.device_id();
     assert_ne!(replaced, enrolled);
@@ -955,13 +969,13 @@ fn a_grafted_signer_or_restored_old_rows_are_refused() {
 }
 
 #[test]
-fn a_device_unlock_without_the_identity_key_fails_and_keeps_every_slot() {
+fn a_device_unlock_without_the_identity_device_fails_and_keeps_every_slot() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");
     let device_key = MemoryDeviceKey::new();
     drop(VaultStore::create(&path, Protection::Device(&device_key)).unwrap());
     let stripped = edit_map(&slot(&path, "identity"), |map| {
-        map.retain(|(key, _)| key.as_text() != Some("key"));
+        map.retain(|(key, _)| key.as_text() != Some("device"));
     });
     put_slot(&path, "identity", &stripped);
     let before = all_slots(&path);
@@ -1106,7 +1120,7 @@ fn a_damaged_identity_still_allows_recovery_and_reports_enrolment() {
     drop(store);
     let original = slot(&path, "identity");
     let stripped = edit_map(&original, |map| {
-        map.retain(|(key, _)| key.as_text() != Some("key"));
+        map.retain(|(key, _)| key.as_text() != Some("device"));
     });
     let renamed = edit_map(&original, |map| {
         for (key, value) in map.iter_mut() {
@@ -1128,7 +1142,9 @@ fn a_damaged_identity_still_allows_recovery_and_reports_enrolment() {
     }
     let mut store = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
     let fresh_key = MemoryDeviceKey::new();
-    store.set_device_key(&fresh_key).unwrap();
+    store
+        .set_device_key(&fresh_key, Some(Unlock::RecoveryKey(&recovery_key)))
+        .unwrap();
     drop(store);
     assert!(
         !VaultStore::unlock(&path, Unlock::Device(&fresh_key))
@@ -1239,7 +1255,7 @@ fn a_device_key_that_does_not_round_trip_is_never_enrolled() {
     .unwrap();
     let before = all_slots(&path);
     assert_eq!(
-        store.set_device_key(&broken).err(),
+        store.set_device_key(&broken, None).err(),
         Some(VaultError::Crypto(astra_crypto::CryptoError::DeviceKey))
     );
     assert_eq!(all_slots(&path), before);
@@ -1625,7 +1641,7 @@ fn composed_and_decomposed_forms_of_a_password_open_the_same_store() {
     )
     .unwrap();
     let backup = store
-        .create_backup(astra_vault::BackupProtection::Password(&decomposed))
+        .create_backup(astra_vault::BackupProtection::Password(&decomposed), None)
         .unwrap();
     store.reauthenticate(Unlock::Password(&decomposed)).unwrap();
     drop(store);
@@ -1651,4 +1667,105 @@ fn composed_and_decomposed_forms_of_a_password_open_the_same_store() {
         VaultStore::unlock(&other, Unlock::Password(b"five fullwidth words")).err(),
         Some(VaultError::Crypto(astra_crypto::CryptoError::Decrypt))
     );
+}
+
+#[test]
+fn display_text_with_bidirectional_or_invisible_characters_is_refused() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let personal = store.personal_vault();
+    let folder = store.create_folder(personal, "Work", None).unwrap();
+    let item = added(
+        store
+            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .unwrap(),
+    );
+    for spoofed in [
+        "moc.buhtig\u{202E}",
+        "Git\u{200B}Hub",
+        "\u{2066}GitHub\u{2069}",
+    ] {
+        assert_eq!(
+            store.create_vault(spoofed).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(
+            store.rename_folder(personal, folder, spoofed).err(),
+            Some(VaultError::InvalidField)
+        );
+        for edit in [
+            EntryEdit::Name(Some(spoofed.to_owned())),
+            EntryEdit::Icon(Some(spoofed.to_owned())),
+            EntryEdit::Tags(vec![spoofed.to_owned()]),
+            EntryEdit::Domains(vec![spoofed.to_owned()]),
+        ] {
+            assert_eq!(
+                store.edit_entry(personal, item, edit).err(),
+                Some(VaultError::InvalidField)
+            );
+        }
+    }
+    store
+        .edit_entry(
+            personal,
+            item,
+            EntryEdit::Name(Some("GitHub (work)".to_owned())),
+        )
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_that_other_users_can_write_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = TempDir::new();
+    let folder = directory.path("app");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    drop(VaultStore::create(&path, Protection::Device(&device_key)).unwrap());
+    let set = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for (file, folder_mode) in [
+        (0o666, 0o700),
+        (0o620, 0o700),
+        (0o602, 0o700),
+        (0o600, 0o777),
+        (0o600, 0o1777),
+    ] {
+        set(&path, file);
+        set(&folder, folder_mode);
+        assert_eq!(
+            VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+            Some(VaultError::InsecurePermissions),
+            "{file:o} {folder_mode:o}"
+        );
+    }
+    for (file, folder_mode) in [(0o600, 0o700), (0o644, 0o771), (0o400, 0o755)] {
+        set(&path, file);
+        set(&folder, folder_mode);
+        assert!(VaultStore::unlock(&path, Unlock::Device(&device_key)).is_ok());
+    }
+    set(&path, 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_is_never_created_where_other_users_can_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = TempDir::new();
+    let shared = directory.path("shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
+    let path = shared.join("vault.sqlite");
+    assert_eq!(
+        VaultStore::create(&path, Protection::Device(&MemoryDeviceKey::new())).err(),
+        Some(VaultError::InsecurePermissions)
+    );
+    assert!(!path.exists());
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(VaultStore::create(&path, Protection::Device(&MemoryDeviceKey::new())).is_ok());
 }

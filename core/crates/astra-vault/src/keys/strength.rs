@@ -3,6 +3,7 @@ use crate::keys::password::normalize_password;
 
 pub const MIN_PASSWORD_CHARS: usize = 15;
 pub const MIN_DISTINCT_CHARS: usize = 5;
+pub const MAX_PASSWORD_LEN: usize = 1024;
 const STRONG_PASSWORD_CHARS: usize = 20;
 const VERY_STRONG_PASSWORD_CHARS: usize = 30;
 
@@ -15,6 +16,9 @@ pub enum PasswordStrength {
 }
 
 pub fn password_strength(password: &[u8]) -> PasswordStrength {
+    if password.len() > MAX_PASSWORD_LEN {
+        return PasswordStrength::Weak;
+    }
     let normalized = normalize_password(password);
     let Ok(text) = std::str::from_utf8(&normalized) else {
         return PasswordStrength::Weak;
@@ -32,6 +36,9 @@ pub fn password_strength(password: &[u8]) -> PasswordStrength {
 }
 
 pub(crate) fn require_strength(password: &[u8]) -> Result<(), VaultError> {
+    if password.len() > MAX_PASSWORD_LEN {
+        return Err(VaultError::TooLarge);
+    }
     match password_strength(password) {
         PasswordStrength::Weak => Err(VaultError::WeakPassword),
         _ => Ok(()),
@@ -103,5 +110,28 @@ mod tests {
             password_strength(ligature.as_bytes()),
             PasswordStrength::Weak
         );
+    }
+
+    #[test]
+    fn a_password_longer_than_the_cap_is_refused_before_any_work() {
+        let long = "correct horse battery staple ".repeat(64);
+        assert!(long.len() > MAX_PASSWORD_LEN);
+        assert_eq!(password_strength(long.as_bytes()), PasswordStrength::Weak);
+        assert_eq!(
+            require_strength(long.as_bytes()).err(),
+            Some(VaultError::TooLarge)
+        );
+        assert_eq!(
+            crate::PasswordSlot::seal(
+                long.as_bytes(),
+                astra_crypto::Argon2Profile::Constrained,
+                crate::PasswordTarget::UserKey,
+                &astra_crypto::SymmetricKey::generate().unwrap(),
+            )
+            .err(),
+            Some(VaultError::TooLarge)
+        );
+        let at_cap = &long.as_bytes()[..MAX_PASSWORD_LEN];
+        assert_eq!(password_strength(at_cap), PasswordStrength::VeryStrong);
     }
 }

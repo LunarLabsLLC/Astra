@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use astra_crypto::{Argon2Profile, Purpose, SymmetricKey};
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::{
@@ -65,6 +66,7 @@ impl Drop for NewFile<'_> {
 pub(crate) fn create(path: &Path) -> Result<(Connection, NewFile<'_>), VaultError> {
     create_private_file(path)?;
     let file = NewFile { path, keep: false };
+    check_permissions(path)?;
     let connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -111,27 +113,117 @@ fn create_private_file(path: &Path) -> Result<(), VaultError> {
 }
 
 pub(crate) fn open(path: &Path) -> Result<Connection, VaultError> {
+    check_permissions(path)?;
     let connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     configure(&connection)?;
+    let checks: Vec<String> = connection
+        .prepare("SELECT * FROM pragma_integrity_check")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    if checks != ["ok"] {
+        return Err(VaultError::Tampered);
+    }
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != SCHEMA_VERSION {
         return Err(VaultError::UnsupportedVersion);
     }
+    let expected = Connection::open_in_memory()?;
+    expected.execute_batch(SCHEMA)?;
+    if schema(&connection)? != schema(&expected)? {
+        return Err(VaultError::Tampered);
+    }
     Ok(connection)
 }
 
-fn configure(connection: &Connection) -> Result<(), VaultError> {
-    connection.pragma_update(None, "secure_delete", "ON")?;
-    connection.pragma_update(None, "trusted_schema", "OFF")?;
-    let secure_delete: i64 =
-        connection.pragma_query_value(None, "secure_delete", |row| row.get(0))?;
-    if secure_delete != 1 {
-        return Err(VaultError::Storage);
+#[cfg(unix)]
+fn check_permissions(path: &Path) -> Result<(), VaultError> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| {
+        std::fs::metadata(path)
+            .map(|metadata| metadata.permissions().mode())
+            .map_err(|_| VaultError::Storage)
+    };
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if mode(path)? & 0o022 != 0 || mode(directory)? & 0o002 != 0 {
+        return Err(VaultError::InsecurePermissions);
     }
     Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_permissions(_: &Path) -> Result<(), VaultError> {
+    Ok(())
+}
+
+fn configure(connection: &Connection) -> Result<(), VaultError> {
+    for (config, enabled) in [
+        (DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true),
+        (DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false),
+        (DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false),
+        (DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false),
+        (DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY, false),
+    ] {
+        if connection.set_db_config(config, enabled)? != enabled {
+            return Err(VaultError::Storage);
+        }
+    }
+    if journal_mode(connection)? != JOURNAL_MODE {
+        return Err(VaultError::Tampered);
+    }
+    connection.pragma_update(None, "journal_mode", JOURNAL_MODE)?;
+    if journal_mode(connection)? != JOURNAL_MODE {
+        return Err(VaultError::Storage);
+    }
+    for (pragma, value) in [
+        ("secure_delete", 1),
+        ("trusted_schema", 0),
+        ("recursive_triggers", 0),
+        ("foreign_keys", 0),
+        ("cell_size_check", 1),
+        ("mmap_size", 0),
+    ] {
+        connection.pragma_update(None, pragma, value)?;
+        let actual: i64 = connection.pragma_query_value(None, pragma, |row| row.get(0))?;
+        if actual != value {
+            return Err(VaultError::Storage);
+        }
+    }
+    Ok(())
+}
+
+const JOURNAL_MODE: &str = "delete";
+
+fn journal_mode(connection: &Connection) -> Result<String, VaultError> {
+    Ok(connection
+        .pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))?
+        .to_lowercase())
+}
+
+fn one_row(changed: usize) -> Result<(), VaultError> {
+    if changed == 1 {
+        Ok(())
+    } else {
+        Err(VaultError::Tampered)
+    }
+}
+
+type SchemaRow = (String, String, String, Option<String>);
+
+fn schema(connection: &Connection) -> Result<Vec<SchemaRow>, VaultError> {
+    let mut statement = connection
+        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name")?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
 }
 
 pub(crate) fn slot(connection: &Connection, name: &str) -> Result<Option<Vec<u8>>, VaultError> {
@@ -143,11 +235,10 @@ pub(crate) fn slot(connection: &Connection, name: &str) -> Result<Option<Vec<u8>
 }
 
 pub(crate) fn put_slot(connection: &Connection, name: &str, data: &[u8]) -> Result<(), VaultError> {
-    connection.execute(
+    one_row(connection.execute(
         "INSERT INTO slots (name, data) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET data = excluded.data",
         params![name, data],
-    )?;
-    Ok(())
+    )?)
 }
 
 pub(crate) fn put_vault(
@@ -157,12 +248,12 @@ pub(crate) fn put_vault(
     manifest: &SignedManifest,
     history: &ManifestHistory,
 ) -> Result<(), VaultError> {
-    connection.execute(
+    one_row(connection.execute(
         "INSERT INTO vaults (vault_id, wrapped_key, manifest) VALUES (?1, ?2, ?3)
          ON CONFLICT (vault_id) DO UPDATE SET wrapped_key = excluded.wrapped_key, manifest = excluded.manifest",
         params![vault.0, wrapped_key.to_cbor(), manifest.to_cbor()],
-    )?;
-    connection.execute(
+    )?)?;
+    one_row(connection.execute(
         "INSERT INTO manifest_floors (vault_id, min_suite, argon2, device_id) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (vault_id) DO UPDATE SET min_suite = excluded.min_suite, argon2 = excluded.argon2,
          device_id = excluded.device_id",
@@ -172,22 +263,34 @@ pub(crate) fn put_vault(
             history.argon2().name(),
             history.latest().ok_or(VaultError::InvalidField)?.0
         ],
-    )?;
+    )?)?;
     connection.execute(
         "DELETE FROM manifest_counters WHERE vault_id = ?1",
         [vault.0],
     )?;
     for (device, (counter, body)) in history.devices() {
-        connection.execute(
+        one_row(connection.execute(
             "INSERT INTO manifest_counters (vault_id, device_id, counter, body) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (vault_id, device_id) DO UPDATE SET counter = excluded.counter, body = excluded.body",
             params![vault.0, device.0, to_sql(*counter)?, body],
-        )?;
+        )?)?;
     }
     Ok(())
 }
 
-pub(crate) fn delete_vault(connection: &Connection, vault: VaultId) -> Result<(), VaultError> {
+pub(crate) fn delete_vault(
+    connection: &Connection,
+    vault: VaultId,
+    known_records: usize,
+) -> Result<(), VaultError> {
+    let stored: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM records WHERE vault_id = ?1",
+        [vault.0],
+        |row| row.get(0),
+    )?;
+    if usize::try_from(stored).ok() != Some(known_records) {
+        return Err(VaultError::Stale);
+    }
     for table in ["records", "manifest_counters", "manifest_floors", "vaults"] {
         connection.execute(
             &format!("DELETE FROM {table} WHERE vault_id = ?1"),
@@ -316,7 +419,7 @@ pub(crate) fn put_record(
         },
         keys.item_key,
     )?;
-    connection.execute(
+    one_row(connection.execute(
         "INSERT INTO records (vault_id, item_id, version, wrapped_key, envelope) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (vault_id, item_id) DO UPDATE SET version = excluded.version,
          wrapped_key = excluded.wrapped_key, envelope = excluded.envelope",
@@ -327,8 +430,7 @@ pub(crate) fn put_record(
             wrapped_key.to_cbor(),
             envelope.to_cbor()
         ],
-    )?;
-    Ok(())
+    )?)
 }
 
 pub(crate) fn delete_record(
@@ -336,11 +438,10 @@ pub(crate) fn delete_record(
     vault: VaultId,
     item: ItemId,
 ) -> Result<(), VaultError> {
-    connection.execute(
+    one_row(connection.execute(
         "DELETE FROM records WHERE vault_id = ?1 AND item_id = ?2",
         params![vault.0, item.0],
-    )?;
-    Ok(())
+    )?)
 }
 
 pub(crate) fn open_record(
@@ -398,10 +499,20 @@ mod tests {
         let (created, file) = create(&path).unwrap();
         file.keep();
         for connection in [created, open(&path).unwrap()] {
-            let secure_delete: i64 = connection
-                .pragma_query_value(None, "secure_delete", |row| row.get(0))
-                .unwrap();
-            assert_eq!(secure_delete, 1);
+            for (pragma, expected) in [
+                ("secure_delete", 1),
+                ("cell_size_check", 1),
+                ("mmap_size", 0),
+                ("trusted_schema", 0),
+                ("recursive_triggers", 0),
+                ("foreign_keys", 0),
+            ] {
+                let actual: i64 = connection
+                    .pragma_query_value(None, pragma, |row| row.get(0))
+                    .unwrap();
+                assert_eq!(actual, expected, "{pragma}");
+            }
+            assert_eq!(journal_mode(&connection).unwrap(), JOURNAL_MODE);
         }
         assert_eq!(create(&path).err(), Some(VaultError::AlreadyExists));
         open(&path)

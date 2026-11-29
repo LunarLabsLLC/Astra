@@ -4,12 +4,6 @@ title = "project gitleaks config"
 useDefault = true
 
 [[allowlists]]
-description = "lockfiles carry integrity hashes, not credentials"
-paths = [
-  '''(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|Cargo\.lock|go\.sum|uv\.lock|poetry\.lock|gradle\.lockfile)$''',
-]
-
-[[allowlists]]
 description = "RFC 4226 and RFC 6238 public test seed 12345678901234567890 in base32 inside otpauth test vectors, otp tests and fuzz seeds, not a credential; owner engineering, no ticket, review by 2027-05-28"
 paths = ['''^(spec/vectors/otp/otpauth\.json|core/fuzz/seeds/otpauth_parse/[^/]+|core/crates/astra-otp/tests/[a-z_]+\.rs)$''']
 regexes = ['''(?i)GEZDGNBVGY3TQOJQ''']

@@ -48,6 +48,12 @@ pub enum VaultError {
     Damaged,
     #[error("the vault store changed after the restore preview")]
     PreviewOutdated,
+    #[error("this action needs a verified credential")]
+    CredentialRequired,
+    #[error("the vault store file holds objects Astra did not create")]
+    Tampered,
+    #[error("other users can write the vault store file or its folder")]
+    InsecurePermissions,
     #[error("the entry is not counter based")]
     NotCounterBased,
     #[error(transparent)]
