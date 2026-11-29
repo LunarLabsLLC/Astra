@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "gg.scala.astra.ffi"
+
+[bindings.swift]
+module_name = "AstraFFI"

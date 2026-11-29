@@ -1,1 +1,4 @@
 /target/
+/crates/astra-ffi/kotlin/.gradle/
+/crates/astra-ffi/kotlin/.kotlin/
+/crates/astra-ffi/kotlin/build/
