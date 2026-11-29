@@ -1066,3 +1066,75 @@ fn a_password_only_store_is_a_new_device_on_every_unlock() {
         .device_id();
     assert!(created != first && first != second);
 }
+
+#[test]
+fn a_damaged_identity_still_allows_recovery_and_reports_enrolment() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    store
+        .set_master_password(b"long master password", Argon2Profile::Constrained)
+        .unwrap();
+    drop(store);
+    let original = slot(&path, "identity");
+    let stripped = edit_map(&original, |map| {
+        map.retain(|(key, _)| key.as_text() != Some("key"));
+    });
+    let renamed = edit_map(&original, |map| {
+        for (key, value) in map.iter_mut() {
+            if key.as_text() == Some("device") {
+                *value = ciborium::Value::Bytes(vec![7; 16]);
+            }
+        }
+    });
+    for damaged in [stripped, renamed] {
+        put_slot(&path, "identity", &damaged);
+        assert!(VaultStore::unlock(&path, Unlock::Device(&device_key)).is_err());
+        for unlock in [
+            Unlock::RecoveryKey(&recovery_key),
+            Unlock::Password(b"long master password"),
+        ] {
+            let store = VaultStore::unlock(&path, unlock).unwrap();
+            assert!(store.needs_device_enrolment());
+        }
+    }
+    let mut store = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+    let fresh_key = MemoryDeviceKey::new();
+    store.set_device_key(&fresh_key).unwrap();
+    drop(store);
+    assert!(
+        !VaultStore::unlock(&path, Unlock::Device(&fresh_key))
+            .unwrap()
+            .needs_device_enrolment()
+    );
+}
+
+#[test]
+fn a_stale_second_session_is_refused_instead_of_rewinding_a_head() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    let vault = store.create_vault("Shared").unwrap();
+    drop(store);
+    let mut first = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    let mut second = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    first.rename_vault(vault, "Renamed first").unwrap();
+    assert_eq!(second.create_vault("Second").err(), Some(VaultError::Stale));
+    assert_eq!(
+        second.rename_vault(vault, "Renamed second").err(),
+        Some(VaultError::Stale)
+    );
+    drop((first, second));
+    for unlock in [
+        Unlock::Device(&device_key),
+        Unlock::RecoveryKey(&recovery_key),
+    ] {
+        let store = VaultStore::unlock(&path, unlock).unwrap();
+        assert_eq!(store.vault(vault).unwrap().name(), "Renamed first");
+        assert_eq!(store.vaults().len(), 2);
+    }
+}

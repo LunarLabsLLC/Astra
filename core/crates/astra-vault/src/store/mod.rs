@@ -105,6 +105,7 @@ pub struct VaultStore {
     device: DeviceId,
     signer: SigningKey,
     chain: Chain,
+    chain_slot: Option<Vec<u8>>,
     recovery_public: Option<SealingPublicKey>,
     argon2: Argon2Profile,
     pub(crate) vaults: BTreeMap<VaultId, VaultState>,
@@ -142,6 +143,7 @@ impl VaultStore {
             device,
             signer,
             chain: Chain::new(personal),
+            chain_slot: None,
             recovery_public: None,
             argon2,
             vaults: BTreeMap::new(),
@@ -167,15 +169,15 @@ impl VaultStore {
         let connection = db::open(path)?;
         let required = |name| db::slot(&connection, name)?.ok_or(VaultError::NotFound);
         let store = store_from_cbor(&required(STORE_SLOT)?)?;
-        let identity = db::slot(&connection, IDENTITY_SLOT)?
-            .map(|slot| StoredIdentity::from_cbor(&slot))
-            .transpose()?;
+        let identity_slot = db::slot(&connection, IDENTITY_SLOT)?;
         let password_slot = db::slot(&connection, PASSWORD_SLOT)?
             .map(|slot| PasswordSlot::from_cbor(&slot))
             .transpose()?;
-        let (user_key, device_signer) = match unlock {
+        let (user_key, device_session) = match unlock {
             Unlock::Device(device_key) => {
-                let identity = identity.as_ref().ok_or(VaultError::NotFound)?;
+                let identity = StoredIdentity::from_cbor(
+                    identity_slot.as_deref().ok_or(VaultError::NotFound)?,
+                )?;
                 let user_key = unwrap_with_device(
                     device_key,
                     &WrapContext::UserKeyByDevice {
@@ -185,7 +187,8 @@ impl VaultStore {
                     .aad(),
                     &required(DEVICE_SLOT)?,
                 )?;
-                (user_key, Some(identity.open(device_key)?))
+                let signer = identity.open(device_key)?;
+                (user_key, Some((identity.device, signer)))
             }
             Unlock::RecoveryKey(recovery_key) => (
                 WrappedKey::from_cbor(&required(RECOVERY_SLOT)?)?.unwrap(
@@ -202,22 +205,25 @@ impl VaultStore {
                 None,
             ),
         };
-        let chain = Chain::open(&user_key, store, &required(CHAIN_SLOT)?)?;
-        let identity = identity
-            .map(|identity| {
-                chain
-                    .signers
-                    .get(&identity.device)
-                    .map(|key| (identity.device, *key))
-                    .ok_or(VaultError::UnknownSigner)
-            })
-            .transpose()?;
-        let (device, signer) = match (device_signer, identity) {
-            (Some(signer), Some((device, key))) if signer.verifying_key() == key => {
-                (device, signer)
+        let chain_slot = required(CHAIN_SLOT)?;
+        let chain = Chain::open(&user_key, store, &chain_slot)?;
+        let (identity, device, signer) = match device_session {
+            Some((device, signer)) => {
+                let key = signer.verifying_key();
+                if chain.signers.get(&device) != Some(&key) {
+                    return Err(VaultError::UnknownSigner);
+                }
+                (Some((device, key)), device, signer)
             }
-            (Some(_), _) => return Err(VaultError::UnknownSigner),
-            (None, _) => (
+            None => (
+                identity_slot
+                    .and_then(|slot| StoredIdentity::from_cbor(&slot).ok())
+                    .and_then(|identity| {
+                        chain
+                            .signers
+                            .get(&identity.device)
+                            .map(|key| (identity.device, *key))
+                    }),
                 DeviceId(crate::envelope::random_id()?),
                 SigningKey::generate()?,
             ),
@@ -236,6 +242,7 @@ impl VaultStore {
             device,
             signer,
             chain,
+            chain_slot: Some(chain_slot),
             recovery_public,
             argon2,
             vaults: BTreeMap::new(),
@@ -982,7 +989,13 @@ impl VaultStore {
             changes
         };
         let mut staged = Staged::default();
-        let tx = self.connection.unchecked_transaction()?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        if db::slot(&tx, CHAIN_SLOT)? != self.chain_slot {
+            return Err(VaultError::Stale);
+        }
         for change in &changes {
             self.write(&tx, change, &mut staged)?;
         }
@@ -998,12 +1011,18 @@ impl VaultStore {
             let counter = history.counter(device).ok_or(VaultError::InvalidField)?;
             chain.heads.insert(*vault, (device, counter));
         }
+        let mut sealed = None;
         if chain != self.chain {
             chain.generation = next_position(chain.generation)?;
-            db::put_slot(&tx, CHAIN_SLOT, &chain.seal(&self.user_key, self.store)?)?;
+            let bytes = chain.seal(&self.user_key, self.store)?;
+            db::put_slot(&tx, CHAIN_SLOT, &bytes)?;
+            sealed = Some(bytes);
         }
         tx.commit()?;
         self.chain = chain;
+        if sealed.is_some() {
+            self.chain_slot = sealed;
+        }
         self.absorb(changes, staged);
         Ok(())
     }

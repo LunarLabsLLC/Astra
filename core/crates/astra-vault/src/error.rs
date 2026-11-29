@@ -40,6 +40,8 @@ pub enum VaultError {
     AlreadyExists,
     #[error("the vault storage failed")]
     Storage,
+    #[error("another session changed the vault store; unlock it again")]
+    Stale,
     #[error(transparent)]
     Envelope(#[from] EnvelopeError),
     #[error(transparent)]
