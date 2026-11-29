@@ -113,6 +113,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Dependency policy and advisories
         run: cargo deny --locked check
+      - name: Dependency policy and advisories for the bindgen tool
+        run: cargo deny --locked --features astra-ffi/bindgen check
       - name: Test
         run: cargo test --workspace --locked
       - name: Test astra-crypto without workspace feature unification
