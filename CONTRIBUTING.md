@@ -1,6 +1,6 @@
 # Contributing
 
-Astra is in the planning phase. The repository has no application code yet, so the work today is documents, tooling and review of the proposed designs. The same conventions apply to code once it exists.
+Astra is in early development. The repository holds the first crates of the shared Rust core in `core/`. There are no apps, no server and no releases yet.
 
 To report a security problem, follow [SECURITY.md](SECURITY.md) and do not open an issue.
 
@@ -18,16 +18,18 @@ Small fixes such as a typo or an obvious error can go straight to a pull request
 ## Setup
 
 1. Install [lefthook](https://lefthook.dev) and [gitleaks](https://github.com/gitleaks/gitleaks). Node.js with `npx` is needed for the commit message check.
-2. Run `lefthook install` once after cloning.
+2. Install [rustup](https://rustup.rs) and [cargo-deny](https://github.com/EmbarkStudios/cargo-deny). `rust-toolchain.toml` pins the Rust version, and rustup installs it on first use.
+3. Run `lefthook install` once after cloning.
 
 The hooks run today:
 
-- before each commit: gitleaks on staged changes, and a check that refuses sensitive files such as `.env`, keys and credential files
+- before each commit: gitleaks on staged changes, a check that refuses sensitive files such as `.env`, keys and credential files, and `cargo fmt --check` when Rust files are staged
 - on each commit message: commitlint
+- before each push: `cargo clippy -D warnings`, `cargo deny check` and `cargo test` in `core/`
 
-Pre-push checks for typecheck, lint and tests will be added together with the first code. Never bypass hooks with `--no-verify`. Fix the cause instead.
+Never bypass hooks with `--no-verify`. Fix the cause instead.
 
-The project toolchain is not chosen yet. The proposed stack is in ADR 0001 and is not approved.
+Fuzz targets live in `core/fuzz` and need a nightly toolchain and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz): `cargo +nightly fuzz run otpauth_parse corpus/otpauth_parse seeds/otpauth_parse`.
 
 ## Branches
 
@@ -51,7 +53,7 @@ Types: `feat`, `fix`, `perf`, `refactor`, `security`, `docs`, `style`, `test`, `
 
 - The PR title is a Conventional Commit header. It becomes the squash commit.
 - Fill in every section of the template: summary, implementation, testing, security and breaking changes. Say what you ran. Never write a check result you did not see.
-- CI must be green. Today it checks the PR title and commits, scans the full history for secrets, and runs Trivy and an SBOM. Build and test jobs arrive with the first code.
+- CI must be green. It checks the PR title and commits, scans the full history for secrets, runs rustfmt, clippy, cargo-deny, the tests and a release build of the Rust core, and runs Trivy and an SBOM.
 - Security findings are fixed or recorded as scoped, expiring exceptions in `.trivyignore.yaml` or `.gitleaks.toml`. Never disable or weaken a scanner to get past a finding.
 - Third-party CI actions are pinned to full commit SHAs.
 

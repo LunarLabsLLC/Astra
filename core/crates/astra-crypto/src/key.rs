@@ -1,0 +1,174 @@
+use chacha20poly1305::aead::Generate;
+use hkdf::Hkdf;
+use sha2::Sha256;
+use zeroize::Zeroizing;
+
+use crate::CryptoError;
+
+pub const KEY_LEN: usize = 32;
+pub const RECOVERY_ID_LABEL: &str = "astra/v1/recovery-id";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Purpose {
+    Item,
+    VaultManifest,
+    Backup,
+    SecretPortal,
+    RecoverySign,
+    RecoverySeal,
+}
+
+impl Purpose {
+    pub const ALL: [Self; 6] = [
+        Self::Item,
+        Self::VaultManifest,
+        Self::Backup,
+        Self::SecretPortal,
+        Self::RecoverySign,
+        Self::RecoverySeal,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Item => "astra/v1/item",
+            Self::VaultManifest => "astra/v1/vault-manifest",
+            Self::Backup => "astra/v1/backup",
+            Self::SecretPortal => "astra/v1/secret-portal",
+            Self::RecoverySign => "astra/v1/recovery-sign",
+            Self::RecoverySeal => "astra/v1/recovery-seal",
+        }
+    }
+
+    pub const fn is_encryption(self) -> bool {
+        matches!(
+            self,
+            Self::Item | Self::VaultManifest | Self::Backup | Self::SecretPortal
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RecoveryId([u8; KEY_LEN]);
+
+impl RecoveryId {
+    pub const fn as_bytes(&self) -> &[u8; KEY_LEN] {
+        &self.0
+    }
+}
+
+pub struct SymmetricKey(Zeroizing<[u8; KEY_LEN]>);
+
+impl SymmetricKey {
+    pub fn generate() -> Result<Self, CryptoError> {
+        <[u8; KEY_LEN]>::try_generate()
+            .map(Self::from_bytes)
+            .map_err(|_| CryptoError::Random)
+    }
+
+    pub fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
+    pub(crate) fn zeroed() -> Self {
+        Self::from_bytes([0u8; KEY_LEN])
+    }
+
+    pub(crate) fn expose_mut(&mut self) -> &mut [u8; KEY_LEN] {
+        &mut self.0
+    }
+
+    pub fn derive(&self, purpose: Purpose) -> SubKey {
+        let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
+        self.expand(purpose.label(), &mut bytes);
+        SubKey { bytes, purpose }
+    }
+
+    pub fn recovery_id(&self) -> RecoveryId {
+        let mut bytes = [0u8; KEY_LEN];
+        self.expand(RECOVERY_ID_LABEL, &mut bytes);
+        RecoveryId(bytes)
+    }
+
+    fn expand(&self, label: &str, output: &mut [u8; KEY_LEN]) {
+        Hkdf::<Sha256>::new(None, self.0.as_slice())
+            .expand(label.as_bytes(), output)
+            .expect("32 bytes is a valid HKDF-SHA-256 output length");
+    }
+}
+
+pub struct SubKey {
+    bytes: Zeroizing<[u8; KEY_LEN]>,
+    purpose: Purpose,
+}
+
+impl SubKey {
+    pub fn purpose(&self) -> Purpose {
+        self.purpose
+    }
+
+    pub(crate) fn expose(&self) -> &[u8; KEY_LEN] {
+        &self.bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(serde::Deserialize)]
+    struct Vectors {
+        ikm_hex: String,
+        cases: Vec<Case>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Case {
+        label: String,
+        okm_hex: String,
+    }
+
+    #[test]
+    fn subkeys_match_the_shared_vectors() {
+        let vectors: Vectors = serde_json::from_str(include_str!(
+            "../../../../spec/vectors/crypto/hkdf-subkeys.json"
+        ))
+        .unwrap();
+        let root =
+            SymmetricKey::from_bytes(hex::decode(&vectors.ikm_hex).unwrap().try_into().unwrap());
+        assert_eq!(vectors.cases.len(), Purpose::ALL.len() + 1);
+        for case in &vectors.cases {
+            let output = match Purpose::ALL
+                .into_iter()
+                .find(|purpose| purpose.label() == case.label)
+            {
+                Some(purpose) => {
+                    let subkey = root.derive(purpose);
+                    assert_eq!(subkey.purpose(), purpose);
+                    *subkey.expose()
+                }
+                None => {
+                    assert_eq!(case.label, RECOVERY_ID_LABEL);
+                    *root.recovery_id().as_bytes()
+                }
+            };
+            assert_eq!(hex::encode(output), case.okm_hex, "{}", case.label);
+        }
+    }
+
+    #[test]
+    fn every_purpose_yields_a_distinct_subkey() {
+        let root = SymmetricKey::generate().unwrap();
+        let subkeys: std::collections::HashSet<[u8; KEY_LEN]> = Purpose::ALL
+            .into_iter()
+            .map(|purpose| *root.derive(purpose).expose())
+            .collect();
+        assert_eq!(subkeys.len(), Purpose::ALL.len());
+    }
+
+    #[test]
+    fn generated_keys_differ() {
+        let first = SymmetricKey::generate().unwrap();
+        let second = SymmetricKey::generate().unwrap();
+        assert_ne!(*first.0, *second.0);
+    }
+}

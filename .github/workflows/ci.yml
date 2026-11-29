@@ -18,6 +18,8 @@ env:
   GITLEAKS_VERSION: 8.30.1
   TRIVY_VERSION: 0.76.2
   SYFT_VERSION: 1.57.2
+  CARGO_DENY_VERSION: 0.22.2
+  CARGO_DENY_SHA256: 9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
 
 jobs:
   conventional-commits:
@@ -67,10 +69,56 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: core
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTUP_AUTO_INSTALL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install Rust toolchain
+        working-directory: .
+        run: |
+          set -eu
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+          rustc --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            core/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'core/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - name: Install cargo-deny
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -eu
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          base="https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}"
+          curl -fsSLO "$base/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $name.tar.gz" | sha256sum -c -
+          tar -xzf "$name.tar.gz" "$name/cargo-deny"
+          install -D -m 0755 "$name/cargo-deny" "$RUNNER_TEMP/bin/cargo-deny"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Format
+        run: |
+          cargo fmt --all --check
+          cargo fmt --all --check --manifest-path fuzz/Cargo.toml
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Dependency policy and advisories
+        run: cargo deny --locked check
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Test astra-crypto without workspace feature unification
+        run: cargo test -p astra-crypto --locked --test secret_types
+      - name: Build
+        run: cargo build --workspace --release --locked
 
   scan:
     runs-on: ubuntu-24.04

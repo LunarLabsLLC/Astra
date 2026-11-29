@@ -1,0 +1,78 @@
+name: fuzz
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FUZZ_TOOLCHAIN: nightly-2026-11-28
+  FUZZ_SECONDS: 60
+  FUZZ_TARGET: x86_64-unknown-linux-gnu
+  CARGO_FUZZ_VERSION: 0.13.2
+  CARGO_FUZZ_SHA256: b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c
+  CARGO_DENY_VERSION: 0.22.2
+  CARGO_DENY_SHA256: 9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: core/fuzz
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTUP_AUTO_INSTALL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchains
+        working-directory: .
+        run: |
+          set -eu
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+          rustc +"$FUZZ_TOOLCHAIN" --version
+      - name: Install cargo-fuzz and cargo-deny
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -eu
+          fuzz="cargo-fuzz-${CARGO_FUZZ_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSLO "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${CARGO_FUZZ_VERSION}/$fuzz"
+          echo "$CARGO_FUZZ_SHA256  $fuzz" | sha256sum -c -
+          tar -xzf "$fuzz" cargo-fuzz
+          install -D -m 0755 cargo-fuzz "$RUNNER_TEMP/bin/cargo-fuzz"
+          deny="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLO "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$deny.tar.gz"
+          echo "$CARGO_DENY_SHA256  $deny.tar.gz" | sha256sum -c -
+          tar -xzf "$deny.tar.gz" "$deny/cargo-deny"
+          install -D -m 0755 "$deny/cargo-deny" "$RUNNER_TEMP/bin/cargo-deny"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Dependency policy and advisories
+        run: cargo deny --locked --config ../deny.toml check
+      - name: Build fuzz targets
+        run: cargo +"$FUZZ_TOOLCHAIN" fuzz build --target "$FUZZ_TARGET"
+      - name: Fuzz each target on its seeds
+        run: |
+          set -eu
+          for target in $(cargo +"$FUZZ_TOOLCHAIN" fuzz list); do
+            mkdir -p "corpus/$target"
+            cargo +"$FUZZ_TOOLCHAIN" fuzz run --target "$FUZZ_TARGET" "$target" "corpus/$target" "seeds/$target" -- -max_total_time="$FUZZ_SECONDS" -rss_limit_mb=2048
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: core/fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 30

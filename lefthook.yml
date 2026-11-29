@@ -32,6 +32,14 @@ pre-commit:
       run: |
         printf 'sensitive file staged, unstage it or extend the exclude list: %s\n' {staged_files} >&2
         exit 1
+    - name: rustfmt
+      root: core/
+      glob: "*.rs"
+      run: cargo fmt --all --check
+    - name: rustfmt-fuzz
+      root: core/fuzz/
+      glob: "*.rs"
+      run: cargo fmt --all --check
 
 commit-msg:
   jobs:
@@ -39,3 +47,15 @@ commit-msg:
       run: |
         npx --yes -p @commitlint/cli@21.2.4 -p @commitlint/config-conventional@21.2.4 commitlint --edit {1}
 
+pre-push:
+  parallel: true
+  jobs:
+    - name: lint
+      root: core/
+      run: cargo clippy --workspace --all-targets --locked -- -D warnings
+    - name: static-analysis
+      root: core/
+      run: cargo deny --locked check
+    - name: test
+      root: core/
+      run: cargo test --workspace --locked

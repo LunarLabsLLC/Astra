@@ -1,0 +1,31 @@
+[package]
+name = "astra-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "LicenseRef-Proprietary"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+astra-otp = { version = "0.0.0", path = "../crates/astra-otp" }
+astra-vault = { version = "0.0.0", path = "../crates/astra-vault" }
+libfuzzer-sys = "0.4.13"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "otpauth_parse"
+path = "fuzz_targets/otpauth_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "envelope_decode"
+path = "fuzz_targets/envelope_decode.rs"
+test = false
+doc = false
+bench = false
