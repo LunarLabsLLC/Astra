@@ -290,10 +290,16 @@ fn decode(text: &str) -> Result<String, UriError> {
     if !well_formed {
         return Err(UriError::InvalidEncoding);
     }
-    percent_decode_str(text)
-        .decode_utf8()
-        .map(|decoded| decoded.into_owned())
-        .map_err(|_| UriError::InvalidEncoding)
+    String::from_utf8(percent_decoded(text)).map_err(|error| {
+        drop(Zeroizing::new(error.into_bytes()));
+        UriError::InvalidEncoding
+    })
+}
+
+fn percent_decoded(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len());
+    bytes.extend(percent_decode_str(text));
+    bytes
 }
 
 fn encode(text: &str) -> String {
@@ -329,4 +335,33 @@ fn is_invisible(character: char) -> bool {
             | '\u{2029}'
             | '\u{FEFF}'
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_decoding_fills_a_buffer_sized_for_the_input_without_reallocating() {
+        for text in [
+            "",
+            "abc",
+            "%41%42",
+            "a%C3%BCb",
+            "%FF%FE",
+            "%E6%97%A5%E6%9C%AC",
+        ] {
+            let bytes = percent_decoded(text);
+            assert_eq!(bytes.capacity(), text.len(), "{text}");
+            assert!(bytes.len() <= text.len());
+        }
+        assert_eq!(percent_decoded("a%C3%BCb"), "a\u{fc}b".as_bytes());
+    }
+
+    #[test]
+    fn invalid_utf8_after_decoding_is_an_encoding_error() {
+        assert_eq!(decode("%FF").err(), Some(UriError::InvalidEncoding));
+        assert_eq!(decode("%C3").err(), Some(UriError::InvalidEncoding));
+        assert_eq!(decode("ok%20").unwrap(), "ok ");
+    }
 }

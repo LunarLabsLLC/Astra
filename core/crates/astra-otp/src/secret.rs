@@ -17,7 +17,10 @@ impl Secret {
     pub const MAX_LEN: usize = 128;
 
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, SecretError> {
-        let bytes = Zeroizing::new(bytes);
+        Self::from_zeroizing(Zeroizing::new(bytes))
+    }
+
+    fn from_zeroizing(bytes: Zeroizing<Vec<u8>>) -> Result<Self, SecretError> {
         if (Self::MIN_LEN..=Self::MAX_LEN).contains(&bytes.len()) {
             Ok(Self(bytes))
         } else {
@@ -30,10 +33,16 @@ impl Secret {
         if unpadded.len() > Self::MAX_LEN.div_ceil(5) * 8 {
             return Err(SecretError::InvalidLength);
         }
-        let bytes = lenient_base32()
-            .decode(unpadded.as_bytes())
+        let encoding = lenient_base32();
+        let capacity = encoding
+            .decode_len(unpadded.len())
             .map_err(|_| SecretError::InvalidBase32)?;
-        Self::from_bytes(bytes)
+        let mut bytes = Zeroizing::new(vec![0u8; capacity]);
+        let written = encoding
+            .decode_mut(unpadded.as_bytes(), &mut bytes)
+            .map_err(|_| SecretError::InvalidBase32)?;
+        bytes.truncate(written);
+        Self::from_zeroizing(bytes)
     }
 
     pub(crate) fn expose(&self) -> &[u8] {
@@ -60,4 +69,24 @@ fn lenient_base32() -> Encoding {
     spec.translate.to.push_str("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
     spec.check_trailing_bits = false;
     spec.encoding().expect("the base32 specification is valid")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base32_decodes_into_an_exactly_sized_wiped_buffer() {
+        let secret = Secret::from_base32("GEZDGNBVGY3TQOJQ").unwrap();
+        assert_eq!(secret.expose(), b"1234567890");
+        assert_eq!(secret.0.capacity(), 10);
+        assert_eq!(
+            Secret::from_base32("GEZDGNBVGY3TQOJ1").err(),
+            Some(SecretError::InvalidBase32)
+        );
+        assert_eq!(
+            Secret::from_base32("GEZDGNBV").err(),
+            Some(SecretError::InvalidLength)
+        );
+    }
 }
