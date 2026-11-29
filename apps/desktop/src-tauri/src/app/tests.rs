@@ -415,3 +415,80 @@ fn settings_keep_only_the_allowed_lock_delays() {
     assert_eq!(reloaded.lock_after, 60);
     assert_eq!(reloaded.theme, Theme::Dark);
 }
+
+#[test]
+fn folders_filter_rows_take_new_accounts_and_count_in_the_library() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    let vault = personal(&fixture.desktop);
+    let (folder, child) = fixture
+        .desktop
+        .with(|session| {
+            let id = super::vault_id(&vault)?;
+            let folder = session.store.create_folder(id, "Dev tools", None)?;
+            let child = session.store.create_folder(id, "CI", Some(folder))?;
+            Ok((super::hex(&folder.0), super::hex(&child.0)))
+        })
+        .unwrap();
+    let added = fixture
+        .desktop
+        .add_account(NewAccount {
+            setup: SECRET.to_owned(),
+            issuer: Some("GitHub".to_owned()),
+            account: "mira".to_owned(),
+            vault: vault.clone(),
+            folder: Some(child.clone()),
+            second_account: false,
+        })
+        .unwrap();
+    let Addition::Added { place } = &added else {
+        panic!("not added: {added:?}");
+    };
+    assert_eq!(place.place, "Personal › CI");
+    add(&fixture.desktop, "GEZDGNBVGY3TQOJQ", "GitLab", "mira");
+    let in_child = Filter::Folder {
+        vault: vault.clone(),
+        folder: child.clone(),
+    };
+    let rows = fixture.desktop.entries(&in_child).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].folder_name.as_deref(), Some("CI"));
+    let library = fixture.desktop.library().unwrap();
+    let folders = &library.vaults[0].folders;
+    assert_eq!(folders.len(), 2);
+    assert_eq!(folders.iter().find(|f| f.id == child).unwrap().count, 1);
+    assert_eq!(
+        folders.iter().find(|f| f.id == child).unwrap().parent,
+        Some(folder.clone())
+    );
+    let pair = added_ref(&added);
+    fixture
+        .desktop
+        .edit_account(
+            &entry(&pair),
+            AccountEdit {
+                issuer: Some("GitHub".to_owned()),
+                account: "mira".to_owned(),
+                name: None,
+                folder: Some(folder.clone()),
+            },
+        )
+        .unwrap();
+    assert!(fixture.desktop.entries(&in_child).unwrap().is_empty());
+    let in_parent = Filter::Folder {
+        vault: vault.clone(),
+        folder,
+    };
+    assert_eq!(fixture.desktop.entries(&in_parent).unwrap().len(), 1);
+    assert_eq!(
+        fixture.desktop.add_account(NewAccount {
+            setup: "GEZDGNBVGY3TQOJQGEZA".to_owned(),
+            issuer: None,
+            account: "x".to_owned(),
+            vault,
+            folder: Some("00".repeat(16)),
+            second_account: false,
+        }),
+        Err(UiError::NotFound)
+    );
+}

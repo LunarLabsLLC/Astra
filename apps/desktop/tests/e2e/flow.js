@@ -73,7 +73,7 @@
     button("Copy code").click();
     await until(() => document.querySelector(".toast")?.textContent.startsWith("Copied."), "copied toast");
     await report("wait", `copied ${shown}`);
-    if (config.clear) await report("wait", "cleared");
+    if (config.long) await report("wait", "cleared");
     press("n", { ctrlKey: true });
     type(await until(() => document.getElementById("add-setup"), "second add"), "GEZD GNBV GY3T QOJQ");
     type(document.getElementById("add-service"), "GitLab");
@@ -139,6 +139,10 @@
     await shot("unlock");
     await report("quick");
     await report("wait", "quicklocked");
+    await until(() => rows().length === 2, "main follows the quick unlock", 30000);
+    await report("ok", "the main window follows an unlock from quick search");
+    press("l", { ctrlKey: true });
+    await until(() => heading("Vault locked"), "locked again");
     const unlock = async () => {
       if (config.mode === "password") {
         type(document.getElementById("unlock-password"), "not the right password at all");
@@ -158,6 +162,16 @@
     await until(() => heading("Vault locked"), "screen lock locks the vault");
     await report("ok", "a screen lock signal locks the vault");
     await unlock();
+    if (config.long) {
+      press(",", { ctrlKey: true });
+      (await until(() => button("Security"), "security category")).click();
+      (await until(() => button("Change"), "lock after row")).click();
+      (await until(() => [...document.querySelectorAll("[role=radio]")].find((node) => node.textContent.trim() === "30 seconds"), "30 seconds")).click();
+      press("Enter");
+      await until(() => heading("Security") && !document.querySelector(".scrim"), "lock after saved");
+      await until(() => heading("Vault locked"), "auto-lock", 60000);
+      await report("ok", "auto-lock locks after 30 seconds without input");
+    }
     await report("done");
   } catch (error) {
     await report("fail", String(error.message ?? error));

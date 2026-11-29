@@ -202,7 +202,7 @@ jobs:
           set -eu
           cargo build --locked --features e2e
           python3 -I ../tests/e2e/run.py --app target/debug/astra-desktop --out "$RUNNER_TEMP/e2e" --scratch "$RUNNER_TEMP"
-          python3 -I ../tests/e2e/run.py --app target/debug/astra-desktop --out "$RUNNER_TEMP/e2e" --scratch "$RUNNER_TEMP" --keyring --clear
+          python3 -I ../tests/e2e/run.py --app target/debug/astra-desktop --out "$RUNNER_TEMP/e2e" --scratch "$RUNNER_TEMP" --keyring --long
 
   scan:
     runs-on: ubuntu-24.04

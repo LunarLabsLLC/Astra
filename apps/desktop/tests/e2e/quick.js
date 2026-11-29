@@ -21,9 +21,23 @@
     if (document.querySelector(".psearch.locked")) {
       await report(document.querySelector(".drow") ? "fail" : "ok", "locked quick search shows nothing from the vault");
       await shot("quick-locked");
+      const config = JSON.parse(await report("config"));
+      if (config.mode === "password") {
+        const field = document.getElementById("quick-password");
+        field.value = "violet harbour lantern quietly 42";
+        press("Enter");
+      } else {
+        [...document.querySelectorAll("button")].find((node) => node.textContent.trim().startsWith("Unlock")).click();
+      }
+      await until(() => document.querySelector(".psearch input"), "quick search unlocked", 30000);
+      await report("ok", "quick search unlocks the vault");
       await report("ack", "quicklocked");
       press("Escape");
       return;
+    }
+    for (const command of ["library", "take_recovery_key", "add_account"]) {
+      const error = await invoke(command, {}).then(() => "", (reason) => String(reason).split("\n")[0]);
+      await report(/not allowed/i.test(error) ? "ok" : "fail", `the quick window may not call ${command}: ${error}`);
     }
     const input = document.querySelector(".psearch input");
     input.value = "git";

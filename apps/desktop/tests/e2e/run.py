@@ -167,7 +167,7 @@ class Run:
         env["ASTRA_E2E_QUICK_SCRIPT"] = str(HERE / "quick.js")
         env["ASTRA_E2E_DIR"] = str(self.root)
         env["ASTRA_E2E_MODE"] = "keyring" if self.args.keyring else "password"
-        env["ASTRA_E2E_CLEAR"] = "1" if self.args.clear else "0"
+        env["ASTRA_E2E_LONG"] = "1" if self.args.long else "0"
         log = open(self.out / f"app-{'keyring' if self.args.keyring else 'password'}-{self.args.theme}.log", "w")
         app = self.spawn([self.args.app], env, stdout=subprocess.PIPE, stderr=log, text=True)
         deadline = time.time() + self.args.timeout
@@ -213,7 +213,7 @@ def main():
     parser.add_argument("--keyring", action="store_true")
     parser.add_argument("--theme", choices=["light", "dark"], default="light")
     parser.add_argument("--shots", action="store_true")
-    parser.add_argument("--clear", action="store_true")
+    parser.add_argument("--long", action="store_true")
     parser.add_argument("--a11y", action="store_true")
     parser.add_argument("--display", type=int, default=97)
     parser.add_argument("--timeout", type=int, default=300)

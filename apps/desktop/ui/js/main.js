@@ -26,7 +26,7 @@ const state = {
   view: "codes",
   pane: "security",
   notice: null,
-  hasRecoveryKey: false,
+  screen: null,
 };
 
 let main = null;
@@ -43,6 +43,7 @@ function column(...children) {
 }
 
 function show(...children) {
+  state.screen = null;
   board.stop();
   main = null;
   closeDialog(false);
@@ -59,6 +60,7 @@ async function start() {
   watchActivity();
   await listen("astra://lock", ({ unlocked }) => {
     if (!unlocked && state.status?.unlocked) locked();
+    else if (unlocked && state.screen === "unlock") route();
   });
   await listen("astra://navigate", (place) => {
     if (place === "settings" && main) openSettings();
@@ -180,7 +182,6 @@ async function recoveryStep() {
   const finish = async (kept) => {
     await invoke("finish_recovery_key");
     keyNode.replaceChildren();
-    state.hasRecoveryKey = kept;
     ready(kept);
   };
   next.addEventListener("click", () => finish(true));
@@ -271,6 +272,7 @@ function unlockScreen(error = null) {
   const run = async () => {
     if (submit.classList.contains("busy")) return;
     submit.classList.add("busy");
+    state.screen = "unlocking";
     try {
       state.protection = await invoke("unlock", { password: field ? field.input.value : null });
       state.notice = null;
@@ -278,6 +280,7 @@ function unlockScreen(error = null) {
       await route();
     } catch (code) {
       submit.classList.remove("busy");
+      state.screen = "unlock";
       if (code === "keyMissing") return show(column(mark(48), h("h1", { class: "t1", text: "Vault locked" }), unlockErrors.keyMissing()));
       fail(code);
     }
@@ -297,6 +300,7 @@ function unlockScreen(error = null) {
       submit,
     ),
   );
+  state.screen = "unlock";
   if (error) fail(error);
   (field?.input ?? submit).focus();
 }

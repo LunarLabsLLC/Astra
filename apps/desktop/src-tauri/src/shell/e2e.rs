@@ -39,8 +39,8 @@ pub async fn e2e_report(app: AppHandle, step: String, detail: String) -> Result<
     match step.as_str() {
         "config" => {
             let mode = std::env::var("ASTRA_E2E_MODE").unwrap_or_default();
-            let clear = std::env::var("ASTRA_E2E_CLEAR").as_deref() == Ok("1");
-            return Ok(format!("{{\"mode\":\"{mode}\",\"clear\":{clear}}}"));
+            let long = std::env::var("ASTRA_E2E_LONG").as_deref() == Ok("1");
+            return Ok(format!("{{\"mode\":\"{mode}\",\"long\":{long}}}"));
         }
         "ack" => {
             let _ = std::fs::write(directory.join(format!("ack-{detail}")), b"");
