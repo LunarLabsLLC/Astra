@@ -1,0 +1,25 @@
+# d_afterPinCleared
+23:46:14.794 device: sdk=35 release=15 fingerprint=Android/sdk_phone64_x86_64/emu64x:15/AE3A.240806.019/12368160:userdebug/test-keys
+23:46:14.810 device: model=Android SDK built for x86_64 hardware=ranchu qemu=11
+23:46:14.812 feature: strongbox=false hardwareKeystore=true fingerprint=true
+23:46:14.812 keyguard: deviceSecure=false keyguardSecure=false
+23:46:14.815 canAuthenticate: strong=11 credential=11 strongOrCredential=11
+23:46:14.903 keymint:   [45	android.hardware.security.keymint.IKeyMintDevice/default: [], 46	android.hardware.security.keymint.IRemotelyProvisionedComponent/default: [android.hardware.security.keymint.IRemotelyProvisionedComponent]]
+23:46:14.904 per-use after PIN removed: ok key missing
+23:46:14.905 per-use-keep after PIN removed: ok key missing
+23:46:14.905 timed after PIN removed: ok key missing
+23:46:14.905 credential-only after PIN removed: ok key missing
+23:46:14.905 biometric-only after PIN removed: ok key missing
+23:46:14.906 legacy-timed after PIN removed: ok key missing
+23:46:14.906 legacy-per-use after PIN removed: ok key missing
+23:46:14.909 plain after PIN removed: ok init ok; securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=false authType=0 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false
+23:46:14.911 biometric-only-2 after PIN removed, init: ok key missing
+23:46:14.911 per-use-2 after PIN removed, init: ok key missing
+23:46:14.988 per-use-keep after PIN removed unlock: gg.scala.astra.ffi.AstraException$DeviceKey(reason=gg.scala.astra.ffi.DeviceKeyException$Unavailable: ) wraps=0 unwraps=1 prompts=0 ms=24 keyError=gg.scala.astra.ffi.DeviceKeyException$Unavailable()
+23:46:15.001 per-use-keep recovery key unlock after PIN removed: ok needsDeviceEnrolment=true
+23:46:15.004 timed after PIN removed unlock: gg.scala.astra.ffi.AstraException$DeviceKey(reason=gg.scala.astra.ffi.DeviceKeyException$Unavailable: ) wraps=0 unwraps=1 prompts=0 ms=2 keyError=gg.scala.astra.ffi.DeviceKeyException$Unavailable()
+23:46:15.006 timed recovery key unlock after PIN removed: ok needsDeviceEnrolment=true
+23:46:15.026 plain after PIN removed deviceProtection=SOFTWARE needsDeviceEnrolment=false
+23:46:15.026 plain after PIN removed unlock: ok wraps=0 unwraps=2 prompts=0 ms=20 keyError=null
+
+OK (1 test)

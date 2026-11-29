@@ -1,0 +1,25 @@
+# c2_afterSecondFingerprint
+23:45:52.594 device: sdk=35 release=15 fingerprint=Android/sdk_phone64_x86_64/emu64x:15/AE3A.240806.019/12368160:userdebug/test-keys
+23:45:52.613 device: model=Android SDK built for x86_64 hardware=ranchu qemu=11
+23:45:52.614 feature: strongbox=false hardwareKeystore=true fingerprint=true
+23:45:52.614 keyguard: deviceSecure=true keyguardSecure=true
+23:45:52.616 canAuthenticate: strong=0 credential=0 strongOrCredential=0
+23:45:52.768 keymint:   [45	android.hardware.security.keymint.IKeyMintDevice/default: [], 46	android.hardware.security.keymint.IRemotelyProvisionedComponent/default: [android.hardware.security.keymint.IRemotelyProvisionedComponent]]
+23:45:52.778 per-use after second fingerprint: ok init ok; securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=true authType=3 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false
+23:45:52.781 per-use-keep after second fingerprint: ok init ok; securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=true authType=3 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false
+23:45:52.790 timed after second fingerprint: android.security.keystore.UserNotAuthenticatedException(User not authenticated)
+23:45:52.794 credential-only after second fingerprint: ok init ok; securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=true authType=1 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false
+23:45:52.795 biometric-only after second fingerprint: ok key missing
+23:45:52.796 legacy-timed after second fingerprint: android.security.keystore.UserNotAuthenticatedException(User not authenticated)
+23:45:52.796 legacy-per-use after second fingerprint: ok key missing
+23:45:52.800 plain after second fingerprint: ok init ok; securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=false authType=0 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false
+23:45:56.834 prompt 1 authenticators=32768 crypto=true: succeeded type=1
+23:45:56.839 per-use-2 after second fingerprint, prompt 32768: ok prompt=succeeded type=1 doFinal=48
+23:45:59.201 prompt 1 authenticators=15 crypto=true: succeeded type=2
+23:45:59.202 per-use-2 after second fingerprint, prompt 15: ok prompt=succeeded type=2 doFinal=48
+23:45:59.208 biometric-only-2 after second fingerprint, prompt 15: android.security.keystore.KeyPermanentlyInvalidatedException(Key permanently invalidated)
+
+OK (1 test)
+
+# host steps
+adb emu finger touch 2 / finger remove, every 2 s while the phase ran

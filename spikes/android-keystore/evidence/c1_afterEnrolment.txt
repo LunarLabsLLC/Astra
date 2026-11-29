@@ -1,0 +1,42 @@
+# c1_afterEnrolment
+23:41:13.260 device: sdk=35 release=15 fingerprint=Android/sdk_phone64_x86_64/emu64x:15/AE3A.240806.019/12368160:userdebug/test-keys
+23:41:13.275 device: model=Android SDK built for x86_64 hardware=ranchu qemu=11
+23:41:13.275 feature: strongbox=false hardwareKeystore=true fingerprint=true
+23:41:13.276 keyguard: deviceSecure=true keyguardSecure=true
+23:41:13.279 canAuthenticate: strong=0 credential=0 strongOrCredential=0
+23:41:13.374 keymint:   [45	android.hardware.security.keymint.IKeyMintDevice/default: [], 46	android.hardware.security.keymint.IRemotelyProvisionedComponent/default: [android.hardware.security.keymint.IRemotelyProvisionedComponent]]
+23:41:13.379 per-use after first fingerprint: ok init ok; securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=true authType=3 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false
+23:41:13.381 per-use-keep after first fingerprint: ok init ok; securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=true authType=3 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false
+23:41:13.390 timed after first fingerprint: android.security.keystore.UserNotAuthenticatedException(User not authenticated)
+23:41:13.393 credential-only after first fingerprint: ok init ok; securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=true authType=1 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false
+23:41:13.393 biometric-only after first fingerprint: ok key missing
+23:41:13.395 legacy-timed after first fingerprint: android.security.keystore.UserNotAuthenticatedException(User not authenticated)
+23:41:13.397 legacy-per-use after first fingerprint: ok key missing
+23:41:13.403 plain after first fingerprint: ok init ok; securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=false authType=0 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false
+23:41:13.410 biometric-only key after enrolment: ok securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=true authType=2 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=true
+23:41:13.417 per-use key after enrolment: ok securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=true authType=3 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false
+23:41:17.180 prompt 1 authenticators=32768 crypto=true: succeeded type=1
+23:41:20.151 prompt 2 authenticators=32768 crypto=true: succeeded type=1
+23:41:20.173 per-use-keep with PIN after enrolment deviceProtection=SOFTWARE needsDeviceEnrolment=false
+23:41:20.174 per-use-keep with PIN after enrolment unlock: ok wraps=0 unwraps=2 prompts=2 ms=6028 keyError=null
+23:41:23.163 prompt 3 authenticators=32768 crypto=true: succeeded type=1
+23:41:26.173 prompt 4 authenticators=32768 crypto=true: succeeded type=1
+23:41:26.181 per-use with PIN after enrolment deviceProtection=SOFTWARE needsDeviceEnrolment=false
+23:41:26.181 per-use with PIN after enrolment unlock: ok wraps=0 unwraps=2 prompts=2 ms=6007 keyError=null
+23:41:29.179 prompt 5 authenticators=32768 crypto=true: succeeded type=1
+23:41:32.229 prompt 6 authenticators=32768 crypto=true: succeeded type=1
+23:41:32.233 credential-only with PIN after enrolment deviceProtection=SOFTWARE needsDeviceEnrolment=false
+23:41:32.233 credential-only with PIN after enrolment unlock: ok wraps=0 unwraps=2 prompts=2 ms=6052 keyError=null
+23:41:33.941 prompt 1 authenticators=15 crypto=true: succeeded type=2
+23:41:35.955 prompt 2 authenticators=15 crypto=true: succeeded type=2
+23:41:35.959 per-use-keep with fingerprint deviceProtection=SOFTWARE needsDeviceEnrolment=false
+23:41:35.959 per-use-keep with fingerprint unlock: ok wraps=0 unwraps=2 prompts=2 ms=3726 keyError=null
+23:41:38.967 prompt 7 authenticators=32768 crypto=true: succeeded type=1
+23:41:41.968 prompt 8 authenticators=32768 crypto=true: succeeded type=1
+23:41:41.975 per-use retry deviceProtection=SOFTWARE needsDeviceEnrolment=false
+23:41:41.975 per-use retry unlock: ok wraps=0 unwraps=2 prompts=2 ms=6016 keyError=null
+
+OK (1 test)
+
+# host steps
+adb emu finger touch 1 / finger remove, every 2 s while the phase ran

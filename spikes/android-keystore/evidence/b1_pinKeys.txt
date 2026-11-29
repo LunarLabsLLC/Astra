@@ -1,0 +1,16 @@
+# b1_pinKeys
+23:38:31.569 device: sdk=35 release=15 fingerprint=Android/sdk_phone64_x86_64/emu64x:15/AE3A.240806.019/12368160:userdebug/test-keys
+23:38:31.588 device: model=Android SDK built for x86_64 hardware=ranchu qemu=11
+23:38:31.589 feature: strongbox=false hardwareKeystore=true fingerprint=true
+23:38:31.589 keyguard: deviceSecure=true keyguardSecure=true
+23:38:31.590 canAuthenticate: strong=11 credential=0 strongOrCredential=0
+23:38:31.676 keymint:   [45	android.hardware.security.keymint.IKeyMintDevice/default: [], 46	android.hardware.security.keymint.IRemotelyProvisionedComponent/default: [android.hardware.security.keymint.IRemotelyProvisionedComponent]]
+23:38:31.683 auth-bound key with PIN: per-use: ok securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=true authType=3 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false
+23:38:31.686 auth-bound key with PIN: per-use-keep: ok securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=true authType=3 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false
+23:38:31.688 auth-bound key with PIN: timed: ok securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=true authType=3 authTimeout=10 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false
+23:38:31.690 auth-bound key with PIN: credential-only: ok securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=true authType=1 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false
+23:38:31.691 auth-bound key with PIN: biometric-only: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: At least one biometric must be enrolled to create keys requiring user authentication for every use) <- java.lang.IllegalStateException(At least one biometric must be enrolled to create keys requiring user authentication for every use)
+23:38:31.693 auth-bound key with PIN: legacy-timed: ok securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=true authType=3 authTimeout=10 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false
+23:38:31.693 auth-bound key with PIN: legacy-per-use: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: At least one biometric must be enrolled to create keys requiring user authentication for every use) <- java.lang.IllegalStateException(At least one biometric must be enrolled to create keys requiring user authentication for every use)
+
+OK (1 test)
