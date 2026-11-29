@@ -11,3 +11,5 @@ fn suite_ids_round_trip_and_unknown_ids_are_rejected() {
     assert_eq!(Suite::from_id(0), None);
     assert_eq!(Suite::from_id(2), None);
 }
+
+static_assertions::assert_impl_all!(sha2::Sha256: zeroize::ZeroizeOnDrop);

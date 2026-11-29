@@ -115,6 +115,8 @@ jobs:
         run: cargo deny --locked check
       - name: Test
         run: cargo test --workspace --locked
+      - name: Test astra-crypto without workspace feature unification
+        run: cargo test -p astra-crypto --locked --test secret_types
       - name: Build
         run: cargo build --workspace --release --locked
 
