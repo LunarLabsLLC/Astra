@@ -66,6 +66,7 @@ pub mod fuzzing {
             report.items.len()
         );
         assert!(report.items.len() <= backup_entries);
+        assert_eq!(preview.planned_entries(), report.added);
         true
     }
 
@@ -94,6 +95,7 @@ pub mod fuzzing {
             let _ = store.edit_entry(personal, item, crate::EntryEdit::Folder(Some(folder)));
             let _ = store.trash_entry(personal, item);
         }
+        let _ = std::fs::remove_dir_all(&directory);
         store
     }
 }

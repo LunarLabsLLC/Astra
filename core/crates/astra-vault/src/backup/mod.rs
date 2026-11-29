@@ -92,6 +92,14 @@ impl RestorePreview {
     pub fn report(&self) -> &RestoreReport {
         &self.report
     }
+
+    #[cfg(feature = "fuzzing")]
+    pub(crate) fn planned_entries(&self) -> usize {
+        self.changes
+            .iter()
+            .filter(|change| matches!(change, Change::Entry(..)))
+            .count()
+    }
 }
 
 impl BackupFile {
