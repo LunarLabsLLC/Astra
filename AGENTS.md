@@ -31,17 +31,18 @@ Status: phase 2 complete. Phase 3 is in progress: the first slice of the Linux d
 
 ## Model delegation
 
-| Model | Owns | Agent file |
-| --- | --- | --- |
-| Claude Fable 5.2, effort xhigh | All UI/UX and design: identity, design system, tokens, screens, flows, motion, accessibility, visual QA of built screens | `.claude/agents/astra-design.md` |
-| Claude Opus 5.5 | Engineering: architecture, stack, cryptography, protocols, security, backend, platforms, infra, tests, CI, releases, code review, implementing approved designs | `.claude/agents/astra-engineering.md` |
-| Claude Sonnet 5.5 | Substantial technical docs: architecture, API, protocols, self-hosting, security architecture, contributor guides, ADR write-ups | `.claude/agents/astra-docs.md` |
-| Claude Haiku 5.5 | Routine docs: README updates, changelog text, release notes, formatting, typos, consistency | `.claude/agents/astra-docs-light.md` |
+All delegated work runs on Claude Opus 5.5 at effort medium (owner decision, 2026-11-29). Fable, Sonnet and Haiku are no longer used. The roles stay separate even though one model fills them:
 
-- Engineering never redesigns a screen or adds a visual component outside the design system. A needed UI change goes back to design.
-- Design never overrides a security decision. Engineering validates every security-sensitive design.
-- Security docs written by Sonnet or Haiku are reviewed by Opus before they count.
-- Delegate with T3 `delegate_task` on the Claude provider (`claude-fable-5-2` with `effort: xhigh`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`); all four were confirmed available on 2026-11-28. If a model is unavailable, say so. Never claim a model ran when it did not.
+| Role | Owns | Agent file |
+| --- | --- | --- |
+| Design | UI/UX: identity, design system, tokens, screens, flows, motion, accessibility, copy, visual QA of built screens | `.claude/agents/astra-design.md` |
+| Engineering | Architecture, stack, cryptography, protocols, security, backend, platforms, infra, tests, CI, releases, code review, implementing approved designs | `.claude/agents/astra-engineering.md` |
+| Docs | Technical and routine documentation | `.claude/agents/astra-docs.md`, `.claude/agents/astra-docs-light.md` |
+
+- Engineering never redesigns a screen or adds a visual component outside the design system. A needed UI change goes to a design task.
+- Design never overrides a security decision. Engineering validates every security-sensitive design and every security sentence.
+- Security docs are reviewed by an engineering task before they count.
+- Delegate with T3 `delegate_task` on the Claude provider, model `claude-opus-5-5`, option `effort: medium`. If the model is unavailable, say so. Never claim a model ran when it did not.
 
 ## Approval gates
 

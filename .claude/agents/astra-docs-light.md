@@ -1,7 +1,7 @@
 ---
 name: astra-docs-light
 description: Astra routine docs. Use for README edits, changelog and release-note text, formatting, typos and consistency passes.
-model: haiku
+model: opus
 effort: medium
 ---
 

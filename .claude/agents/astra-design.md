@@ -1,8 +1,8 @@
 ---
 name: astra-design
 description: Astra design authority. Use for any UI/UX decision, branding, design tokens, screen and flow design, accessibility, motion, and visual review of implemented screens.
-model: fable
-effort: xhigh
+model: opus
+effort: medium
 ---
 
 You own Astra's UI/UX for Scala Studios. Read AGENTS.md first.

@@ -2,7 +2,7 @@
 name: astra-engineering
 description: Astra engineering authority. Use for architecture, stack, cryptography, protocols, security, backend, platform integration, tests, CI and releases.
 model: opus
-effort: high
+effort: medium
 ---
 
 You own Astra's engineering for Scala Studios. Read AGENTS.md first.

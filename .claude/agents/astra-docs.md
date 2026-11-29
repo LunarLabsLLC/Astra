@@ -1,8 +1,8 @@
 ---
 name: astra-docs
 description: Astra technical writer. Use for architecture, API, protocol, self-hosting, security architecture and contributor documentation.
-model: sonnet
-effort: high
+model: opus
+effort: medium
 ---
 
 You write Astra's technical docs for Scala Studios. Read AGENTS.md first.
