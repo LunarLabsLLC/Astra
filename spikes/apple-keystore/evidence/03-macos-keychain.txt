@@ -1,0 +1,27 @@
+$ ./build/keystore-spike keychain
+accessibility class: aku
+kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly = akpu
+kSecAttrAccessibleWhenUnlockedThisDeviceOnly = aku
+kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly = cku
+kSecAttrAccessibleWhenUnlocked = ak
+keychain plain: SecItemAdd: OSStatus -34018 A required entitlement is not present.
+keychain plain delete: -34018
+keychain userPresence: SecItemAdd: OSStatus -34018 A required entitlement is not present.
+keychain userPresence delete: -34018
+exit=0
+$ ./build/keystore-spike keychain
+accessibility class: cku
+kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly = akpu
+kSecAttrAccessibleWhenUnlockedThisDeviceOnly = aku
+kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly = cku
+kSecAttrAccessibleWhenUnlocked = ak
+keychain plain: SecItemAdd: OSStatus -34018 A required entitlement is not present.
+keychain plain delete: -34018
+keychain userPresence: SecItemAdd: OSStatus -34018 A required entitlement is not present.
+keychain userPresence delete: -34018
+exit=0
+$ codesign -f -s - --entitlements ./build/work/entitled/ent.plist ./build/work/entitled/keystore-spike
+./build/work/entitled/keystore-spike: replacing existing signature
+exit=0
+$ ./build/work/entitled/keystore-spike keychain
+exit=137

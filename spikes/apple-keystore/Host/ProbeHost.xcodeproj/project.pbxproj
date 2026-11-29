@@ -1,0 +1,254 @@
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+		A10000000000000000000001 = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+			};
+			buildConfigurationList = A10000000000000000000020;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A10000000000000000000002;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A10000000000000000000040,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A10000000000000000000003;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A10000000000000000000010,
+				A10000000000000000000011,
+			);
+		};
+		A10000000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000006,
+				A10000000000000000000007,
+				A10000000000000000000003,
+			);
+			sourceTree = "<group>";
+		};
+		A10000000000000000000003 = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000004,
+				A10000000000000000000005,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000004 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = ProbeHost.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		A10000000000000000000005 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = ProbeHostTests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		A10000000000000000000006 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ProbeHost;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000007 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ProbeHostTests;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000010 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000000000000000000021;
+			buildPhases = (
+				A10000000000000000000030,
+				A10000000000000000000031,
+				A10000000000000000000032,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A10000000000000000000006,
+			);
+			name = ProbeHost;
+			productName = ProbeHost;
+			productReference = A10000000000000000000004;
+			productType = "com.apple.product-type.application";
+		};
+		A10000000000000000000011 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000000000000000000022;
+			buildPhases = (
+				A10000000000000000000033,
+				A10000000000000000000034,
+				A10000000000000000000035,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A10000000000000000000050,
+			);
+			fileSystemSynchronizedGroups = (
+				A10000000000000000000007,
+			);
+			name = ProbeHostTests;
+			packageProductDependencies = (
+				A10000000000000000000041,
+			);
+			productName = ProbeHostTests;
+			productReference = A10000000000000000000005;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		A10000000000000000000020 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000000000000000000023,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		A10000000000000000000021 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000000000000000000024,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		A10000000000000000000022 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000000000000000000025,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		A10000000000000000000023 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_TESTABILITY = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A10000000000000000000024 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = gg.scala.astra.spike;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		A10000000000000000000025 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = gg.scala.astra.spike.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/ProbeHost.app/ProbeHost";
+			};
+			name = Debug;
+		};
+		A10000000000000000000030 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000031 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000032 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000033 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000034 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000042,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000035 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000040 = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ..;
+		};
+		A10000000000000000000041 = {
+			isa = XCSwiftPackageProductDependency;
+			package = A10000000000000000000040;
+			productName = KeystoreProbe;
+		};
+		A10000000000000000000042 = {
+			isa = PBXBuildFile;
+			productRef = A10000000000000000000041;
+		};
+		A10000000000000000000050 = {
+			isa = PBXTargetDependency;
+			target = A10000000000000000000010;
+			targetProxy = A10000000000000000000051;
+		};
+		A10000000000000000000051 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000000000000000000001;
+			proxyType = 1;
+			remoteGlobalIDString = A10000000000000000000010;
+			remoteInfo = ProbeHost;
+		};
+	};
+	rootObject = A10000000000000000000001;
+}

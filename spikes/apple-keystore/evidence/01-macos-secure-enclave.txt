@@ -1,0 +1,55 @@
+console screen locked: true
+$ ./build/keystore-spike auth-state
+accessibility class: aku
+SecureEnclave.isAvailable: true
+biometry stateHash bytes after deviceOwnerAuthentication: -1
+biometry stateHash bytes after deviceOwnerAuthenticationWithBiometrics: -1
+biometryType after deviceOwnerAuthentication: 1
+biometryType after deviceOwnerAuthenticationWithBiometrics: 1
+canEvaluate deviceOwnerAuthentication: true
+canEvaluate deviceOwnerAuthenticationWithBiometrics: false com.apple.LocalAuthentication -12 Biometric accessory is not paired.
+exit=0
+$ ./build/keystore-spike vector ~/astra-spike/core-pr4/spec/vectors/crypto/device-agreement.json
+accessibility class: aku
+HKDF subkey matches vector: true
+device public is 65-byte SEC1 uncompressed: true
+device public matches vector: true
+ephemeral public matches vector: true
+shared secret matches vector: true
+exit=0
+$ ./build/keystore-spike se-create privateKeyUsage ./build/work/whenUnlocked.blob
+accessibility class: aku
+privateKeyUsage create: NSOSStatusErrorDomain -25308 The operation couldn’t be completed. (OSStatus error -25308.)
+exit=0
+$ ./build/keystore-spike se-create privateKeyUsage ./build/work/afterFirstUnlock.blob
+accessibility class: cku
+privateKeyUsage create: ok, public 65 bytes, prefix 04, dataRepresentation 324 bytes
+exit=0
+$ ./build/keystore-spike se-agree privateKeyUsage ./build/work/afterFirstUnlock.blob
+accessibility class: cku
+privateKeyUsage restore: ok, public 65 bytes
+privateKeyUsage agree: ok, 32 bytes, equals software ECDH: true
+exit=0
+$ ./build/keystore-spike store-create ./build/work/vault.sqlite ./build/work/store.blob
+accessibility class: cku
+create: public_key calls 2, agree calls 0
+recovery key shown once: 69 characters (not logged)
+device protection: Optional(Spike.ProtectionLevel.secureEnclave)
+current code matches RFC 6238 seed: true
+add entry: public_key calls 0, agree calls 0
+locked: true
+exit=0
+$ ./build/keystore-spike store-unlock ./build/work/vault.sqlite ./build/work/store.blob
+accessibility class: cku
+store exists: true, locked: true
+unlock with a fresh Secure Enclave key (must fail): WrongCredential
+still locked: true
+unlock from dataRepresentation in a new process: public_key calls 2, agree calls 2
+device protection: Optional(Spike.ProtectionLevel.secureEnclave)
+needs device enrolment: false
+current code matches RFC 6238 seed: true
+recovery key unlock: ok, needs device enrolment: true
+enrol device: public_key calls 2, agree calls 0
+unlock after re-enrolment: public_key calls 2, agree calls 2
+current code matches RFC 6238 seed: true
+exit=0

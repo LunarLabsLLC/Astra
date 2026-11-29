@@ -1,0 +1,116 @@
+console screen locked: true
+$ ./build/keystore-spike se-create privateKeyUsage ./build/work/afterFirstUnlock-privateKeyUsage.blob silent
+accessibility class: cku
+privateKeyUsage create: ok, public 65 bytes, prefix 04, dataRepresentation 324 bytes
+exit=0
+$ ./build/keystore-spike se-agree privateKeyUsage ./build/work/afterFirstUnlock-privateKeyUsage.blob silent
+accessibility class: cku
+privateKeyUsage restore: ok, public 65 bytes
+privateKeyUsage agree: ok, 32 bytes, equals software ECDH: true
+exit=0
+$ ./build/keystore-spike se-create userPresence ./build/work/afterFirstUnlock-userPresence.blob silent
+accessibility class: cku
+userPresence create: ok, public 65 bytes, prefix 04, dataRepresentation 427 bytes
+exit=0
+$ ./build/keystore-spike se-agree userPresence ./build/work/afterFirstUnlock-userPresence.blob silent
+accessibility class: cku
+userPresence restore: ok, public 65 bytes
+userPresence agree: com.apple.LocalAuthentication -1004 User interaction required.
+exit=0
+$ ./build/keystore-spike se-create biometryCurrentSet ./build/work/afterFirstUnlock-biometryCurrentSet.blob silent
+accessibility class: cku
+biometryCurrentSet create: com.apple.LocalAuthentication -1000 Authentication failure.
+exit=0
+$ ./build/keystore-spike se-create biometryCurrentSet ./build/work/afterFirstUnlock-biometryCurrentSet.blob interactive
+accessibility class: cku
+biometryCurrentSet create: com.apple.LocalAuthentication -1000 Authentication failure.
+exit=0
+$ ./build/keystore-spike se-create biometryAny ./build/work/afterFirstUnlock-biometryAny.blob silent
+accessibility class: cku
+biometryAny create: com.apple.LocalAuthentication -7 Biometry is not enrolled.
+exit=0
+$ ./build/keystore-spike se-create biometryAny ./build/work/afterFirstUnlock-biometryAny.blob interactive
+accessibility class: cku
+biometryAny create: com.apple.LocalAuthentication -7 Biometry is not enrolled.
+exit=0
+$ ./build/keystore-spike se-create devicePasscode ./build/work/afterFirstUnlock-devicePasscode.blob silent
+accessibility class: cku
+devicePasscode create: ok, public 65 bytes, prefix 04, dataRepresentation 351 bytes
+exit=0
+$ ./build/keystore-spike se-agree devicePasscode ./build/work/afterFirstUnlock-devicePasscode.blob silent
+accessibility class: cku
+devicePasscode restore: ok, public 65 bytes
+devicePasscode agree: com.apple.LocalAuthentication -1004 User interaction required.
+exit=0
+$ ./build/keystore-spike se-create biometryCurrentSetOrPasscode ./build/work/afterFirstUnlock-biometryCurrentSetOrPasscode.blob silent
+accessibility class: cku
+biometryCurrentSetOrPasscode create: com.apple.LocalAuthentication -1000 Authentication failure.
+exit=0
+$ ./build/keystore-spike se-create biometryCurrentSetOrPasscode ./build/work/afterFirstUnlock-biometryCurrentSetOrPasscode.blob interactive
+accessibility class: cku
+biometryCurrentSetOrPasscode create: com.apple.LocalAuthentication -1000 Authentication failure.
+exit=0
+$ ./build/keystore-spike se-create biometryAnyOrPasscode ./build/work/afterFirstUnlock-biometryAnyOrPasscode.blob silent
+accessibility class: cku
+biometryAnyOrPasscode create: com.apple.LocalAuthentication -7 Biometry is not enrolled.
+exit=0
+$ ./build/keystore-spike se-create biometryAnyOrPasscode ./build/work/afterFirstUnlock-biometryAnyOrPasscode.blob interactive
+accessibility class: cku
+biometryAnyOrPasscode create: com.apple.LocalAuthentication -7 Biometry is not enrolled.
+exit=0
+$ ./build/keystore-spike se-create privateKeyUsage ./build/work/whenUnlocked-privateKeyUsage.blob silent
+accessibility class: aku
+privateKeyUsage create: NSOSStatusErrorDomain -25308 The operation couldn’t be completed. (OSStatus error -25308.)
+exit=0
+$ ./build/keystore-spike se-create privateKeyUsage ./build/work/whenUnlocked-privateKeyUsage.blob interactive
+accessibility class: aku
+privateKeyUsage create: NSOSStatusErrorDomain -25308 The operation couldn’t be completed. (OSStatus error -25308.)
+exit=0
+$ ./build/keystore-spike se-create userPresence ./build/work/whenUnlocked-userPresence.blob silent
+accessibility class: aku
+userPresence create: NSOSStatusErrorDomain -25308 The operation couldn’t be completed. (OSStatus error -25308.)
+exit=0
+$ ./build/keystore-spike se-create userPresence ./build/work/whenUnlocked-userPresence.blob interactive
+accessibility class: aku
+userPresence create: NSOSStatusErrorDomain -25308 The operation couldn’t be completed. (OSStatus error -25308.)
+exit=0
+$ ./build/keystore-spike se-create biometryCurrentSet ./build/work/whenUnlocked-biometryCurrentSet.blob silent
+accessibility class: aku
+biometryCurrentSet create: com.apple.LocalAuthentication -1000 Authentication failure.
+exit=0
+$ ./build/keystore-spike se-create biometryCurrentSet ./build/work/whenUnlocked-biometryCurrentSet.blob interactive
+accessibility class: aku
+biometryCurrentSet create: com.apple.LocalAuthentication -1000 Authentication failure.
+exit=0
+$ ./build/keystore-spike se-create biometryAny ./build/work/whenUnlocked-biometryAny.blob silent
+accessibility class: aku
+biometryAny create: com.apple.LocalAuthentication -7 Biometry is not enrolled.
+exit=0
+$ ./build/keystore-spike se-create biometryAny ./build/work/whenUnlocked-biometryAny.blob interactive
+accessibility class: aku
+biometryAny create: com.apple.LocalAuthentication -7 Biometry is not enrolled.
+exit=0
+$ ./build/keystore-spike se-create devicePasscode ./build/work/whenUnlocked-devicePasscode.blob silent
+accessibility class: aku
+devicePasscode create: NSOSStatusErrorDomain -25308 The operation couldn’t be completed. (OSStatus error -25308.)
+exit=0
+$ ./build/keystore-spike se-create devicePasscode ./build/work/whenUnlocked-devicePasscode.blob interactive
+accessibility class: aku
+devicePasscode create: NSOSStatusErrorDomain -25308 The operation couldn’t be completed. (OSStatus error -25308.)
+exit=0
+$ ./build/keystore-spike se-create biometryCurrentSetOrPasscode ./build/work/whenUnlocked-biometryCurrentSetOrPasscode.blob silent
+accessibility class: aku
+biometryCurrentSetOrPasscode create: com.apple.LocalAuthentication -1000 Authentication failure.
+exit=0
+$ ./build/keystore-spike se-create biometryCurrentSetOrPasscode ./build/work/whenUnlocked-biometryCurrentSetOrPasscode.blob interactive
+accessibility class: aku
+biometryCurrentSetOrPasscode create: com.apple.LocalAuthentication -1000 Authentication failure.
+exit=0
+$ ./build/keystore-spike se-create biometryAnyOrPasscode ./build/work/whenUnlocked-biometryAnyOrPasscode.blob silent
+accessibility class: aku
+biometryAnyOrPasscode create: com.apple.LocalAuthentication -7 Biometry is not enrolled.
+exit=0
+$ ./build/keystore-spike se-create biometryAnyOrPasscode ./build/work/whenUnlocked-biometryAnyOrPasscode.blob interactive
+accessibility class: aku
+biometryAnyOrPasscode create: com.apple.LocalAuthentication -7 Biometry is not enrolled.
+exit=0

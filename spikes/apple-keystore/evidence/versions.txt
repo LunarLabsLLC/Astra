@@ -1,0 +1,14 @@
+date: 2026-11-29T03:37Z
+machine: Mac mini (Macmini9,1), Apple M1, no Touch ID sensor or paired accessory, run over ssh with the console screen locked
+macOS 27.2.1
+macOS build 26B131
+Xcode 27.2 Build version 27B52 
+swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+cargo 1.99.1 (5f94df478 2026-08-27)
+name = "uniffi"
+version = "0.33.0"
+name = "p256"
+version = "0.14.0"
+core: ScalaStudios/Astra PR #4 head 456597761bceeaa40ca37fe8eb845c05922a462d
+simulator: iPhone 17, iOS 27.2 (24B8117)
