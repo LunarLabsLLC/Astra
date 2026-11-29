@@ -145,7 +145,7 @@ impl OtpUri {
 
         let parameters = Parameters::parse(query)?;
         let issuer = match (parameters.issuer, prefix) {
-            (Some(issuer), Some(prefix)) if issuer != prefix => {
+            (Some(issuer), Some(prefix)) if !same_issuer(&issuer, &prefix) => {
                 return Err(UriError::IssuerMismatch);
             }
             (Some(issuer), _) => Some(issuer),
@@ -313,6 +313,12 @@ fn percent_decoded(text: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(text.len());
     bytes.extend(percent_decode_str(text));
     bytes
+}
+
+fn same_issuer(parameter: &str, prefix: &str) -> bool {
+    let normalized = |text: &str| text.trim().to_lowercase();
+    let prefix = normalized(prefix);
+    normalized(parameter) == prefix || normalized(&parameter.replace('+', " ")) == prefix
 }
 
 fn encode(text: &str) -> String {

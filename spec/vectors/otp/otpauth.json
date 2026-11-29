@@ -57,6 +57,50 @@
       "canonical": "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example&algorithm=SHA1&digits=6&period=30"
     },
     {
+      "uri": "otpauth://totp/Big%20Corp:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Big+Corp",
+      "kind": "totp",
+      "period": 30,
+      "algorithm": "SHA1",
+      "digits": 6,
+      "issuer": "Big+Corp",
+      "account": "alice",
+      "secret_hex": "3132333435363738393031323334353637383930",
+      "canonical": "otpauth://totp/Big%2BCorp:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Big%2BCorp&algorithm=SHA1&digits=6&period=30"
+    },
+    {
+      "uri": "otpauth://totp/A+B:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=A%2BB",
+      "kind": "totp",
+      "period": 30,
+      "algorithm": "SHA1",
+      "digits": 6,
+      "issuer": "A+B",
+      "account": "alice",
+      "secret_hex": "3132333435363738393031323334353637383930",
+      "canonical": "otpauth://totp/A%2BB:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=A%2BB&algorithm=SHA1&digits=6&period=30"
+    },
+    {
+      "uri": "otpauth://totp/example%20:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=%20Example",
+      "kind": "totp",
+      "period": 30,
+      "algorithm": "SHA1",
+      "digits": 6,
+      "issuer": "Example",
+      "account": "alice",
+      "secret_hex": "3132333435363738393031323334353637383930",
+      "canonical": "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example&algorithm=SHA1&digits=6&period=30"
+    },
+    {
+      "uri": "otpauth://totp/%C3%9Cber:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=%C3%BCBER",
+      "kind": "totp",
+      "period": 30,
+      "algorithm": "SHA1",
+      "digits": 6,
+      "issuer": "üBER",
+      "account": "alice",
+      "secret_hex": "3132333435363738393031323334353637383930",
+      "canonical": "otpauth://totp/%C3%BCBER:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=%C3%BCBER&algorithm=SHA1&digits=6&period=30"
+    },
+    {
       "uri": "otpauth://totp/%E6%97%A5%E6%9C%AC:%C3%BCser?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
       "kind": "totp",
       "period": 30,
@@ -187,6 +231,14 @@
     },
     {
       "uri": "otpauth://totp/Evil:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example",
+      "error": "issuer_mismatch"
+    },
+    {
+      "uri": "otpauth://totp/Big%20Corp:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Big%2DCorp",
+      "error": "issuer_mismatch"
+    },
+    {
+      "uri": "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Examp1e",
       "error": "issuer_mismatch"
     },
     {
