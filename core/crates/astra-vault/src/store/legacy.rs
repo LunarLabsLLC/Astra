@@ -147,6 +147,7 @@ pub(super) fn migrate(
         registry: registry.head(),
         vaults: pins,
         slots: slot_digests(connection)?,
+        fallback: fallback.map(|_| device),
     };
     db::put_slot(connection, ACCOUNT_SLOT, &state.seal(user_key, store)?)?;
     connection.pragma_update(None, "user_version", db::SCHEMA_VERSION)?;

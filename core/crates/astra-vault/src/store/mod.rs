@@ -135,6 +135,7 @@ pub struct VaultStore {
     signer: SigningKey,
     registry: Registry,
     pending: Vec<Vec<u8>>,
+    read_only: Option<VaultError>,
     keyring: Keyring,
     account: AccountState,
     account_slot: Option<Vec<u8>>,
@@ -206,9 +207,11 @@ impl VaultStore {
                 registry: (0, [0; astra_crypto::KEY_LEN]),
                 vaults: BTreeMap::new(),
                 slots: BTreeMap::new(),
+                fallback: identity.is_none().then_some(device),
             },
             registry,
             pending,
+            read_only: None,
             keyring,
             account_slot: None,
             recovery_public: None,
@@ -400,6 +403,7 @@ impl VaultStore {
             signer,
             registry: registry.clone(),
             pending: Vec::new(),
+            read_only: None,
             keyring,
             account,
             account_slot: Some(account_slot),
@@ -412,14 +416,22 @@ impl VaultStore {
         };
         vault_store.load()?;
         if let Some(fallback) = &fallback {
-            vault_store.pending = fallback_enrolment(
+            match fallback_enrolment(
                 &mut registry,
                 (device, &vault_store.signer),
-                identity.map(|(identity, _)| identity),
+                vault_store
+                    .account
+                    .fallback
+                    .filter(|own| Some(*own) != identity.map(|(identity, _)| identity)),
                 fallback,
                 &vault_store.vaults,
-            )?;
-            vault_store.registry = registry;
+            ) {
+                Ok(entries) => {
+                    vault_store.pending = entries;
+                    vault_store.registry = registry;
+                }
+                Err(error) => vault_store.read_only = Some(error),
+            }
         }
         vault_store.connection.execute_batch("COMMIT")?;
         if vault_store.vaults.values().any(|state| {
@@ -1437,6 +1449,9 @@ impl VaultStore {
         if changes.is_empty() {
             return Ok(());
         }
+        if let Some(error) = self.read_only {
+            return Err(error);
+        }
         let mut staged = Staged::default();
         let tx = rusqlite::Transaction::new_unchecked(
             &self.connection,
@@ -1506,6 +1521,9 @@ impl VaultStore {
             staged.heads.insert(vault, commit);
         }
         let mut account = self.account.clone();
+        if !self.pending.is_empty() {
+            account.fallback = Some(self.device);
+        }
         account.generation = next_position(account.generation)?;
         account.registry = registry.head();
         account.epoch = registry.epoch();
@@ -1906,7 +1924,7 @@ pub(crate) fn new_registry(
 fn fallback_enrolment(
     registry: &mut Registry,
     (device, signer): (DeviceId, &SigningKey),
-    identity: Option<DeviceId>,
+    previous: Option<DeviceId>,
     fallback: &Fallback,
     vaults: &BTreeMap<VaultId, VaultState>,
 ) -> Result<Vec<Vec<u8>>, VaultError> {
@@ -1947,11 +1965,7 @@ fn fallback_enrolment(
             )?,
         });
     }
-    let stale: Vec<DeviceId> = registry
-        .active_devices()
-        .filter(|active| *active != device && Some(*active) != identity)
-        .collect();
-    for old in stale {
+    if let Some(old) = previous.filter(|old| *old != device && registry.active(*old).is_some()) {
         entries.push(registry.append(
             EntryKind::ReplaceDevice {
                 old,
@@ -2348,6 +2362,66 @@ mod tests {
             store.vault(store.personal_vault()).map(Vault::kind),
             Some(VaultKind::Personal)
         );
+    }
+
+    #[test]
+    fn a_fallback_unlock_never_retires_devices_of_other_machines() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let paired = add_devices(&mut store, 1)[0];
+        let genesis = store.device;
+        drop(store);
+        for _ in 0..3 {
+            let mut store = unlock_with_password(&fixture.path);
+            store.create_vault("Work").unwrap();
+            assert!(store.registry.active(paired).is_some());
+            assert!(store.registry.active(genesis).is_none());
+            assert_eq!(store.registry.active_devices().count(), 2);
+        }
+    }
+
+    #[test]
+    fn a_fallback_unlock_at_the_device_cap_opens_read_only() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        add_devices(&mut store, crate::registry::MAX_ACTIVE_DEVICES - 1);
+        drop(store);
+        let before = std::fs::read(&fixture.path).unwrap();
+        let mut store = unlock_with_password(&fixture.path);
+        assert_eq!(store.vaults().len(), 1);
+        assert_eq!(store.create_vault("Work").err(), Some(VaultError::TooLarge));
+        drop(store);
+        assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
+    }
+
+    fn unlock_with_password(path: &Path) -> VaultStore {
+        VaultStore::unlock(path, Unlock::Password(b"correct horse battery")).unwrap()
+    }
+
+    fn add_devices(store: &mut VaultStore, count: usize) -> Vec<DeviceId> {
+        let mut registry = store.registry.clone();
+        let mut changes = Vec::new();
+        let mut added = Vec::new();
+        for _ in 0..count {
+            let device = DeviceId(crate::envelope::random_id().unwrap());
+            let key = SigningKey::generate().unwrap();
+            changes.push(Change::Registry(
+                registry
+                    .append(
+                        EntryKind::AddDevice {
+                            device,
+                            key: key.verifying_key(),
+                            via: Via::DeviceCredential,
+                        },
+                        Signer::Device(store.device),
+                        &[&store.signer],
+                    )
+                    .unwrap(),
+            ));
+            added.push(device);
+        }
+        store.apply(changes).unwrap();
+        added
     }
 
     #[test]
