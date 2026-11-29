@@ -52,6 +52,10 @@ pub enum VaultError {
     PreviewOutdated,
     #[error("this action needs a verified credential")]
     CredentialRequired,
+    #[error(
+        "this device is not enrolled; unlock with the Recovery Key or pair it from an enrolled device"
+    )]
+    NotEnrolled,
     #[error("the vault store file holds objects Astra did not create")]
     Tampered,
     #[error("other users can write the vault store file or its folder")]

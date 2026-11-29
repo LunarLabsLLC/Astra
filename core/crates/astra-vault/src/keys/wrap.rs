@@ -23,6 +23,10 @@ pub enum WrapContext {
         device: DeviceId,
         store: StoreId,
     },
+    PasswordIdentity {
+        device: DeviceId,
+        store: StoreId,
+    },
     UserKeyByRecovery,
     UserKeyByPassword {
         salt: [u8; SALT_LEN],
@@ -87,6 +91,11 @@ impl WrapContext {
             }
             Self::DeviceSlot { device, store } => {
                 aad.kind = "device-slot";
+                aad.device = Some(ByteArray::new(device.0));
+                aad.store = Some(ByteArray::new(store.0));
+            }
+            Self::PasswordIdentity { device, store } => {
+                aad.kind = "password-identity";
                 aad.device = Some(ByteArray::new(device.0));
                 aad.store = Some(ByteArray::new(store.0));
             }

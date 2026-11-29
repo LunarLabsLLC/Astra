@@ -1,6 +1,6 @@
 use astra_crypto::{
     CryptoError, DeviceKeyKind, DeviceWrappingKey, SigningKey, SymmetricKey,
-    unwrap_pair_with_device, unwrap_with_device, wrap_pair_with_device,
+    unwrap_keys_with_device, unwrap_with_device, wrap_keys_with_device,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteBuf, Bytes};
@@ -9,11 +9,14 @@ use crate::cbor::{decode_canonical, encode};
 use crate::{DeviceId, FORMAT_VERSION, StoreId, VaultError, WrapContext};
 
 const MAX_DEVICE_SLOT_LEN: usize = 64 * 1024;
+pub(crate) const FORMAT_VERSION_LEGACY: u64 = FORMAT_VERSION;
 pub(crate) const COMBINED_SLOT_VERSION: u64 = 2;
+pub(crate) const IDENTITY_SLOT_VERSION: u64 = 3;
 
 pub(crate) struct DeviceKeys {
     pub(crate) user_key: SymmetricKey,
     pub(crate) signer: SigningKey,
+    pub(crate) encryption: Option<SymmetricKey>,
 }
 
 pub(crate) fn seal_keys(
@@ -22,15 +25,15 @@ pub(crate) fn seal_keys(
     store: StoreId,
     user_key: &SymmetricKey,
     signer: &SigningKey,
+    encryption: &SymmetricKey,
 ) -> Result<Vec<u8>, VaultError> {
     let kind = device_key.kind();
-    let blob = wrap_pair_with_device(
+    let blob = wrap_keys_with_device(
         device_key,
-        &combined_aad(device, store, kind),
-        user_key,
-        signer.seed(),
+        &combined_aad(IDENTITY_SLOT_VERSION, device, store, kind),
+        &[user_key, signer.seed(), encryption],
     )?;
-    Ok(slot_to_cbor(COMBINED_SLOT_VERSION, kind, blob))
+    Ok(slot_to_cbor(IDENTITY_SLOT_VERSION, kind, blob))
 }
 
 pub(crate) fn open_keys(
@@ -40,14 +43,25 @@ pub(crate) fn open_keys(
     slot: &[u8],
 ) -> Result<DeviceKeys, VaultError> {
     let (version, kind, blob) = decode(device_key, slot)?;
-    if version != COMBINED_SLOT_VERSION {
-        return Err(VaultError::UnsupportedVersion);
-    }
-    let (user_key, seed) =
-        unwrap_pair_with_device(device_key, &combined_aad(device, store, kind), &blob)?;
+    let count = match version {
+        COMBINED_SLOT_VERSION => 2,
+        IDENTITY_SLOT_VERSION => 3,
+        _ => return Err(VaultError::UnsupportedVersion),
+    };
+    let mut keys = unwrap_keys_with_device(
+        device_key,
+        &combined_aad(version, device, store, kind),
+        &blob,
+        count,
+    )?
+    .into_iter();
+    let (Some(user_key), Some(seed)) = (keys.next(), keys.next()) else {
+        return Err(VaultError::Crypto(CryptoError::DeviceKey));
+    };
     Ok(DeviceKeys {
         user_key,
         signer: SigningKey::from_seed(seed),
+        encryption: keys.next(),
     })
 }
 
@@ -76,7 +90,7 @@ fn decode(
     slot: &[u8],
 ) -> Result<(u64, DeviceKeyKind, ByteBuf), VaultError> {
     let wire: WireDeviceSlot = decode_canonical(slot, MAX_DEVICE_SLOT_LEN)?;
-    if wire.v != FORMAT_VERSION && wire.v != COMBINED_SLOT_VERSION {
+    if ![FORMAT_VERSION, COMBINED_SLOT_VERSION, IDENTITY_SLOT_VERSION].contains(&wire.v) {
         return Err(VaultError::UnsupportedVersion);
     }
     let kind = DeviceKeyKind::from_name(&wire.kind).ok_or(VaultError::InvalidField)?;
@@ -86,12 +100,8 @@ fn decode(
     Ok((wire.v, kind, wire.blob))
 }
 
-fn combined_aad(device: DeviceId, store: StoreId, kind: DeviceKeyKind) -> Vec<u8> {
-    slot_aad(
-        COMBINED_SLOT_VERSION,
-        &WrapContext::DeviceSlot { device, store },
-        kind,
-    )
+fn combined_aad(version: u64, device: DeviceId, store: StoreId, kind: DeviceKeyKind) -> Vec<u8> {
+    slot_aad(version, &WrapContext::DeviceSlot { device, store }, kind)
 }
 
 pub(crate) fn slot_aad(version: u64, context: &WrapContext, kind: DeviceKeyKind) -> Vec<u8> {
@@ -131,6 +141,7 @@ mod tests {
     #[derive(serde::Deserialize)]
     struct Vectors {
         blob_hex: String,
+        identity: Version,
         combined: Version,
         legacy: Version,
     }
@@ -161,7 +172,7 @@ mod tests {
         }
 
         fn unwrap(&self, _: &[u8], _: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>, CryptoError> {
-            Ok(zeroize::Zeroizing::new(vec![0; 64]))
+            Ok(zeroize::Zeroizing::new(vec![0; 96]))
         }
     }
 
@@ -194,6 +205,13 @@ mod tests {
         .unwrap();
         let versions = [
             (
+                &vectors.identity,
+                WrapContext::DeviceSlot {
+                    device: DEVICE,
+                    store: STORE,
+                },
+            ),
+            (
                 &vectors.combined,
                 WrapContext::DeviceSlot {
                     device: DEVICE,
@@ -208,6 +226,7 @@ mod tests {
                 },
             ),
         ];
+        assert_eq!(vectors.identity.v, IDENTITY_SLOT_VERSION);
         assert_eq!(vectors.combined.v, COMBINED_SLOT_VERSION);
         assert_eq!(vectors.legacy.v, FORMAT_VERSION);
         for (version, context) in versions {
@@ -224,15 +243,18 @@ mod tests {
                 assert_eq!(slot_version(&slot).unwrap(), version.v);
             }
         }
-        assert_eq!(
-            combined_aad(DEVICE, STORE, DeviceKeyKind::Wrapping),
-            hex::decode(&vectors.combined.cases[0].aad_hex).unwrap()
-        );
+        for version in [&vectors.identity, &vectors.combined] {
+            assert_eq!(
+                combined_aad(version.v, DEVICE, STORE, DeviceKeyKind::Wrapping),
+                hex::decode(&version.cases[0].aad_hex).unwrap()
+            );
+        }
     }
 
     #[test]
     fn a_slot_opens_only_with_its_version_and_kind() {
-        let combined = slot_to_cbor(COMBINED_SLOT_VERSION, DeviceKeyKind::Agreement, vec![1; 48]);
+        let combined = slot_to_cbor(IDENTITY_SLOT_VERSION, DeviceKeyKind::Agreement, vec![1; 48]);
+        let pair = slot_to_cbor(COMBINED_SLOT_VERSION, DeviceKeyKind::Agreement, vec![1; 48]);
         let legacy = slot_to_cbor(FORMAT_VERSION, DeviceKeyKind::Agreement, vec![1; 48]);
         let agreement = Refusing(DeviceKeyKind::Agreement);
         let context = WrapContext::UserKeyByDevice {
@@ -243,7 +265,16 @@ mod tests {
             open_keys(&Refusing(DeviceKeyKind::Wrapping), DEVICE, STORE, &combined).err(),
             Some(VaultError::Crypto(CryptoError::DeviceKey))
         );
-        assert!(open_keys(&agreement, DEVICE, STORE, &combined).is_ok());
+        assert!(
+            open_keys(&agreement, DEVICE, STORE, &combined)
+                .unwrap()
+                .encryption
+                .is_some()
+        );
+        assert_eq!(
+            open_keys(&agreement, DEVICE, STORE, &pair).err(),
+            Some(VaultError::Crypto(CryptoError::DeviceKey))
+        );
         assert_eq!(
             open_keys(&Short, DEVICE, STORE, &combined).err(),
             Some(VaultError::Crypto(CryptoError::DeviceKey))
@@ -257,7 +288,7 @@ mod tests {
             Some(VaultError::UnsupportedVersion)
         );
         let newer = slot_to_cbor(
-            COMBINED_SLOT_VERSION + 1,
+            IDENTITY_SLOT_VERSION + 1,
             DeviceKeyKind::Agreement,
             vec![1; 48],
         );
@@ -266,7 +297,7 @@ mod tests {
             Some(VaultError::UnsupportedVersion)
         );
         let unknown = encode(&WireDeviceSlot {
-            v: COMBINED_SLOT_VERSION,
+            v: IDENTITY_SLOT_VERSION,
             blob: ByteBuf::from(vec![1; 48]),
             kind: "other".to_owned(),
         });
@@ -274,13 +305,33 @@ mod tests {
             open_keys(&agreement, DEVICE, STORE, &unknown).err(),
             Some(VaultError::InvalidField)
         );
+        let current = combined_aad(
+            IDENTITY_SLOT_VERSION,
+            DEVICE,
+            STORE,
+            DeviceKeyKind::Wrapping,
+        );
         assert_ne!(
-            combined_aad(DEVICE, STORE, DeviceKeyKind::Wrapping),
+            current,
             slot_aad(FORMAT_VERSION, &context, DeviceKeyKind::Wrapping)
         );
         assert_ne!(
-            combined_aad(DEVICE, STORE, DeviceKeyKind::Wrapping),
-            combined_aad(DEVICE, STORE, DeviceKeyKind::Agreement)
+            current,
+            combined_aad(
+                IDENTITY_SLOT_VERSION,
+                DEVICE,
+                STORE,
+                DeviceKeyKind::Agreement
+            )
+        );
+        assert_ne!(
+            current,
+            combined_aad(
+                COMBINED_SLOT_VERSION,
+                DEVICE,
+                STORE,
+                DeviceKeyKind::Wrapping
+            )
         );
     }
 }

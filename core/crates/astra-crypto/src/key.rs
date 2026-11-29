@@ -20,10 +20,11 @@ pub enum Purpose {
     KeyWrap,
     AccountKeyring,
     RestoredVault,
+    PasswordIdentity,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Item,
         Self::VaultManifest,
         Self::Backup,
@@ -33,6 +34,7 @@ impl Purpose {
         Self::KeyWrap,
         Self::AccountKeyring,
         Self::RestoredVault,
+        Self::PasswordIdentity,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -46,6 +48,7 @@ impl Purpose {
             Self::KeyWrap => "astra/v1/key-wrap",
             Self::AccountKeyring => "astra/v1/account-keyring",
             Self::RestoredVault => "astra/v1/restored-vault",
+            Self::PasswordIdentity => "astra/v1/password-identity",
         }
     }
 
@@ -58,6 +61,7 @@ impl Purpose {
                 | Self::SecretPortal
                 | Self::KeyWrap
                 | Self::AccountKeyring
+                | Self::PasswordIdentity
         )
     }
 }

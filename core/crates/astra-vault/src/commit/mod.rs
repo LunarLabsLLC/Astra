@@ -777,11 +777,18 @@ mod tests {
     fn every_commit_past_the_verified_pin_needs_an_active_signer() {
         use crate::AccountId;
         use crate::registry::{EntryKind, Signer, Via};
+        let encryption = Some(
+            astra_crypto::SealingKey::from_seed(&astra_crypto::SymmetricKey::from_bytes([4; 32]))
+                .unwrap()
+                .public_key(),
+        );
         let (mut registry, _) = Registry::genesis(
+            crate::registry::REGISTRY_VERSION,
             AccountId([0x0a; ID_LEN]),
             EntryKind::Genesis {
                 device: FIRST,
                 key: signer(1).verifying_key(),
+                encryption,
                 personal: VAULT,
                 server: crate::registry::LOCAL_SERVER.to_owned(),
                 recovery: None,
@@ -794,10 +801,11 @@ mod tests {
                 EntryKind::AddDevice {
                     device: SECOND,
                     key: signer(2).verifying_key(),
-                    via: Via::PasswordCredential,
+                    encryption,
+                    via: Via::Pairing,
                 },
-                Signer::Device(SECOND),
-                &[&signer(2)],
+                Signer::Device(FIRST),
+                &[&signer(1)],
             )
             .unwrap();
         let build = |previous: Option<&Commit>, device, key: &SigningKey| {

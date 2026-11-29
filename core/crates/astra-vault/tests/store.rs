@@ -965,17 +965,17 @@ fn a_read_only_file_still_unlocks_with_every_method() {
     drop(store);
     let before = std::fs::read(&path).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
-    for unlock in [
-        Unlock::RecoveryKey(&recovery_key),
-        Unlock::Password(b"long master password"),
-        Unlock::Device(&device_key),
+    for (unlock, error) in [
+        (Unlock::RecoveryKey(&recovery_key), VaultError::Storage),
+        (
+            Unlock::Password(b"long master password"),
+            VaultError::NotEnrolled,
+        ),
+        (Unlock::Device(&device_key), VaultError::Storage),
     ] {
         let mut store = VaultStore::unlock(&path, unlock).unwrap();
         assert_eq!(store.entry(personal, item).unwrap().account(), "luna");
-        assert_eq!(
-            store.rename_vault(personal, "Read only").err(),
-            Some(VaultError::Storage)
-        );
+        assert_eq!(store.rename_vault(personal, "Read only").err(), Some(error));
     }
     assert_eq!(std::fs::read(&path).unwrap(), before);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -1000,7 +1000,7 @@ fn the_argon2_floor_lives_in_the_signed_head_commit() {
 }
 
 #[test]
-fn a_password_only_store_is_a_new_device_on_every_unlock() {
+fn a_password_only_store_keeps_its_device_across_unlocks_and_password_changes() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");
     let created = VaultStore::create(
@@ -1009,13 +1009,21 @@ fn a_password_only_store_is_a_new_device_on_every_unlock() {
     )
     .unwrap()
     .device_id();
-    let first = VaultStore::unlock(&path, Unlock::Password(b"long master password"))
-        .unwrap()
-        .device_id();
-    let second = VaultStore::unlock(&path, Unlock::Password(b"long master password"))
-        .unwrap()
-        .device_id();
-    assert!(created != first && first != second);
+    for _ in 0..2 {
+        let store = VaultStore::unlock(&path, Unlock::Password(b"long master password")).unwrap();
+        assert_eq!(store.device_id(), created);
+        assert!(!store.needs_device_enrolment());
+    }
+    let mut store = VaultStore::unlock(&path, Unlock::Password(b"long master password")).unwrap();
+    store
+        .set_master_password(b"another long master password", Argon2Profile::Constrained)
+        .unwrap();
+    drop(store);
+    assert!(VaultStore::unlock(&path, Unlock::Password(b"long master password")).is_err());
+    let store =
+        VaultStore::unlock(&path, Unlock::Password(b"another long master password")).unwrap();
+    assert_eq!(store.device_id(), created);
+    assert!(!store.needs_device_enrolment());
 }
 
 #[test]
@@ -1163,11 +1171,13 @@ fn a_device_key_that_does_not_round_trip_is_never_enrolled() {
     .unwrap();
     let before = all_slots(&path);
     assert_eq!(
-        store.set_device_key(&broken, None).err(),
+        store
+            .set_device_key(&broken, Some(Unlock::Password(b"correct horse battery")))
+            .err(),
         Some(VaultError::Crypto(astra_crypto::CryptoError::DeviceKey))
     );
     assert_eq!(all_slots(&path), before);
-    assert!(store.needs_device_enrolment());
+    assert!(!store.needs_device_enrolment());
     store.create_vault("Work").unwrap();
 }
 

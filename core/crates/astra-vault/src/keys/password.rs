@@ -1,5 +1,5 @@
 use astra_crypto::{
-    Argon2Profile, CryptoError, Purpose, SALT_LEN, SymmetricKey, derive_password_key,
+    Argon2Profile, CryptoError, Purpose, SALT_LEN, SubKey, SymmetricKey, derive_password_key,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -32,6 +32,15 @@ impl PasswordSlot {
         target: PasswordTarget,
         key: &SymmetricKey,
     ) -> Result<Self, VaultError> {
+        Self::seal_deriving(password, profile, target, key).map(|(slot, _)| slot)
+    }
+
+    pub(crate) fn seal_deriving(
+        password: &[u8],
+        profile: Argon2Profile,
+        target: PasswordTarget,
+        key: &SymmetricKey,
+    ) -> Result<(Self, SubKey), VaultError> {
         if password.len() > MAX_PASSWORD_LEN {
             return Err(VaultError::TooLarge);
         }
@@ -46,11 +55,12 @@ impl PasswordSlot {
             &context(target, salt, profile),
             key,
         )?;
-        Ok(Self {
+        let slot = Self {
             salt,
             profile,
             wrapped,
-        })
+        };
+        Ok((slot, password_key.derive(Purpose::PasswordIdentity)))
     }
 
     pub fn open(
@@ -58,15 +68,24 @@ impl PasswordSlot {
         password: &[u8],
         target: PasswordTarget,
     ) -> Result<SymmetricKey, VaultError> {
+        self.open_deriving(password, target).map(|(key, _)| key)
+    }
+
+    pub(crate) fn open_deriving(
+        &self,
+        password: &[u8],
+        target: PasswordTarget,
+    ) -> Result<(SymmetricKey, SubKey), VaultError> {
         if password.len() > MAX_PASSWORD_LEN {
             return Err(VaultError::Crypto(CryptoError::Decrypt));
         }
         let password = normalize_password(password);
         let password_key = derive_password_key(&password, &self.salt, self.profile)?;
-        self.wrapped.unwrap(
+        let key = self.wrapped.unwrap(
             &password_key.derive(Purpose::KeyWrap),
             &context(target, self.salt, self.profile),
-        )
+        )?;
+        Ok((key, password_key.derive(Purpose::PasswordIdentity)))
     }
 
     pub fn profile(&self) -> Argon2Profile {

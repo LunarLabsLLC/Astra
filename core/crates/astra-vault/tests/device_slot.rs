@@ -62,7 +62,13 @@ fn enrolling_over_an_existing_device_slot_needs_a_credential() {
     )
     .unwrap();
     let first = CountingKey::new();
-    store.set_device_key(&first, None).unwrap();
+    assert_eq!(
+        store.set_device_key(&first, None).err(),
+        Some(astra_vault::VaultError::CredentialRequired)
+    );
+    store
+        .set_device_key(&first, Some(Unlock::Password(b"correct horse battery")))
+        .unwrap();
     let second = CountingKey::new();
     assert_eq!(
         store.set_device_key(&second, None).err(),

@@ -42,6 +42,10 @@
     {
       "label": "astra/v1/restored-vault",
       "okm_hex": "78373166a947f7b1ec53655b190546a4fd817d6d40a734b22a24448fbafba821"
+    },
+    {
+      "label": "astra/v1/password-identity",
+      "okm_hex": "f8d13fbfa6bc086b6cc500a34e984029fb9f1f33d048856a6d0468835018bf59"
     }
   ]
 }

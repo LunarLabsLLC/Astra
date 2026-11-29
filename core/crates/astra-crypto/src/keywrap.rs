@@ -59,6 +59,39 @@ pub fn unwrap_key(
     SymmetricKey::from_slice(decrypt(wrapping, nonce, aad, wrapped)?.as_bytes())
 }
 
+pub fn encrypt_keys(
+    key: &SubKey,
+    nonce: &Nonce,
+    aad: &[u8],
+    keys: &[&SymmetricKey],
+) -> Result<Vec<u8>, CryptoError> {
+    let mut joined = zeroize::Zeroizing::new(Vec::with_capacity(keys.len() * KEY_LEN));
+    for key in keys {
+        joined.extend_from_slice(key.expose());
+    }
+    encrypt(key, nonce, aad, &joined)
+}
+
+pub fn decrypt_keys(
+    key: &SubKey,
+    nonce: &Nonce,
+    aad: &[u8],
+    ciphertext: &[u8],
+    count: usize,
+) -> Result<Vec<SymmetricKey>, CryptoError> {
+    let joined = decrypt(key, nonce, aad, ciphertext)?;
+    if joined.as_bytes().len() != count * KEY_LEN {
+        return Err(CryptoError::Decrypt);
+    }
+    joined
+        .as_bytes()
+        .as_chunks::<KEY_LEN>()
+        .0
+        .iter()
+        .map(|key| SymmetricKey::from_slice(key))
+        .collect()
+}
+
 pub fn wrap_with_device(
     device: &dyn DeviceWrappingKey,
     aad: &[u8],
@@ -75,32 +108,34 @@ pub fn unwrap_with_device(
     SymmetricKey::from_slice(&device.unwrap(aad, wrapped)?)
 }
 
-pub fn wrap_pair_with_device(
+pub fn wrap_keys_with_device(
     device: &dyn DeviceWrappingKey,
     aad: &[u8],
-    first: &SymmetricKey,
-    second: &SymmetricKey,
+    keys: &[&SymmetricKey],
 ) -> Result<Vec<u8>, CryptoError> {
-    let mut pair = zeroize::Zeroizing::new([0u8; 2 * KEY_LEN]);
-    pair[..KEY_LEN].copy_from_slice(first.expose());
-    pair[KEY_LEN..].copy_from_slice(second.expose());
-    device.wrap(aad, pair.as_slice())
+    let mut joined = zeroize::Zeroizing::new(Vec::with_capacity(keys.len() * KEY_LEN));
+    for key in keys {
+        joined.extend_from_slice(key.expose());
+    }
+    device.wrap(aad, joined.as_slice())
 }
 
-pub fn unwrap_pair_with_device(
+pub fn unwrap_keys_with_device(
     device: &dyn DeviceWrappingKey,
     aad: &[u8],
     wrapped: &[u8],
-) -> Result<(SymmetricKey, SymmetricKey), CryptoError> {
-    let pair = device.unwrap(aad, wrapped)?;
-    if pair.len() != 2 * KEY_LEN {
+    count: usize,
+) -> Result<Vec<SymmetricKey>, CryptoError> {
+    let joined = device.unwrap(aad, wrapped)?;
+    if joined.len() != count * KEY_LEN {
         return Err(CryptoError::DeviceKey);
     }
-    let (first, second) = pair.split_at(KEY_LEN);
-    Ok((
-        SymmetricKey::from_slice(first)?,
-        SymmetricKey::from_slice(second)?,
-    ))
+    joined
+        .as_chunks::<KEY_LEN>()
+        .0
+        .iter()
+        .map(|key| SymmetricKey::from_slice(key))
+        .collect()
 }
 
 fn require_key_wrap(key: &SubKey) -> Result<(), CryptoError> {

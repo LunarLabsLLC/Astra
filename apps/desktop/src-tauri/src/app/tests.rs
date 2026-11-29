@@ -237,13 +237,31 @@ fn a_keyring_vault_with_a_master_password_still_asks_for_it() {
 }
 
 #[test]
-fn a_lost_keyring_item_is_replaced_after_a_master_password_unlock() {
+fn a_lost_keyring_item_needs_the_recovery_key_after_a_master_password_unlock() {
     let fixture = fixture(true);
     fixture.desktop.create_vault(password()).unwrap();
+    let groups = fixture.desktop.take_recovery_key().unwrap().unwrap();
+    fixture.desktop.finish_recovery_key(true).unwrap();
     fixture.desktop.lock();
     fixture.keystore.forget_all();
     assert_eq!(
         fixture.desktop.unlock(password()).unwrap(),
+        Protection::PasswordOnly
+    );
+    assert_eq!(fixture.keystore.count(), 0);
+    assert_eq!(
+        fixture
+            .desktop
+            .create_folder(&personal(&fixture.desktop), "Work", None)
+            .err(),
+        Some(UiError::Internal)
+    );
+    fixture.desktop.lock();
+    assert_eq!(
+        fixture
+            .desktop
+            .unlock_with_recovery_key(&groups.join(" "))
+            .unwrap(),
         Protection::DesktopKeyring
     );
     assert_eq!(fixture.keystore.count(), 1);

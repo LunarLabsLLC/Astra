@@ -134,6 +134,18 @@ fn a_migrated_store_registers_a_new_recovery_key() {
     let device_key = MemoryDeviceKey::fixed(7);
     drop(VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap());
     let mut store = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key())).unwrap();
+    check_contents(&store);
+    assert_eq!(
+        store
+            .rename_vault(store.personal_vault(), "Written in recovery")
+            .err(),
+        Some(VaultError::NotEnrolled)
+    );
+    drop(store);
+    let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    store.install_recovery_key(&recovery_key(), true).unwrap();
+    drop(store);
+    let mut store = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key())).unwrap();
     store
         .rename_vault(store.personal_vault(), "Written in recovery")
         .unwrap();

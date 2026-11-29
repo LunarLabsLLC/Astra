@@ -15,7 +15,7 @@ use super::{
 };
 use crate::cbor::{decode_canonical, encode};
 use crate::commit::{Commit, CommitHeader, record_set_digest};
-use crate::registry::{EntryKind, RecoveryInfo, Signer, Via};
+use crate::registry::{EntryKind, LEGACY_REGISTRY_VERSION, RecoveryInfo, Signer, Via};
 use crate::{
     AccountId, DeviceId, FORMAT_VERSION, ID_LEN, StoreId, Vault, VaultError, VaultId, VaultKind,
     WrapContext, WrappedKey,
@@ -74,6 +74,7 @@ pub(super) fn migrate(
         user_key,
         &keyring,
         (device, signer),
+        None,
         chain.personal,
         recovery.as_ref().map(|(info, key)| (*info, &***key)),
     )?;
@@ -84,10 +85,12 @@ pub(super) fn migrate(
             Some(Fallback::Recovery(..)) => Via::Recovery,
             _ => Via::PasswordCredential,
         };
-        entries.push(registry.append(
+        entries.push(registry.append_versioned(
+            LEGACY_REGISTRY_VERSION,
             EntryKind::AddDevice {
                 device: identity,
                 key: *key,
+                encryption: None,
                 via,
             },
             Signer::Device(device),
@@ -98,7 +101,8 @@ pub(super) fn migrate(
         .values()
         .filter(|legacy| legacy.vault != chain.personal)
     {
-        entries.push(registry.append(
+        entries.push(registry.append_versioned(
+            LEGACY_REGISTRY_VERSION,
             EntryKind::VaultAdd {
                 vault: legacy.vault,
                 kind: legacy.meta.kind(),
