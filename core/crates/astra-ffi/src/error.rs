@@ -79,7 +79,7 @@ impl From<VaultError> for AstraError {
             VaultError::PreviewOutdated => Self::RestoreOutdated,
             VaultError::NoRecoveryKey => Self::NoRecoveryKey,
             VaultError::AlreadyExists => Self::AlreadyExists,
-            VaultError::Storage => Self::Storage,
+            VaultError::Storage | VaultError::InsecurePermissions => Self::Storage,
             VaultError::Stale => Self::Stale,
             VaultError::Envelope(error) => error.into(),
             VaultError::Crypto(error) => error.into(),

@@ -112,6 +112,7 @@ fn create_private_file(path: &Path) -> Result<(), VaultError> {
 }
 
 pub(crate) fn open(path: &Path) -> Result<Connection, VaultError> {
+    check_permissions(path)?;
     let connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -127,6 +128,29 @@ pub(crate) fn open(path: &Path) -> Result<Connection, VaultError> {
         return Err(VaultError::Tampered);
     }
     Ok(connection)
+}
+
+#[cfg(unix)]
+fn check_permissions(path: &Path) -> Result<(), VaultError> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| {
+        std::fs::metadata(path)
+            .map(|metadata| metadata.permissions().mode())
+            .map_err(|_| VaultError::Storage)
+    };
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if mode(path)? & 0o022 != 0 || mode(directory)? & 0o002 != 0 {
+        return Err(VaultError::InsecurePermissions);
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_permissions(_: &Path) -> Result<(), VaultError> {
+    Ok(())
 }
 
 fn configure(connection: &Connection) -> Result<(), VaultError> {

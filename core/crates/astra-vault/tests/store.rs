@@ -1699,3 +1699,39 @@ fn display_text_with_bidirectional_or_invisible_characters_is_refused() {
         )
         .unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_store_that_other_users_can_write_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = TempDir::new();
+    let folder = directory.path("app");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    drop(VaultStore::create(&path, Protection::Device(&device_key)).unwrap());
+    let set = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for (file, folder_mode) in [
+        (0o666, 0o700),
+        (0o620, 0o700),
+        (0o602, 0o700),
+        (0o600, 0o777),
+        (0o600, 0o1777),
+    ] {
+        set(&path, file);
+        set(&folder, folder_mode);
+        assert_eq!(
+            VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+            Some(VaultError::InsecurePermissions),
+            "{file:o} {folder_mode:o}"
+        );
+    }
+    for (file, folder_mode) in [(0o600, 0o700), (0o644, 0o771), (0o400, 0o755)] {
+        set(&path, file);
+        set(&folder, folder_mode);
+        assert!(VaultStore::unlock(&path, Unlock::Device(&device_key)).is_ok());
+    }
+    set(&path, 0o600);
+}

@@ -52,6 +52,8 @@ pub enum VaultError {
     CredentialRequired,
     #[error("the vault store file holds objects Astra did not create")]
     Tampered,
+    #[error("other users can write the vault store file or its folder")]
+    InsecurePermissions,
     #[error("the entry is not counter based")]
     NotCounterBased,
     #[error(transparent)]
