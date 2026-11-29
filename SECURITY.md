@@ -4,7 +4,7 @@ Astra is an authenticator, so its security matters to every account it protects.
 
 ## Status
 
-Astra has completed phase 2 of the roadmap (security foundation). Sync design is accepted and sync core work is starting. The Rust core in `core/` has one-time code generation, `otpauth://` parsing, a wrapper around the encryption primitives, the vault record envelope, an encrypted local vault store with backups and restore, and a UniFFI binding layer for Swift and Kotlin. Three keystore spikes (Linux desktop, Apple and Android) passed their gates, but they are not product code and have manual checks still open; the Windows spike is deferred. An internal security review of the core was done and its blocking findings were fixed. That review is not an independent audit. There is no app, no platform keystore integration, no sync and no release. Nothing here has been independently audited, and no security property is claimed as shipped. The designs in the project's documents are proposals and may change.
+Astra has completed phase 2 of the roadmap (security foundation). Phase 4 core work is in progress: the account registry and vault commits are done, with no sync and no server. The Rust core in `core/` has one-time code generation, `otpauth://` parsing, a wrapper around the encryption primitives, the vault record envelope, an encrypted local vault store with backups and restore, and a UniFFI binding layer for Swift and Kotlin. Three keystore spikes (Linux desktop, Apple and Android) passed their gates, but they are not product code and have manual checks still open; the Windows spike is deferred. An internal security review of the core was done and its blocking findings were fixed. That review is not an independent audit. The Linux desktop app has a first slice on main that is unpackaged and unreleased, and it uses the Secret Service keyring. There is no iOS, Android, macOS or Windows app, no sync and no release. Nothing here has been independently audited, and no security property is claimed as shipped. The designs in the project's documents are proposals and may change.
 
 ## Supported versions
 
@@ -28,6 +28,7 @@ In scope now:
 
 - this repository: its documents, configuration, CI workflows and release tooling
 - the shared Rust core in `core/` and its file formats and test vectors
+- the Linux desktop app in `apps/desktop`, unreleased
 
 In scope once the code exists:
 
