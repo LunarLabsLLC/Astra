@@ -549,6 +549,7 @@ fn storage_holds_no_plaintext_and_only_opaque_columns() {
             "manifest_counters.device_id:BLOB",
             "manifest_counters.vault_id:BLOB",
             "manifest_floors.argon2:TEXT",
+            "manifest_floors.device_id:BLOB",
             "manifest_floors.min_suite:INTEGER",
             "manifest_floors.vault_id:BLOB",
             "records.envelope:BLOB",
@@ -570,7 +571,17 @@ fn storage_holds_no_plaintext_and_only_opaque_columns() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(slots, ["device", "identity", "recovery", "recovery-public"]);
+    assert_eq!(
+        slots,
+        [
+            "device",
+            "identity",
+            "recovery",
+            "recovery-public",
+            "signers",
+            "store"
+        ]
+    );
 }
 
 #[test]
@@ -651,5 +662,176 @@ fn the_directory_file_and_journal_are_private_to_the_user() {
     assert_eq!(
         VaultStore::create(&path, Protection::Device(&MemoryDeviceKey::new())).err(),
         Some(VaultError::AlreadyExists)
+    );
+}
+
+fn manifest_of(path: &std::path::Path, vault: astra_vault::VaultId) -> astra_vault::SignedManifest {
+    let bytes: Vec<u8> = rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row(
+            "SELECT manifest FROM vaults WHERE vault_id = ?1",
+            [vault.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    astra_vault::SignedManifest::from_cbor(&bytes).unwrap()
+}
+
+#[test]
+fn a_copied_file_opened_with_the_recovery_key_becomes_a_new_device() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let copy = directory.path("copy.sqlite");
+    let first_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&first_key)).unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    let vault = store.create_vault("Shared").unwrap();
+    let first_device = store.device_id();
+    drop(store);
+    std::fs::copy(&path, &copy).unwrap();
+
+    let mut second = VaultStore::unlock(&copy, Unlock::RecoveryKey(&recovery_key)).unwrap();
+    let recovered_device = second.device_id();
+    assert_ne!(recovered_device, first_device);
+    assert!(!VaultStore::unlock_methods(&copy).unwrap().device);
+    let second_key = MemoryDeviceKey::new();
+    second.set_device_key(&second_key).unwrap();
+    let second_device = second.device_id();
+    assert!(second_device != first_device && second_device != recovered_device);
+    second.rename_vault(vault, "Renamed on B").unwrap();
+    drop(second);
+
+    let mut first = VaultStore::unlock(&path, Unlock::Device(&first_key)).unwrap();
+    assert_eq!(first.device_id(), first_device);
+    first.rename_vault(vault, "Renamed on A").unwrap();
+    drop(first);
+
+    let on_a = *manifest_of(&path, vault).unverified_header();
+    let on_b = *manifest_of(&copy, vault).unverified_header();
+    assert_eq!((on_a.device, on_b.device), (first_device, second_device));
+    assert_eq!(
+        VaultStore::unlock(&copy, Unlock::Device(&first_key)).err(),
+        Some(VaultError::Crypto(astra_crypto::CryptoError::Decrypt))
+    );
+    assert_eq!(
+        VaultStore::unlock(&copy, Unlock::Device(&second_key))
+            .unwrap()
+            .vault(vault)
+            .unwrap()
+            .name(),
+        "Renamed on B"
+    );
+}
+
+#[test]
+fn a_manifest_from_an_unknown_or_superseded_signer_is_refused() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let copy = directory.path("copy.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    let vault = store.create_vault("Shared").unwrap();
+    drop(store);
+    std::fs::copy(&path, &copy).unwrap();
+    drop(VaultStore::unlock(&copy, Unlock::RecoveryKey(&recovery_key)).unwrap());
+    let read = |path: &std::path::Path| -> Vec<u8> {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row(
+                "SELECT manifest FROM vaults WHERE vault_id = ?1",
+                [vault.0],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let write = |path: &std::path::Path, manifest: &[u8]| {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute(
+                "UPDATE vaults SET manifest = ?1 WHERE vault_id = ?2",
+                rusqlite::params![manifest, vault.0],
+            )
+            .unwrap();
+    };
+    let original = read(&path);
+    write(&path, &read(&copy));
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::UnknownSigner)
+    );
+    write(&path, &original);
+    assert!(VaultStore::unlock(&path, Unlock::Device(&device_key)).is_ok());
+    let mut store = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+    store.set_device_key(&device_key).unwrap();
+    drop(store);
+    write(&path, &original);
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Rollback)
+    );
+}
+
+#[test]
+fn lowering_a_manifest_floor_row_is_refused() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    store
+        .set_master_password(b"old constrained password", Argon2Profile::Constrained)
+        .unwrap();
+    let old: Vec<u8> = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT data FROM slots WHERE name = 'password'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    store
+        .set_master_password(b"new standard password", Argon2Profile::Standard)
+        .unwrap();
+    let personal = store.personal_vault();
+    drop(store);
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute("UPDATE slots SET data = ?1 WHERE name = 'password'", [old])
+        .unwrap();
+    connection
+        .execute("UPDATE manifest_floors SET argon2 = 'constrained'", [])
+        .unwrap();
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Password(b"old constrained password")).err(),
+        Some(VaultError::Downgrade)
+    );
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Downgrade)
+    );
+    connection
+        .execute(
+            "UPDATE manifest_floors SET argon2 = 'standard', min_suite = 0",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Downgrade)
+    );
+    connection
+        .execute("UPDATE manifest_floors SET min_suite = 1", [])
+        .unwrap();
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Password(b"old constrained password")).err(),
+        Some(VaultError::Downgrade)
+    );
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Downgrade)
+    );
+    assert_eq!(
+        manifest_of(&path, personal).unverified_header().argon2,
+        Argon2Profile::Standard
     );
 }

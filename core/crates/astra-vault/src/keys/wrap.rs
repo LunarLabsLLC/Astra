@@ -6,14 +6,17 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 
 use crate::cbor::{decode_canonical, encode};
-use crate::{DeviceId, FORMAT_VERSION, ID_LEN, ItemId, KeyId, VaultError, VaultId};
+use crate::{DeviceId, FORMAT_VERSION, ID_LEN, ItemId, KeyId, StoreId, VaultError, VaultId};
 
 pub const WRAP_LABEL: &str = "astra/v1/key-wrap";
 const MAX_WRAPPED_KEY_LEN: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WrapContext {
-    UserKeyByDevice,
+    UserKeyByDevice {
+        device: DeviceId,
+        store: StoreId,
+    },
     UserKeyByRecovery,
     UserKeyByPassword {
         salt: [u8; SALT_LEN],
@@ -34,6 +37,9 @@ pub enum WrapContext {
     DeviceSigningKey {
         device: DeviceId,
     },
+    DeviceSigner {
+        device: DeviceId,
+    },
     RecoveryPublicKey,
 }
 
@@ -46,13 +52,18 @@ impl WrapContext {
             kind: "",
             salt: None,
             label: WRAP_LABEL,
+            store: None,
             suite: Suite::One.id(),
             vault: None,
             argon2: None,
             device: None,
         };
         match *self {
-            Self::UserKeyByDevice => aad.kind = "user-key-device",
+            Self::UserKeyByDevice { device, store } => {
+                aad.kind = "user-key-device";
+                aad.device = Some(ByteArray::new(device.0));
+                aad.store = Some(ByteArray::new(store.0));
+            }
             Self::UserKeyByRecovery => aad.kind = "user-key-recovery",
             Self::UserKeyByPassword { salt, profile } => {
                 aad.kind = "user-key-password";
@@ -78,6 +89,10 @@ impl WrapContext {
                 aad.kind = "device-signing-key";
                 aad.device = Some(ByteArray::new(device.0));
             }
+            Self::DeviceSigner { device } => {
+                aad.kind = "device-signer";
+                aad.device = Some(ByteArray::new(device.0));
+            }
             Self::RecoveryPublicKey => aad.kind = "recovery-public-key",
         }
         encode(&aad)
@@ -95,6 +110,8 @@ struct WrapAad {
     #[serde(skip_serializing_if = "Option::is_none")]
     salt: Option<ByteArray<SALT_LEN>>,
     label: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    store: Option<ByteArray<ID_LEN>>,
     suite: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     vault: Option<ByteArray<ID_LEN>>,
@@ -230,6 +247,7 @@ mod tests {
         item_id_hex: Option<String>,
         kid_hex: Option<String>,
         device_id_hex: Option<String>,
+        store_id_hex: Option<String>,
         salt_hex: Option<String>,
         argon2: Option<String>,
         aad_hex: String,
@@ -253,7 +271,13 @@ mod tests {
     fn context(case: &Case) -> WrapContext {
         let profile = || Argon2Profile::from_name(case.argon2.as_deref().unwrap()).unwrap();
         match case.context.as_str() {
-            "user-key-device" => WrapContext::UserKeyByDevice,
+            "user-key-device" => WrapContext::UserKeyByDevice {
+                device: DeviceId(array(&case.device_id_hex)),
+                store: StoreId(array(&case.store_id_hex)),
+            },
+            "device-signer" => WrapContext::DeviceSigner {
+                device: DeviceId(array(&case.device_id_hex)),
+            },
             "user-key-recovery" => WrapContext::UserKeyByRecovery,
             "user-key-password" => WrapContext::UserKeyByPassword {
                 salt: array(&case.salt_hex),
@@ -293,7 +317,7 @@ mod tests {
             .derive(Purpose::KeyWrap);
         let key: [u8; 32] = array(&Some(vectors.key_hex.clone()));
         let nonce = Nonce::from_bytes(array(&Some(vectors.nonce_hex.clone())));
-        assert_eq!(vectors.cases.len(), 8);
+        assert_eq!(vectors.cases.len(), 9);
         let mut aads = std::collections::HashSet::new();
         for case in &vectors.cases {
             let context = context(case);

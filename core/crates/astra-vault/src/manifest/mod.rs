@@ -140,6 +140,7 @@ impl SignedManifest {
 pub struct ManifestHistory {
     min_suite: u64,
     argon2: Argon2Profile,
+    latest: Option<DeviceId>,
     counters: BTreeMap<DeviceId, (u64, Vec<u8>)>,
 }
 
@@ -148,6 +149,7 @@ impl ManifestHistory {
         Self {
             min_suite,
             argon2,
+            latest: None,
             counters: BTreeMap::new(),
         }
     }
@@ -158,6 +160,10 @@ impl ManifestHistory {
 
     pub fn argon2(&self) -> Argon2Profile {
         self.argon2
+    }
+
+    pub fn latest(&self) -> Option<DeviceId> {
+        self.latest
     }
 
     pub fn counter(&self, device: DeviceId) -> Option<u64> {
@@ -183,6 +189,7 @@ impl ManifestHistory {
         let header = &manifest.header;
         self.min_suite = header.min_suite;
         self.argon2 = header.argon2;
+        self.latest = Some(header.device);
         self.counters
             .insert(header.device, (header.counter, manifest.body.clone()));
         Ok(())
@@ -190,6 +197,10 @@ impl ManifestHistory {
 
     pub(crate) fn devices(&self) -> impl Iterator<Item = (&DeviceId, &(u64, Vec<u8>))> {
         self.counters.iter()
+    }
+
+    pub(crate) fn restore_latest(&mut self, device: DeviceId) {
+        self.latest = Some(device);
     }
 
     pub(crate) fn restore_counter(&mut self, device: DeviceId, counter: u64, body: Vec<u8>) {

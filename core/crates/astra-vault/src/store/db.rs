@@ -23,7 +23,8 @@ CREATE TABLE vaults (
 CREATE TABLE manifest_floors (
     vault_id BLOB PRIMARY KEY,
     min_suite INTEGER NOT NULL,
-    argon2 TEXT NOT NULL
+    argon2 TEXT NOT NULL,
+    device_id BLOB NOT NULL
 ) STRICT;
 CREATE TABLE manifest_counters (
     vault_id BLOB NOT NULL,
@@ -134,9 +135,15 @@ pub(crate) fn put_vault(
         params![vault.0, wrapped_key.to_cbor(), manifest.to_cbor()],
     )?;
     connection.execute(
-        "INSERT INTO manifest_floors (vault_id, min_suite, argon2) VALUES (?1, ?2, ?3)
-         ON CONFLICT (vault_id) DO UPDATE SET min_suite = excluded.min_suite, argon2 = excluded.argon2",
-        params![vault.0, to_sql(history.min_suite())?, history.argon2().name()],
+        "INSERT INTO manifest_floors (vault_id, min_suite, argon2, device_id) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (vault_id) DO UPDATE SET min_suite = excluded.min_suite, argon2 = excluded.argon2,
+         device_id = excluded.device_id",
+        params![
+            vault.0,
+            to_sql(history.min_suite())?,
+            history.argon2().name(),
+            history.latest().ok_or(VaultError::InvalidField)?.0
+        ],
     )?;
     for (device, (counter, body)) in history.devices() {
         connection.execute(
@@ -145,6 +152,11 @@ pub(crate) fn put_vault(
             params![vault.0, device.0, to_sql(*counter)?, body],
         )?;
     }
+    Ok(())
+}
+
+pub(crate) fn delete_slot(connection: &Connection, name: &str) -> Result<(), VaultError> {
+    connection.execute("DELETE FROM slots WHERE name = ?1", [name])?;
     Ok(())
 }
 
@@ -167,7 +179,7 @@ pub(crate) struct VaultRow {
 
 pub(crate) fn vaults(connection: &Connection) -> Result<Vec<VaultRow>, VaultError> {
     let mut statement = connection.prepare(
-        "SELECT v.vault_id, v.wrapped_key, v.manifest, f.min_suite, f.argon2
+        "SELECT v.vault_id, v.wrapped_key, v.manifest, f.min_suite, f.argon2, f.device_id
          FROM vaults v JOIN manifest_floors f ON f.vault_id = v.vault_id ORDER BY v.vault_id",
     )?;
     let rows = statement
@@ -178,35 +190,39 @@ pub(crate) fn vaults(connection: &Connection) -> Result<Vec<VaultRow>, VaultErro
                 row.get::<_, Vec<u8>>(2)?,
                 row.get::<_, i64>(3)?,
                 row.get::<_, String>(4)?,
+                row.get::<_, Vec<u8>>(5)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut counters = connection
         .prepare("SELECT device_id, counter, body FROM manifest_counters WHERE vault_id = ?1")?;
     rows.into_iter()
-        .map(|(vault, wrapped_key, manifest, min_suite, argon2)| {
-            let vault = VaultId(id(&vault)?);
-            let mut history = ManifestHistory::new(
-                from_sql(min_suite)?,
-                Argon2Profile::from_name(&argon2).ok_or(VaultError::InvalidField)?,
-            );
-            for counter in counters.query_map([vault.0], |row| {
-                Ok((
-                    row.get::<_, Vec<u8>>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                ))
-            })? {
-                let (device, counter, body) = counter?;
-                history.restore_counter(DeviceId(id(&device)?), from_sql(counter)?, body);
-            }
-            Ok(VaultRow {
-                vault,
-                wrapped_key: WrappedKey::from_cbor(&wrapped_key)?,
-                manifest: SignedManifest::from_cbor(&manifest)?,
-                history,
-            })
-        })
+        .map(
+            |(vault, wrapped_key, manifest, min_suite, argon2, latest)| {
+                let vault = VaultId(id(&vault)?);
+                let mut history = ManifestHistory::new(
+                    from_sql(min_suite)?,
+                    Argon2Profile::from_name(&argon2).ok_or(VaultError::InvalidField)?,
+                );
+                history.restore_latest(DeviceId(id(&latest)?));
+                for counter in counters.query_map([vault.0], |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                    ))
+                })? {
+                    let (device, counter, body) = counter?;
+                    history.restore_counter(DeviceId(id(&device)?), from_sql(counter)?, body);
+                }
+                Ok(VaultRow {
+                    vault,
+                    wrapped_key: WrappedKey::from_cbor(&wrapped_key)?,
+                    manifest: SignedManifest::from_cbor(&manifest)?,
+                    history,
+                })
+            },
+        )
         .collect()
 }
 

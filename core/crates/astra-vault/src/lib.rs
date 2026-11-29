@@ -10,7 +10,7 @@ mod store;
 pub use backup::{BackupContents, BackupFile, BackupProtection, BackupUnlock, BackupVault};
 pub use envelope::{
     AAD_LABEL, DeviceId, Envelope, EnvelopeError, FORMAT_VERSION, ID_LEN, ItemId, KeyId,
-    MAX_ENVELOPE_LEN, RecordContext, VaultId,
+    MAX_ENVELOPE_LEN, RecordContext, StoreId, VaultId,
 };
 pub use error::VaultError;
 pub use keys::{PasswordSlot, PasswordTarget, WRAP_LABEL, WrapContext, WrappedKey};
