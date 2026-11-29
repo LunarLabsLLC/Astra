@@ -15,6 +15,7 @@ pub enum ProtectionLevel {
     StrongBox,
     Tee,
     Tpm,
+    Keychain,
     Keyring,
     Software,
 }

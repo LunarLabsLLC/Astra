@@ -9,7 +9,9 @@ pub use device::{AgreementKey, DeviceKey, DeviceKeyError, ProtectionLevel, Wrapp
 pub use error::AstraError;
 pub use model::{
     AddResult, BackupCredential, BackupInfo, BackupProtection, Credential, CurrentCode,
-    EntryChange, EntryKind, EntryView, FolderView, ManualEntry, NewProtection, OtpAlgorithm,
-    PasswordProfile, RecoveryKeyDisplay, RestoreSummary, SecretBytes, UnlockMethods, VaultView,
+    EntryChange, EntryKind, EntryRef, EntryView, ExistingEntry, FolderView, ManualEntry,
+    NewProtection, OtpAlgorithm, PasswordProfile, PasswordStrength, RecoveryKeyDisplay,
+    RestoreItemView, RestoreOutcome, RestorePreview, RestoreSummary, SecretBytes, UnlockMethods,
+    VaultView,
 };
-pub use store::{AstraStore, inspect_backup};
+pub use store::{AstraStore, inspect_backup, password_strength};

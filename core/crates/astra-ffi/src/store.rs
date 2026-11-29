@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use astra_crypto::{Argon2Profile, RecoveryKey};
 use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
 use astra_vault::{
-    AddOutcome, BackupFile, BackupUnlock, Entry, EntryEdit, ID_LEN, ItemId, Protection, Unlock,
-    VaultError, VaultId, VaultStore,
+    AddOutcome, BackupFile, BackupUnlock, Entry, EntryEdit, Existing, ID_LEN, ItemId, Protection,
+    RestoreReport, Unlock, VaultError, VaultId, VaultStore,
 };
 use data_encoding::HEXLOWER;
 use zeroize::Zeroizing;
@@ -15,8 +15,9 @@ use zeroize::Zeroizing;
 use crate::device::PlatformKey;
 use crate::{
     AddResult, AstraError, BackupCredential, BackupInfo, BackupProtection, Credential, CurrentCode,
-    DeviceKey, EntryChange, EntryKind, EntryView, FolderView, ManualEntry, NewProtection,
-    OtpAlgorithm, PasswordProfile, ProtectionLevel, RecoveryKeyDisplay, RestoreSummary,
+    DeviceKey, EntryChange, EntryKind, EntryRef, EntryView, ExistingEntry, FolderView, ManualEntry,
+    NewProtection, OtpAlgorithm, PasswordProfile, PasswordStrength, ProtectionLevel,
+    RecoveryKeyDisplay, RestoreItemView, RestoreOutcome, RestorePreview, RestoreSummary,
     SecretBytes, UnlockMethods, VaultView,
 };
 
@@ -25,6 +26,7 @@ struct Session {
     protection: Option<ProtectionLevel>,
     new_recovery_key: Option<RecoveryKey>,
     pending_recovery_key: Option<RecoveryKey>,
+    pending_restore: Option<(String, astra_vault::RestorePreview)>,
 }
 
 impl Session {
@@ -34,6 +36,7 @@ impl Session {
             protection,
             new_recovery_key: None,
             pending_recovery_key: None,
+            pending_restore: None,
         }
     }
 }
@@ -163,6 +166,24 @@ impl AstraStore {
             }
             session.new_recovery_key = None;
             Ok(())
+        })
+    }
+
+    pub fn set_master_password(
+        &self,
+        credential: Credential,
+        password: SecretBytes,
+        profile: PasswordProfile,
+    ) -> Result<(), AstraError> {
+        self.with_released(|session| {
+            reauthenticate(session, credential)?;
+            session
+                .store
+                .set_master_password(password.bytes(), argon2(profile))
+                .map_err(|error| match error {
+                    VaultError::Downgrade => AstraError::NotAllowed,
+                    other => other.into(),
+                })
         })
     }
 
@@ -339,6 +360,14 @@ impl AstraStore {
         })
     }
 
+    pub fn next_code(&self, vault_id: String, entry_id: String) -> Result<CurrentCode, AstraError> {
+        self.with(|session| {
+            let (vault, item) = (vault(&vault_id)?, item(&entry_id)?);
+            session.store.advance_counter(vault, item)?;
+            current_code(session.store.entry(vault, item)?, unix_now())
+        })
+    }
+
     pub fn add_from_uri(
         &self,
         vault_id: String,
@@ -419,12 +448,14 @@ impl AstraStore {
         vault_id: String,
         entry_id: String,
         target_vault_id: String,
+        target_folder_id: Option<String>,
     ) -> Result<String, AstraError> {
         self.with(|session| {
             let moved = session.store.move_entry_to_vault(
                 vault(&vault_id)?,
                 item(&entry_id)?,
                 vault(&target_vault_id)?,
+                target_folder_id.as_deref().map(item).transpose()?,
             )?;
             Ok(hex(&moved.0))
         })
@@ -495,6 +526,16 @@ impl AstraStore {
         })
     }
 
+    pub fn delete_forever_selection(&self, entries: Vec<EntryRef>) -> Result<(), AstraError> {
+        self.with(|session| {
+            let selection = entries
+                .iter()
+                .map(|entry| Ok((vault(&entry.vault_id)?, item(&entry.entry_id)?)))
+                .collect::<Result<Vec<_>, AstraError>>()?;
+            Ok(session.store.delete_forever_selection(&selection)?)
+        })
+    }
+
     pub fn create_backup(&self, protection: BackupProtection) -> Result<Vec<u8>, AstraError> {
         self.with_released(|session| {
             Ok(match protection {
@@ -513,11 +554,11 @@ impl AstraStore {
         })
     }
 
-    pub fn restore_backup(
+    pub fn preview_restore(
         &self,
         file: Vec<u8>,
         credential: BackupCredential,
-    ) -> Result<RestoreSummary, AstraError> {
+    ) -> Result<RestorePreview, AstraError> {
         self.with(|_| Ok(()))?;
         let backup = BackupFile::from_bytes(&file)?;
         let contents = match credential {
@@ -528,15 +569,29 @@ impl AstraStore {
                 backup.open(BackupUnlock::Password(password.bytes()))?
             }
         };
+        let ticket = hex(&astra_crypto::random_bytes::<16>()?);
         self.with(|session| {
-            let report = session.store.restore_backup(&contents)?;
-            Ok(RestoreSummary {
-                vaults_created: count(report.vaults_created),
-                folders_created: count(report.folders_created),
-                added: count(report.added),
-                duplicates: count(report.duplicates),
-                seed_swaps: count(report.seed_swaps),
+            let preview = session.store.preview_restore(&contents)?;
+            let summary = summary(preview.report());
+            session.pending_restore = Some((ticket.clone(), preview));
+            Ok(RestorePreview {
+                ticket,
+                created_unix_seconds: backup.created(),
+                summary,
             })
+        })
+    }
+
+    pub fn apply_restore(&self, ticket: String) -> Result<RestoreSummary, AstraError> {
+        self.with(|session| {
+            let preview = match session.pending_restore.take() {
+                Some((pending, preview)) if pending == ticket => preview,
+                other => {
+                    session.pending_restore = other;
+                    return Err(AstraError::NoPendingRestore);
+                }
+            };
+            Ok(summary(&session.store.apply_restore(preview)?))
         })
     }
 }
@@ -705,13 +760,9 @@ impl AstraStore {
                     (store, Some(platform.protection_level()))
                 }
                 NewProtection::Password { password, profile } => {
-                    let profile = match profile {
-                        PasswordProfile::Standard => Argon2Profile::Standard,
-                        PasswordProfile::Constrained => Argon2Profile::Constrained,
-                    };
                     let store = VaultStore::create(
                         &self.path,
-                        Protection::Password(password.bytes(), profile),
+                        Protection::Password(password.bytes(), argon2(profile)),
                     )?;
                     (store, None)
                 }
@@ -743,11 +794,11 @@ impl AstraStore {
                     AddOutcome::Added(id) => AddResult::Added {
                         entry_id: hex(&id.0),
                     },
-                    AddOutcome::Duplicate(id) => AddResult::Duplicate {
-                        existing_id: hex(&id.0),
+                    AddOutcome::Duplicate(found) => AddResult::Duplicate {
+                        existing: existing(found),
                     },
-                    AddOutcome::PossibleSeedSwap(ids) => AddResult::PossibleSeedSwap {
-                        existing_ids: ids.iter().map(|id| hex(&id.0)).collect(),
+                    AddOutcome::PossibleSeedSwap(found) => AddResult::PossibleSeedSwap {
+                        existing: found.into_iter().map(existing).collect(),
                     },
                 },
             )
@@ -763,6 +814,58 @@ pub fn inspect_backup(file: Vec<u8>) -> Result<BackupInfo, AstraError> {
         recovery_key: backup.has_recovery_slot(),
         password: backup.has_password_slot(),
     })
+}
+
+#[uniffi::export]
+pub fn password_strength(password: SecretBytes) -> PasswordStrength {
+    match astra_vault::password_strength(password.bytes()) {
+        astra_vault::PasswordStrength::Weak => PasswordStrength::Weak,
+        astra_vault::PasswordStrength::Fair => PasswordStrength::Fair,
+        astra_vault::PasswordStrength::Strong => PasswordStrength::Strong,
+        astra_vault::PasswordStrength::VeryStrong => PasswordStrength::VeryStrong,
+    }
+}
+
+fn argon2(profile: PasswordProfile) -> Argon2Profile {
+    match profile {
+        PasswordProfile::Standard => Argon2Profile::Standard,
+        PasswordProfile::Constrained => Argon2Profile::Constrained,
+    }
+}
+
+fn existing(found: Existing) -> ExistingEntry {
+    ExistingEntry {
+        entry_id: hex(&found.item.0),
+        in_trash: found.in_trash,
+    }
+}
+
+fn summary(report: &RestoreReport) -> RestoreSummary {
+    RestoreSummary {
+        vaults_created: count(report.vaults_created),
+        folders_created: count(report.folders_created),
+        added: count(report.added),
+        duplicates: count(report.duplicates),
+        seed_swaps: count(report.seed_swaps),
+        items: report
+            .items
+            .iter()
+            .map(|item| RestoreItemView {
+                vault_id: hex(&item.vault.0),
+                vault_name: item.vault_name.clone(),
+                folder_name: item.folder_name.clone(),
+                issuer: item.issuer.clone(),
+                label: item.account.clone(),
+                custom_name: item.name.clone(),
+                outcome: match item.outcome {
+                    astra_vault::RestoreOutcome::Added => RestoreOutcome::Added,
+                    astra_vault::RestoreOutcome::AlreadyHere => RestoreOutcome::AlreadyHere,
+                    astra_vault::RestoreOutcome::DifferentKey => RestoreOutcome::DifferentKey,
+                },
+                matches: item.matches.iter().copied().map(existing).collect(),
+            })
+            .collect(),
+    }
 }
 
 fn with_credential<T>(

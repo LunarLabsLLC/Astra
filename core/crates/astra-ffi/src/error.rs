@@ -40,6 +40,14 @@ pub enum AstraError {
     Unsupported,
     #[error("the vault data failed an integrity check")]
     Tampered,
+    #[error("the credential was accepted but the data it opens is damaged")]
+    Damaged,
+    #[error("the password is too weak")]
+    PasswordTooWeak,
+    #[error("no restore preview with this ticket is waiting")]
+    NoPendingRestore,
+    #[error("the vault store changed after the restore preview; preview again")]
+    RestoreOutdated,
     #[error("another session changed the vault store; unlock it again")]
     Stale,
     #[error("the vault storage failed")]
@@ -62,7 +70,11 @@ impl From<VaultError> for AstraError {
             | VaultError::OrganisationVault
             | VaultError::FolderDepth
             | VaultError::Trashed
-            | VaultError::NotTrashed => Self::NotAllowed,
+            | VaultError::NotTrashed
+            | VaultError::NotCounterBased => Self::NotAllowed,
+            VaultError::WeakPassword => Self::PasswordTooWeak,
+            VaultError::Damaged => Self::Damaged,
+            VaultError::PreviewOutdated => Self::RestoreOutdated,
             VaultError::NoRecoveryKey => Self::NoRecoveryKey,
             VaultError::AlreadyExists => Self::AlreadyExists,
             VaultError::Storage => Self::Storage,

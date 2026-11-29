@@ -125,6 +125,36 @@ class EndToEndTest {
         store.close()
     }
 
+    @Test
+    fun previewARestoreThenApplyItWithItsTicket() {
+        assertEquals(PasswordStrength.WEAK, passwordStrength("fourteen chars".toByteArray()))
+        assertEquals(PasswordStrength.FAIR, passwordStrength("backup password".toByteArray()))
+
+        val source = AstraStore(directory.resolve("source.sqlite").toString())
+        source.create(NewProtection.Device(DeviceKey.Wrapping(SoftwareDeviceKey())))
+        val personal = source.vaults().single { it.personal }.id
+        val uri = "otpauth://totp/Forge:luna?secret=${base32(seed)}&issuer=Forge".toByteArray()
+        source.addFromUri(personal, uri, false)
+        val password = "backup password".toByteArray()
+        val backup = source.createBackup(BackupProtection.Password(password))
+        source.close()
+
+        val target = AstraStore(directory.resolve("target.sqlite").toString())
+        target.create(NewProtection.Device(DeviceKey.Wrapping(SoftwareDeviceKey())))
+        val targetPersonal = target.vaults().single { it.personal }.id
+        val preview = target.previewRestore(backup, BackupCredential.Password(password))
+        val item = preview.summary.items.single()
+        assertEquals(RestoreOutcome.ADDED, item.outcome)
+        assertEquals("Forge", item.issuer)
+        assertEquals("luna", item.label)
+        assertTrue(target.entries(targetPersonal).isEmpty())
+        assertFailsWith<AstraException.NoPendingRestore> { target.applyRestore("stale") }
+
+        assertEquals(preview.summary, target.applyRestore(preview.ticket))
+        assertEquals("luna", target.entries(targetPersonal).single().label)
+        target.close()
+    }
+
     private fun totp(secret: ByteArray, unixSeconds: Long): String {
         val mac = Mac.getInstance("HmacSHA1")
         mac.init(SecretKeySpec(secret, "HmacSHA1"))

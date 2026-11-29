@@ -139,11 +139,31 @@ pub struct ManualEntry {
     pub digits: u8,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ExistingEntry {
+    pub entry_id: String,
+    pub in_trash: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum AddResult {
     Added { entry_id: String },
-    Duplicate { existing_id: String },
-    PossibleSeedSwap { existing_ids: Vec<String> },
+    Duplicate { existing: ExistingEntry },
+    PossibleSeedSwap { existing: Vec<ExistingEntry> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EntryRef {
+    pub vault_id: String,
+    pub entry_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, uniffi::Enum)]
+pub enum PasswordStrength {
+    Weak,
+    Fair,
+    Strong,
+    VeryStrong,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -173,11 +193,38 @@ pub struct BackupInfo {
     pub password: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RestoreOutcome {
+    Added,
+    AlreadyHere,
+    DifferentKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RestoreItemView {
+    pub vault_id: String,
+    pub vault_name: String,
+    pub folder_name: Option<String>,
+    pub issuer: Option<String>,
+    pub label: String,
+    pub custom_name: Option<String>,
+    pub outcome: RestoreOutcome,
+    pub matches: Vec<ExistingEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RestoreSummary {
     pub vaults_created: u32,
     pub folders_created: u32,
     pub added: u32,
     pub duplicates: u32,
     pub seed_swaps: u32,
+    pub items: Vec<RestoreItemView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RestorePreview {
+    pub ticket: String,
+    pub created_unix_seconds: u64,
+    pub summary: RestoreSummary,
 }
