@@ -53,6 +53,6 @@ Ask a maintainer before: changing product direction, finalizing the visual ident
 
 ## Code rules
 
-- No code comments. Names carry meaning.
+- No code comments. Names carry meaning. The only exception: an `@author Luna` and `@date` tag on Kotlin and Java classes.
 - Never implement cryptographic primitives. Use reviewed libraries only.
 - Never send secrets or vault data to logs, analytics, crash reports or telemetry.
