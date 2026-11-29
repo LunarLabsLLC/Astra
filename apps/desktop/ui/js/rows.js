@@ -13,6 +13,10 @@ export function subtitle(row) {
 
 export const place = (row) => (row.folderName ? `${row.vaultName} › ${row.folderName}` : row.vaultName);
 
+const SHORT_DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+
+export const deletedLine = (row) => `${place(row)} · deleted ${SHORT_DAY.format(new Date(row.trashedAt * 1000))}`;
+
 export const monogram = (row) => Array.from(title(row).trim())[0]?.toLocaleUpperCase() ?? "?";
 
 export const ref = (row) => ({ vault: row.vault, id: row.id });
@@ -59,7 +63,7 @@ function paintCountdown(node, code) {
   node.lastChild.textContent = `${code.remaining} s`;
 }
 
-export function spoken(row, code) {
+export function spoken(row, code, actions = false) {
   const parts = [title(row), subtitle(row)];
   if (row.differentKey) parts.push("Same account, different key");
   parts.push(row.vaultName);
@@ -67,12 +71,13 @@ export function spoken(row, code) {
   if (row.trashed) parts.push("in Trash");
   else if (code) parts.push(`code ${Array.from(code.code).join(" ")}`, code.period ? `${code.remaining} seconds left` : null);
   else parts.push("code hidden");
+  if (actions && !row.trashed) parts.push("Actions available");
   return parts.filter(Boolean).join(", ");
 }
 
-export function rowNode(row, query, { onSelect, onCopy, onFocus }) {
+export function rowNode(row, query, { onSelect, onCopy, onFocus, onMenu }) {
   const where = row.trashed
-    ? h("span", { class: "rwhere" }, icon("i-undo"), `Restores to ${place(row)}`)
+    ? h("span", { class: "rwhere" }, icon("i-person"), deletedLine(row))
     : row.differentKey
       ? h("span", { class: "rwhere flag" }, icon("i-alert"), "Same account, different key")
       : h("span", { class: "rwhere" }, icon("i-person"), place(row));
@@ -88,6 +93,10 @@ export function rowNode(row, query, { onSelect, onCopy, onFocus }) {
       onclick: () => onSelect(row, node),
       ondblclick: () => onCopy?.(row),
       onfocus: (event) => onFocus?.(event.currentTarget),
+      oncontextmenu: (event) => {
+        event.preventDefault();
+        onMenu?.(row, node);
+      },
     },
     h("span", { class: "mono", "aria-hidden": "true", text: monogram(row) }),
     h(
@@ -99,7 +108,7 @@ export function rowNode(row, query, { onSelect, onCopy, onFocus }) {
     ),
     row.trashed ? null : h("span", { class: "rcode", "aria-hidden": "true" }, code, countdown),
   );
-  node.setAttribute("aria-label", spoken(row, null));
+  node.setAttribute("aria-label", spoken(row, null, Boolean(onMenu)));
   return { node, code, countdown };
 }
 
@@ -109,10 +118,11 @@ export class Board {
     this.latest = new Map();
     this.timer = null;
     this.onCounter = null;
+    this.actions = false;
   }
 
   speak(row, node) {
-    node.setAttribute("aria-label", spoken(row, this.latest.get(key(row)) ?? null));
+    node.setAttribute("aria-label", spoken(row, this.latest.get(key(row)) ?? null, this.actions));
   }
 
   clear() {
@@ -165,7 +175,7 @@ export class Board {
       for (const view of entry.views) {
         if (view.code) paintCode(view.code, code);
         if (view.countdown) paintCountdown(view.countdown, code);
-        if (view.node && changed) view.node.setAttribute("aria-label", spoken(entry.row, code));
+        if (view.node && changed) view.node.setAttribute("aria-label", spoken(entry.row, code, this.actions));
       }
     });
     if (counterChanged) this.onCounter?.();
