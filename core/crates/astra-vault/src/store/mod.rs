@@ -11,7 +11,7 @@ use astra_crypto::{
     Argon2Profile, CryptoError, DeviceWrappingKey, Purpose, RecoveryKey, SealingPublicKey,
     SigningKey, Suite, SymmetricKey, VerifyingKey, sha256,
 };
-use astra_otp::OtpUri;
+use astra_otp::{OtpKind, OtpUri};
 use rusqlite::Connection;
 
 use crate::commit::{Commit, CommitHeader, RecordChange, record_set_digest};
@@ -62,6 +62,7 @@ pub enum Unlock<'a> {
 pub struct UnlockMethods {
     pub device: bool,
     pub recovery_key: bool,
+    pub recovery_key_saved: bool,
     pub password: bool,
 }
 
@@ -237,6 +238,8 @@ impl VaultStore {
         Ok(UnlockMethods {
             device: db::slot(&connection, DEVICE_SLOT)?.is_some(),
             recovery_key: db::slot(&connection, RECOVERY_SLOT)?.is_some(),
+            recovery_key_saved: db::slot(&connection, RECOVERY_SLOT)?.is_some()
+                && db::slot(&connection, RECOVERY_DISPLAYED_SLOT)?.is_some(),
             password: db::slot(&connection, PASSWORD_SLOT)?.is_some(),
         })
     }
@@ -717,6 +720,9 @@ impl VaultStore {
 
     pub fn confirm_recovery_key(&mut self) -> Result<(), VaultError> {
         let public = self.recovery_public.ok_or(VaultError::NoRecoveryKey)?;
+        if db::slot(&self.connection, RECOVERY_PENDING_SLOT)?.is_none() {
+            return Err(VaultError::NotFound);
+        }
         let displayed = self.displayed_slot(&public)?;
         self.apply(vec![displayed, Change::DeleteSlot(RECOVERY_PENDING_SLOT)])?;
         self.recovery_displayed = true;
@@ -1132,6 +1138,20 @@ impl VaultStore {
 
     pub fn advance_counter(&mut self, vault: VaultId, item: ItemId) -> Result<(), VaultError> {
         self.update_entry(vault, item, Entry::advance_counter)
+    }
+
+    pub fn next_counter_code(
+        &mut self,
+        vault: VaultId,
+        item: ItemId,
+    ) -> Result<zeroize::Zeroizing<String>, VaultError> {
+        let entry = self.live_entry(vault, item)?;
+        let OtpKind::Hotp { .. } = entry.kind() else {
+            return Err(VaultError::NotCounterBased);
+        };
+        let code = zeroize::Zeroizing::new(entry.code(0)?);
+        self.advance_counter(vault, item)?;
+        Ok(code)
     }
 
     pub fn set_favourite(

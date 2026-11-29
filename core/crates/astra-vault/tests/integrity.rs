@@ -586,9 +586,15 @@ fn a_pending_recovery_key_waits_in_the_store_and_cannot_come_back_after_confirmi
     let device_key = MemoryDeviceKey::new();
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
     let recovery_key = RecoveryKey::generate().unwrap();
+    assert_eq!(store.confirm_recovery_key(), Err(VaultError::NoRecoveryKey));
     store.install_pending_recovery_key(&recovery_key).unwrap();
     assert!(!store.recovery_key_displayed());
     drop(store);
+    assert!(
+        !VaultStore::unlock_methods(&path)
+            .unwrap()
+            .recovery_key_saved
+    );
     let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
     let pending = store.pending_recovery_key().unwrap().unwrap();
     assert_eq!(*pending.encode(), *recovery_key.encode());
@@ -597,7 +603,13 @@ fn a_pending_recovery_key_waits_in_the_store_and_cannot_come_back_after_confirmi
     assert!(store.recovery_key_displayed());
     assert!(store.pending_recovery_key().unwrap().is_none());
     assert_eq!(slot(&path, "recovery-pending"), None);
+    assert_eq!(store.confirm_recovery_key(), Err(VaultError::NotFound));
     drop(store);
+    assert!(
+        VaultStore::unlock_methods(&path)
+            .unwrap()
+            .recovery_key_saved
+    );
     put_slot(&path, "recovery-pending", Some(&held));
     assert_eq!(
         VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
