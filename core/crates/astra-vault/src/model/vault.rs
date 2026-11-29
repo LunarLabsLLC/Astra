@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::VaultError;
 use crate::cbor::{decode_canonical, encode_secret};
-use crate::model::entry::{MAX_RECORD_LEN, is_valid_text};
+use crate::model::entry::{MAX_RECORD_LEN, is_valid_display_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VaultKind {
@@ -36,7 +36,7 @@ pub struct Vault {
 
 impl Vault {
     pub(crate) fn new(kind: VaultKind, name: String, order: u64) -> Result<Self, VaultError> {
-        if is_valid_text(&name) {
+        if is_valid_display_text(&name) {
             Ok(Self { kind, name, order })
         } else {
             Err(VaultError::InvalidField)

@@ -1,4 +1,6 @@
-use astra_otp::{Algorithm, Digits, MAX_TEXT_LEN, OtpKind, OtpUri, Period, Secret, is_invisible};
+use astra_otp::{
+    Algorithm, Digits, MAX_TEXT_LEN, OtpKind, OtpUri, Period, Secret, is_invisible, is_joiner,
+};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 use zeroize::Zeroizing;
@@ -227,14 +229,12 @@ impl Entry {
     }
 
     fn validate(&self) -> Result<(), VaultError> {
-        let texts_valid = self
-            .name
-            .iter()
-            .chain(&self.icon)
-            .all(|text| is_valid_text(text))
-            && [&self.tags, &self.domains].iter().all(|list| {
-                list.len() <= MAX_LIST_LEN && list.iter().all(|text| is_valid_text(text))
-            });
+        let texts_valid = self.name.iter().all(|text| is_valid_display_text(text))
+            && self.icon.iter().all(|text| is_valid_text(text))
+            && self.tags.len() <= MAX_LIST_LEN
+            && self.tags.iter().all(|text| is_valid_display_text(text))
+            && self.domains.len() <= MAX_LIST_LEN
+            && self.domains.iter().all(|text| is_valid_text(text));
         if texts_valid && self.created <= self.updated {
             Ok(())
         } else {
@@ -318,12 +318,26 @@ impl Entry {
 }
 
 pub(crate) fn is_valid_text(text: &str) -> bool {
+    is_bounded_text(text) && !text.chars().any(is_invisible)
+}
+
+pub(crate) fn is_valid_display_text(text: &str) -> bool {
+    let mut previous_joiner = true;
+    for character in text.chars() {
+        let joiner = is_joiner(character);
+        if (joiner && previous_joiner) || (is_invisible(character) && !joiner) {
+            return false;
+        }
+        previous_joiner = joiner;
+    }
+    is_bounded_text(text) && !previous_joiner
+}
+
+fn is_bounded_text(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= MAX_TEXT_LEN
         && text.trim() == text
-        && !text
-            .chars()
-            .any(|character| character.is_control() || is_invisible(character))
+        && !text.chars().any(char::is_control)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -361,6 +375,67 @@ struct WireEntry {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[derive(serde::Deserialize)]
+    struct TextVectors {
+        cases: Vec<TextCase>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct TextCase {
+        case: String,
+        text: String,
+        display: bool,
+        strict: bool,
+        otp: bool,
+    }
+
+    #[test]
+    fn display_and_strict_text_follow_the_shared_vectors() {
+        let vectors: TextVectors = serde_json::from_str(include_str!(
+            "../../../../../spec/vectors/vault/display-text.json"
+        ))
+        .unwrap();
+        assert!(vectors.cases.len() > 30);
+        let entry = || {
+            Entry::new(
+                OtpUri::parse(
+                    "otpauth://totp/GitHub:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub",
+                )
+                .unwrap(),
+                1,
+            )
+        };
+        for case in &vectors.cases {
+            let text = || case.text.clone();
+            let applied = |edit| entry().apply(edit).is_ok();
+            let outcomes = [
+                (
+                    "vault",
+                    crate::Vault::new(crate::VaultKind::Personal, text(), 0).is_ok(),
+                    case.display,
+                ),
+                (
+                    "folder",
+                    crate::Folder::new(text(), None, 0).is_ok(),
+                    case.display,
+                ),
+                ("name", applied(EntryEdit::Name(Some(text()))), case.display),
+                ("tag", applied(EntryEdit::Tags(vec![text()])), case.display),
+                ("icon", applied(EntryEdit::Icon(Some(text()))), case.strict),
+                (
+                    "domain",
+                    applied(EntryEdit::Domains(vec![text()])),
+                    case.strict,
+                ),
+                ("issuer", applied(EntryEdit::Issuer(Some(text()))), case.otp),
+                ("account", applied(EntryEdit::Account(text())), case.otp),
+            ];
+            for (field, accepted, expected) in outcomes {
+                assert_eq!(accepted, expected, "{} in {field}", case.case);
+            }
+        }
+    }
 
     #[derive(serde::Deserialize)]
     struct Vectors {
