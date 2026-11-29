@@ -1417,6 +1417,26 @@ fn insert<T>(
     }
 }
 
+#[cfg(feature = "fuzzing")]
+pub(crate) fn remove_store_files(path: &Path) {
+    db::remove(path);
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn decode_slot(selector: u8, bytes: &[u8], device_key: &dyn DeviceWrappingKey) -> bool {
+    let ids = DeviceId([7; crate::ID_LEN]);
+    let store = StoreId([9; crate::ID_LEN]);
+    match selector % 4 {
+        0 => {
+            device::slot_version(bytes).is_ok()
+                && device::open_keys(device_key, ids, store, bytes).is_ok()
+        }
+        1 => StoredIdentity::from_cbor(bytes).is_ok(),
+        2 => Chain::open(&SymmetricKey::from_bytes([3; 32]), store, bytes).is_ok(),
+        _ => store_from_cbor(bytes).is_ok_and(|decoded| store_to_cbor(decoded) == bytes),
+    }
+}
+
 fn renumber<T: Copy + PartialEq>(ids: &[T], moved: T, index: usize) -> Vec<(T, u64)> {
     let mut ordered: Vec<T> = ids.iter().copied().filter(|id| *id != moved).collect();
     ordered.insert(index.min(ordered.len()), moved);

@@ -65,3 +65,24 @@ path = "fuzz_targets/restore_preview.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "store_unlock"
+path = "fuzz_targets/store_unlock.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slot_decode"
+path = "fuzz_targets/slot_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "password_rules"
+path = "fuzz_targets/password_rules.rs"
+test = false
+doc = false
+bench = false

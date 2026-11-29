@@ -71,6 +71,221 @@ pub mod fuzzing {
         true
     }
 
+    pub fn decode_slot(bytes: &[u8]) -> bool {
+        let Some((selector, rest)) = bytes.split_first() else {
+            return false;
+        };
+        match selector % 6 {
+            0 => crate::PasswordSlot::from_cbor(rest).is_ok_and(|slot| {
+                assert_eq!(slot.to_cbor(), rest);
+                true
+            }),
+            1 => crate::WrappedKey::from_cbor(rest).is_ok_and(|wrapped| {
+                assert_eq!(wrapped.to_cbor(), rest);
+                true
+            }),
+            other => crate::store::decode_slot(other - 2, rest, &EchoKey),
+        }
+    }
+
+    pub fn password_rules(bytes: &[u8]) -> bool {
+        let strength = crate::password_strength(bytes);
+        if bytes.len() > crate::MAX_PASSWORD_LEN {
+            assert_eq!(strength, crate::PasswordStrength::Weak);
+        }
+        let normalized = crate::normalize_password(bytes);
+        if std::str::from_utf8(bytes).is_ok() {
+            assert_eq!(*crate::normalize_password(&normalized), *normalized);
+        } else {
+            assert_eq!(normalized.as_slice(), bytes);
+        }
+        strength != crate::PasswordStrength::Weak
+    }
+
+    pub fn unlock_mutated_store(bytes: &[u8]) -> bool {
+        static TEMPLATE: std::sync::OnceLock<Template> = std::sync::OnceLock::new();
+        let template = TEMPLATE.get_or_init(Template::new);
+        let [first, second, mode, payload @ ..] = bytes else {
+            return false;
+        };
+        let (table, rowid, column) = &template.cells
+            [usize::from(u16::from_le_bytes([*first, *second])) % template.cells.len()];
+        let case = template.directory.join("case.sqlite");
+        crate::store::remove_store_files(&case);
+        std::fs::copy(&template.path, &case).expect("fuzz copy");
+        {
+            let connection = rusqlite::Connection::open(&case).expect("fuzz open");
+            let update = format!("UPDATE {table} SET {column} = ?1 WHERE rowid = ?2");
+            let _ = match mode % 3 {
+                0 => connection.execute(&update, rusqlite::params![payload, rowid]),
+                1 => {
+                    let current: Option<Vec<u8>> = connection
+                        .query_row(
+                            &format!("SELECT CAST({column} AS BLOB) FROM {table} WHERE rowid = ?1"),
+                            [rowid],
+                            |row| row.get(0),
+                        )
+                        .ok();
+                    let mut flipped = current.unwrap_or_default();
+                    for (byte, mask) in flipped.iter_mut().zip(payload.iter().cycle()) {
+                        *byte ^= mask;
+                    }
+                    connection.execute(&update, rusqlite::params![flipped, rowid])
+                }
+                _ => connection.execute(&format!("DELETE FROM {table} WHERE rowid = ?1"), [rowid]),
+            };
+        }
+        let Ok(store) = crate::VaultStore::unlock(&case, crate::Unlock::Device(&template.key))
+        else {
+            return false;
+        };
+        for (vault, _) in store.vaults() {
+            for (_, entry) in store.entries(vault).unwrap_or_default() {
+                let _ = entry.code(59);
+            }
+            let _ = store.folders(vault);
+        }
+        true
+    }
+
+    struct EchoKey;
+
+    impl astra_crypto::DeviceWrappingKey for EchoKey {
+        fn kind(&self) -> astra_crypto::DeviceKeyKind {
+            astra_crypto::DeviceKeyKind::Wrapping
+        }
+
+        fn wrap(&self, _: &[u8], key: &[u8]) -> Result<Vec<u8>, astra_crypto::CryptoError> {
+            Ok(key.to_vec())
+        }
+
+        fn unwrap(
+            &self,
+            _: &[u8],
+            wrapped: &[u8],
+        ) -> Result<zeroize::Zeroizing<Vec<u8>>, astra_crypto::CryptoError> {
+            Ok(zeroize::Zeroizing::new(wrapped.to_vec()))
+        }
+    }
+
+    struct FixedKey(astra_crypto::SubKey);
+
+    impl astra_crypto::DeviceWrappingKey for FixedKey {
+        fn kind(&self) -> astra_crypto::DeviceKeyKind {
+            astra_crypto::DeviceKeyKind::Wrapping
+        }
+
+        fn wrap(&self, aad: &[u8], key: &[u8]) -> Result<Vec<u8>, astra_crypto::CryptoError> {
+            let nonce = astra_crypto::Nonce::generate()?;
+            let mut wrapped = nonce.as_bytes().to_vec();
+            wrapped.extend(astra_crypto::encrypt(&self.0, &nonce, aad, key)?);
+            Ok(wrapped)
+        }
+
+        fn unwrap(
+            &self,
+            aad: &[u8],
+            wrapped: &[u8],
+        ) -> Result<zeroize::Zeroizing<Vec<u8>>, astra_crypto::CryptoError> {
+            let (nonce, ciphertext) = wrapped
+                .split_first_chunk::<{ astra_crypto::NONCE_LEN }>()
+                .ok_or(astra_crypto::CryptoError::DeviceKey)?;
+            let plaintext = astra_crypto::decrypt(
+                &self.0,
+                &astra_crypto::Nonce::from_bytes(*nonce),
+                aad,
+                ciphertext,
+            )?;
+            Ok(zeroize::Zeroizing::new(plaintext.as_bytes().to_vec()))
+        }
+    }
+
+    struct Template {
+        directory: std::path::PathBuf,
+        path: std::path::PathBuf,
+        key: FixedKey,
+        cells: Vec<(&'static str, i64, &'static str)>,
+    }
+
+    impl Template {
+        fn new() -> Self {
+            let directory =
+                std::env::temp_dir().join(format!("astra-fuzz-unlock-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&directory);
+            std::fs::create_dir_all(&directory).expect("fuzz directory");
+            let path = directory.join("template.sqlite");
+            let key = FixedKey(
+                astra_crypto::SymmetricKey::from_bytes([7; 32])
+                    .derive(astra_crypto::Purpose::KeyWrap),
+            );
+            let mut store = crate::VaultStore::create(&path, crate::Protection::Device(&key))
+                .expect("fuzz store");
+            store.create_recovery_key().expect("fuzz recovery key");
+            let personal = store.personal_vault();
+            let work = store.create_vault("Work").expect("fuzz vault");
+            let folder = store
+                .create_folder(personal, "Clients", None)
+                .expect("fuzz folder");
+            for (vault, uri) in [
+                (
+                    personal,
+                    "otpauth://totp/GitHub:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub",
+                ),
+                (
+                    work,
+                    "otpauth://hotp/Bank:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Bank&counter=3",
+                ),
+            ] {
+                let otp = astra_otp::OtpUri::parse(uri).expect("fuzz otp");
+                if let Ok(crate::AddOutcome::Added(item)) = store.add_entry(vault, otp, false)
+                    && vault == personal
+                {
+                    let _ =
+                        store.edit_entry(personal, item, crate::EntryEdit::Folder(Some(folder)));
+                }
+            }
+            drop(store);
+            let connection = rusqlite::Connection::open(&path).expect("fuzz template");
+            let mut cells = Vec::new();
+            for (table, columns) in [
+                ("slots", &["name", "data"][..]),
+                ("vaults", &["vault_id", "wrapped_key", "manifest"][..]),
+                (
+                    "manifest_floors",
+                    &["vault_id", "min_suite", "argon2", "device_id"][..],
+                ),
+                (
+                    "manifest_counters",
+                    &["vault_id", "device_id", "counter", "body"][..],
+                ),
+                (
+                    "records",
+                    &["vault_id", "item_id", "version", "wrapped_key", "envelope"][..],
+                ),
+            ] {
+                let rowids: Vec<i64> = connection
+                    .prepare(&format!("SELECT rowid FROM {table} ORDER BY rowid"))
+                    .and_then(|mut statement| {
+                        statement
+                            .query_map([], |row| row.get(0))?
+                            .collect::<Result<_, _>>()
+                    })
+                    .expect("fuzz rows");
+                for rowid in rowids {
+                    for column in columns {
+                        cells.push((table, rowid, *column));
+                    }
+                }
+            }
+            Self {
+                directory,
+                path,
+                key,
+                cells,
+            }
+        }
+    }
+
     fn seeded_store() -> crate::VaultStore {
         let directory =
             std::env::temp_dir().join(format!("astra-fuzz-restore-{}", std::process::id()));
