@@ -23,6 +23,20 @@ pub use model::{
 };
 pub use store::{AddOutcome, Protection, RestoreReport, Unlock, UnlockMethods, VaultStore};
 
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing {
+    pub fn folder_round_trips(bytes: &[u8]) -> bool {
+        match crate::Folder::from_cbor(bytes) {
+            Ok(folder) => folder.to_cbor() == bytes,
+            Err(_) => true,
+        }
+    }
+
+    pub fn decode_backup_contents(bytes: &[u8]) -> bool {
+        crate::BackupContents::from_cbor(bytes).is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::VaultError;

@@ -6,6 +6,9 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+fuzzing = []
+
 [dependencies]
 astra-crypto = { version = "0.0.0", path = "../astra-crypto" }
 astra-otp = { version = "0.0.0", path = "../astra-otp" }

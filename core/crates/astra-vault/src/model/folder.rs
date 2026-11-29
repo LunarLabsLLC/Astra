@@ -52,7 +52,7 @@ impl Folder {
         self.order = order;
     }
 
-    pub fn to_cbor(&self) -> Vec<u8> {
+    pub(crate) fn to_cbor(&self) -> Vec<u8> {
         encode(&WireFolder {
             name: self.name.clone(),
             kind: FOLDER_TYPE.to_owned(),
@@ -61,7 +61,7 @@ impl Folder {
         })
     }
 
-    pub fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
+    pub(crate) fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
         let wire: WireFolder = decode_canonical(bytes, MAX_RECORD_LEN)?;
         if wire.kind != FOLDER_TYPE {
             return Err(VaultError::InvalidField);

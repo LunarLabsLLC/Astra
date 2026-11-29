@@ -210,7 +210,7 @@ impl BackupContents {
         )
     }
 
-    pub fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
+    pub(crate) fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
         let wire: WireContents = decode_canonical(bytes, MAX_BACKUP_LEN)?;
         let vaults = wire
             .vaults
