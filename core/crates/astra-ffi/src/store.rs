@@ -197,11 +197,11 @@ impl AstraStore {
         credential: Credential,
     ) -> Result<String, AstraError> {
         let mut uri = self.with_released(|session| {
+            session.store.check_current()?;
             reauthenticate(session, credential)?;
             Ok(session
                 .store
-                .entry(vault(&vault_id)?, item(&entry_id)?)?
-                .export_uri())
+                .export_entry_uri(vault(&vault_id)?, item(&entry_id)?)?)
         })?;
         Ok(std::mem::take(&mut *uri))
     }

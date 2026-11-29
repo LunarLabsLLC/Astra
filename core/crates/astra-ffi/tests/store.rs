@@ -1640,6 +1640,48 @@ fn a_second_handle_on_the_same_file_never_repeats_a_counter_code() {
 }
 
 #[test]
+fn a_stale_handle_cannot_export_or_back_up() {
+    let directory = TempDir::new();
+    let first = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let recovery_key = create(&first, new_device(&key));
+    let personal = first.vaults().unwrap()[0].id.clone();
+    let entry = added(
+        first
+            .add_from_uri(personal.clone(), uri("GitHub", "luna"), false)
+            .unwrap(),
+    );
+    let second = directory.store("vault.sqlite");
+    second.unlock(device(&key)).unwrap();
+    first.trash_entry(personal.clone(), entry.clone()).unwrap();
+    key.calls();
+    assert_eq!(
+        second
+            .export_entry_uri_confirmed(personal.clone(), entry.clone(), device(&key))
+            .err(),
+        Some(AstraError::Stale)
+    );
+    assert_eq!(key.calls(), (0, 0));
+    assert!(second.is_locked());
+    second.unlock(device(&key)).unwrap();
+    first.restore_entry(personal, entry).unwrap();
+    assert_eq!(
+        second
+            .create_backup(
+                BackupProtection::Password {
+                    password: b"chosen by whoever holds the phone".to_vec().into(),
+                },
+                Some(Credential::RecoveryKey {
+                    recovery_key: recovery_key.grouped().into_bytes().into(),
+                }),
+            )
+            .err(),
+        Some(AstraError::Stale)
+    );
+    assert!(second.is_locked());
+}
+
+#[test]
 fn counters_selections_and_trash_matches_cross_the_boundary() {
     let directory = TempDir::new();
     let store = directory.store("vault.sqlite");

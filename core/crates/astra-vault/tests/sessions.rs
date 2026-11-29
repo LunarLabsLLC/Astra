@@ -133,3 +133,52 @@ fn deleting_a_vault_refuses_rows_the_session_never_saw() {
     );
     assert!(store.vault(work).is_some());
 }
+
+#[test]
+fn a_stale_session_cannot_export_or_back_up_what_it_last_saw() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    let personal = store.personal_vault();
+    let item = added(
+        store
+            .add_entry(
+                personal,
+                otp("GitHub", "luna", b"a seed about to change"),
+                false,
+            )
+            .unwrap(),
+    );
+    drop(store);
+    let mut first = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    let second = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    assert!(second.export_entry_uri(personal, item).is_ok());
+    first.trash_entry(personal, item).unwrap();
+    first.delete_forever(personal, item).unwrap();
+    assert_eq!(
+        second.export_entry_uri(personal, item).err(),
+        Some(VaultError::Stale)
+    );
+    assert_eq!(
+        second
+            .create_backup(astra_vault::BackupProtection::RecoveryKey, None)
+            .err(),
+        Some(VaultError::Stale)
+    );
+    assert_eq!(
+        second
+            .create_backup(
+                astra_vault::BackupProtection::Password(b"chosen by whoever holds it"),
+                Some(Unlock::RecoveryKey(&recovery_key)),
+            )
+            .err(),
+        Some(VaultError::Stale)
+    );
+    assert!(
+        first
+            .create_backup(astra_vault::BackupProtection::RecoveryKey, None)
+            .is_ok()
+    );
+}

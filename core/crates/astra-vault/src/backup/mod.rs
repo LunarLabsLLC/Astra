@@ -349,6 +349,7 @@ impl VaultStore {
         protection: BackupProtection<'_>,
         credential: Option<Unlock<'_>>,
     ) -> Result<Vec<u8>, VaultError> {
+        self.check_current()?;
         let recovery = match protection {
             BackupProtection::Password(_) => None,
             BackupProtection::RecoveryKey | BackupProtection::RecoveryKeyAndPassword(_) => {

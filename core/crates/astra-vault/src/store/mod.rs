@@ -327,6 +327,29 @@ impl VaultStore {
         Ok(())
     }
 
+    pub fn check_current(&self) -> Result<(), VaultError> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Deferred,
+        )?;
+        let current = db::slot(&tx, CHAIN_SLOT)?;
+        tx.commit()?;
+        if current == self.chain_slot {
+            Ok(())
+        } else {
+            Err(VaultError::Stale)
+        }
+    }
+
+    pub fn export_entry_uri(
+        &self,
+        vault: VaultId,
+        item: ItemId,
+    ) -> Result<zeroize::Zeroizing<String>, VaultError> {
+        self.check_current()?;
+        Ok(self.entry(vault, item)?.export_uri())
+    }
+
     pub fn needs_device_enrolment(&self) -> bool {
         self.identity
             .is_none_or(|(device, _)| device != self.device)
