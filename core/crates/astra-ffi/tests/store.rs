@@ -4,9 +4,10 @@ use std::sync::{Arc, Mutex};
 use astra_crypto::{NONCE_LEN, Nonce, Purpose, SubKey, SymmetricKey};
 use astra_ffi::{
     AddResult, AgreementKey, AstraError, AstraStore, BackupCredential, BackupProtection,
-    Credential, DeviceKey, DeviceKeyError, EntryChange, EntryKind, ManualEntry, NewProtection,
-    OtpAlgorithm, PasswordProfile, ProtectionLevel, RecoveryKeyDisplay, SecretBytes, WrappingKey,
-    inspect_backup,
+    Credential, DeviceKey, DeviceKeyError, EntryChange, EntryKind, EntryRef, ExistingEntry,
+    ManualEntry, NewProtection, OtpAlgorithm, PasswordProfile, PasswordStrength, ProtectionLevel,
+    RecoveryKeyDisplay, RestoreItemView, RestoreOutcome, SecretBytes, WrappingKey, inspect_backup,
+    password_strength,
 };
 use data_encoding::BASE32_NOPAD;
 use p256::elliptic_curve::Generate;
@@ -361,8 +362,12 @@ fn export_requires_a_verified_credential() {
 }
 
 #[test]
-fn a_software_or_keyring_device_key_cannot_confirm_export_or_replacement() {
-    for level in [ProtectionLevel::Software, ProtectionLevel::Keyring] {
+fn a_software_keyring_or_keychain_device_key_cannot_confirm_export_or_replacement() {
+    for level in [
+        ProtectionLevel::Software,
+        ProtectionLevel::Keyring,
+        ProtectionLevel::Keychain,
+    ] {
         let directory = TempDir::new();
         let store = directory.store("vault.sqlite");
         let key = TestKey::new(Ok(level));
@@ -518,7 +523,10 @@ fn vaults_folders_moves_and_trash_round_trip() {
     assert_eq!(
         store.add_from_uri(personal.clone(), uri("GitHub", "luna"), false),
         Ok(AddResult::Duplicate {
-            existing_id: first.clone()
+            existing: ExistingEntry {
+                entry_id: first.clone(),
+                in_trash: false
+            }
         })
     );
     store
@@ -548,8 +556,17 @@ fn vaults_folders_moves_and_trash_round_trip() {
         .unwrap();
     assert_eq!(store.folders(work.clone()).unwrap()[0].name, "Hosting");
     let moved = store
-        .move_entry_to_vault(personal.clone(), first.clone(), work.clone())
+        .move_entry_to_vault(
+            personal.clone(),
+            first.clone(),
+            work.clone(),
+            Some(child.clone()),
+        )
         .unwrap();
+    assert_eq!(
+        store.entries(work.clone()).unwrap()[0].folder_id,
+        Some(child.clone())
+    );
     assert_eq!(store.entries(work.clone()).unwrap()[0].vault_name, "Office");
     store.trash_entry(work.clone(), moved.clone()).unwrap();
     assert_eq!(store.trash().unwrap()[0].id, moved);
@@ -599,9 +616,10 @@ fn backups_restore_into_a_new_store() {
     restored
         .create(new_device(&TestKey::new(Ok(ProtectionLevel::Software))))
         .unwrap();
+    let restored_personal = restored.vaults().unwrap()[0].id.clone();
     assert_eq!(
         restored
-            .restore_backup(
+            .preview_restore(
                 backup.clone(),
                 BackupCredential::Password {
                     password: b"wrong".to_vec().into()
@@ -610,24 +628,88 @@ fn backups_restore_into_a_new_store() {
             .err(),
         Some(AstraError::WrongCredential)
     );
-    let summary = restored
-        .restore_backup(
-            backup.clone(),
-            BackupCredential::RecoveryKey {
-                recovery_key: recovery_key.grouped().into_bytes().into(),
-            },
-        )
+    let by_recovery_key = || BackupCredential::RecoveryKey {
+        recovery_key: recovery_key.grouped().into_bytes().into(),
+    };
+    let preview = restored
+        .preview_restore(backup.clone(), by_recovery_key())
         .unwrap();
-    assert_eq!(summary.added, 1);
+    assert_eq!(preview.created_unix_seconds, info.created_unix_seconds);
+    assert_eq!(preview.summary.added, 1);
+    assert_eq!(
+        preview.summary.items,
+        [RestoreItemView {
+            vault_id: restored_personal.clone(),
+            vault_name: "Personal".to_owned(),
+            folder_name: None,
+            issuer: Some("GitHub".to_owned()),
+            label: "luna".to_owned(),
+            custom_name: None,
+            outcome: RestoreOutcome::Added,
+            matches: Vec::new(),
+        }]
+    );
+    assert!(!format!("{preview:?}").contains(&seed_base32()));
+    assert!(
+        restored
+            .entries(restored_personal.clone())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        restored.apply_restore("not the ticket".to_owned()).err(),
+        Some(AstraError::NoPendingRestore)
+    );
+    let summary = restored.apply_restore(preview.ticket.clone()).unwrap();
+    assert_eq!(summary, preview.summary);
+    assert_eq!(
+        restored.apply_restore(preview.ticket).err(),
+        Some(AstraError::NoPendingRestore)
+    );
     let again = restored
-        .restore_backup(
-            backup,
+        .preview_restore(
+            backup.clone(),
             BackupCredential::Password {
                 password: b"backup password".to_vec().into(),
             },
         )
         .unwrap();
-    assert_eq!((again.added, again.duplicates), (0, 1));
+    assert_eq!((again.summary.added, again.summary.duplicates), (0, 1));
+    assert_eq!(again.summary.items[0].outcome, RestoreOutcome::AlreadyHere);
+    restored.apply_restore(again.ticket).unwrap();
+
+    let outdated = directory.store("outdated.sqlite");
+    let outdated_key = TestKey::new(Ok(ProtectionLevel::Software));
+    outdated.create(new_device(&outdated_key)).unwrap();
+    let first = outdated
+        .preview_restore(backup.clone(), by_recovery_key())
+        .unwrap();
+    let second = outdated
+        .preview_restore(backup.clone(), by_recovery_key())
+        .unwrap();
+    assert_eq!(
+        outdated.apply_restore(first.ticket).err(),
+        Some(AstraError::NoPendingRestore)
+    );
+    outdated.create_vault("Changed".to_owned()).unwrap();
+    assert_eq!(
+        outdated.apply_restore(second.ticket).err(),
+        Some(AstraError::RestoreOutdated)
+    );
+    let locked = outdated
+        .preview_restore(backup.clone(), by_recovery_key())
+        .unwrap();
+    outdated.lock();
+    assert_eq!(
+        outdated.apply_restore(locked.ticket.clone()).err(),
+        Some(AstraError::Locked)
+    );
+    outdated.unlock(device(&outdated_key)).unwrap();
+    assert_eq!(
+        outdated.apply_restore(locked.ticket).err(),
+        Some(AstraError::NoPendingRestore)
+    );
+    assert_eq!(outdated.vaults().unwrap().len(), 2);
     assert_eq!(
         inspect_backup(b"not a backup".to_vec()).err(),
         Some(AstraError::InvalidData)
@@ -1050,6 +1132,30 @@ fn locking_during_a_platform_callback_wins() {
     assert_eq!(store.vaults().err(), Some(AstraError::Locked));
     store.unlock(device(&other)).unwrap();
     assert!(!store.needs_device_enrolment().unwrap());
+
+    let confirming = Arc::new(ProbingKey {
+        inner: other.clone(),
+        store: std::sync::OnceLock::new(),
+        seen: Mutex::new(Vec::new()),
+        lock_during_call: true,
+        unlocks_after_lock: Mutex::new(Vec::new()),
+    });
+    confirming.store.set(store.clone()).ok().unwrap();
+    store
+        .set_master_password(
+            Credential::Device {
+                key: DeviceKey::Wrapping { key: confirming },
+            },
+            b"long master password".to_vec().into(),
+            PasswordProfile::Constrained,
+        )
+        .unwrap();
+    assert!(store.is_locked());
+    store
+        .unlock(Credential::Password {
+            password: b"long master password".to_vec().into(),
+        })
+        .unwrap();
 }
 
 #[test]
@@ -1177,4 +1283,325 @@ fn a_panic_in_a_platform_callback_leaves_the_store_locked_and_usable() {
     key.1.store(false, std::sync::atomic::Ordering::SeqCst);
     store.unlock(credential()).unwrap();
     assert_eq!(store.vaults().unwrap()[0].id, personal);
+}
+
+#[test]
+fn weak_passwords_are_refused_and_rated_without_leaving_the_core() {
+    assert_eq!(
+        password_strength(b"fourteen chars".to_vec().into()),
+        PasswordStrength::Weak
+    );
+    assert_eq!(
+        password_strength(b"backup password".to_vec().into()),
+        PasswordStrength::Fair
+    );
+    assert_eq!(
+        password_strength(b"correct horse battery staple again".to_vec().into()),
+        PasswordStrength::VeryStrong
+    );
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    assert_eq!(
+        store
+            .create(NewProtection::Password {
+                password: b"fourteen chars".to_vec().into(),
+                profile: PasswordProfile::Constrained,
+            })
+            .err(),
+        Some(AstraError::PasswordTooWeak)
+    );
+    assert!(!store.exists());
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    store.create(new_device(&key)).unwrap();
+    assert_eq!(
+        store
+            .create_backup(BackupProtection::Password {
+                password: b"short".to_vec().into(),
+            })
+            .err(),
+        Some(AstraError::PasswordTooWeak)
+    );
+}
+
+#[test]
+fn setting_a_master_password_needs_a_verified_credential() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let recovery_key = create(&store, new_device(&key));
+    let password = || -> SecretBytes { b"long master password".to_vec().into() };
+    assert_eq!(
+        store
+            .set_master_password(
+                device(&TestKey::new(Ok(ProtectionLevel::Tee))),
+                password(),
+                PasswordProfile::Constrained
+            )
+            .err(),
+        Some(AstraError::DeviceKey {
+            reason: DeviceKeyError::Invalidated
+        })
+    );
+    assert_eq!(
+        store
+            .set_master_password(
+                device(&key),
+                b"fourteen chars".to_vec().into(),
+                PasswordProfile::Constrained
+            )
+            .err(),
+        Some(AstraError::PasswordTooWeak)
+    );
+    assert!(!store.unlock_methods().unwrap().password);
+    store
+        .set_master_password(device(&key), password(), PasswordProfile::Standard)
+        .unwrap();
+    assert_eq!(
+        store
+            .set_master_password(
+                Credential::RecoveryKey {
+                    recovery_key: recovery_key.grouped().into_bytes().into(),
+                },
+                password(),
+                PasswordProfile::Constrained
+            )
+            .err(),
+        Some(AstraError::NotAllowed)
+    );
+    assert_eq!(
+        store
+            .create_backup(BackupProtection::Password {
+                password: b"another strong password".to_vec().into(),
+            })
+            .err(),
+        Some(AstraError::WrongCredential)
+    );
+    store
+        .create_backup(BackupProtection::Password {
+            password: password(),
+        })
+        .unwrap();
+    store.lock();
+    store
+        .unlock(Credential::Password {
+            password: password(),
+        })
+        .unwrap();
+    assert!(store.needs_device_enrolment().unwrap());
+
+    let software = directory.store("software.sqlite");
+    let weak_key = TestKey::new(Ok(ProtectionLevel::Keychain));
+    software.create(new_device(&weak_key)).unwrap();
+    assert_eq!(
+        software
+            .set_master_password(device(&weak_key), password(), PasswordProfile::Constrained)
+            .err(),
+        Some(AstraError::CredentialTooWeak)
+    );
+    assert_eq!(
+        software.device_protection().unwrap(),
+        Some(ProtectionLevel::Keychain)
+    );
+}
+
+#[test]
+fn counters_selections_and_trash_matches_cross_the_boundary() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Software));
+    store.create(new_device(&key)).unwrap();
+    let personal = store.vaults().unwrap()[0].id.clone();
+    let counter = added(
+        store
+            .add_manual(
+                personal.clone(),
+                ManualEntry {
+                    issuer: Some("Bank".to_owned()),
+                    label: "luna".to_owned(),
+                    kind: EntryKind::Hotp { counter: 0 },
+                    algorithm: OtpAlgorithm::Sha1,
+                    digits: 6,
+                },
+                BASE32_NOPAD
+                    .encode(b"12345678901234567890")
+                    .into_bytes()
+                    .into(),
+                false,
+            )
+            .unwrap(),
+    );
+    assert_eq!(
+        store
+            .current_code(personal.clone(), counter.clone())
+            .unwrap()
+            .code,
+        "755224"
+    );
+    let next = store.next_code(personal.clone(), counter.clone()).unwrap();
+    assert_eq!(
+        (next.code.as_str(), next.seconds_remaining),
+        ("287082", None)
+    );
+    assert_eq!(
+        store.entries(personal.clone()).unwrap()[0].kind,
+        EntryKind::Hotp { counter: 1 }
+    );
+    let timed = added(
+        store
+            .add_from_uri(personal.clone(), uri("GitHub", "luna"), false)
+            .unwrap(),
+    );
+    assert_eq!(
+        store.next_code(personal.clone(), timed.clone()).err(),
+        Some(AstraError::NotAllowed)
+    );
+    store.trash_entry(personal.clone(), timed.clone()).unwrap();
+    assert_eq!(
+        store.add_from_uri(personal.clone(), uri("GitHub", "luna"), false),
+        Ok(AddResult::Duplicate {
+            existing: ExistingEntry {
+                entry_id: timed.clone(),
+                in_trash: true
+            }
+        })
+    );
+    let selection = |ids: &[&String]| -> Vec<EntryRef> {
+        ids.iter()
+            .map(|id| EntryRef {
+                vault_id: personal.clone(),
+                entry_id: (*id).clone(),
+            })
+            .collect()
+    };
+    assert_eq!(
+        store
+            .delete_forever_selection(selection(&[&timed, &counter]))
+            .err(),
+        Some(AstraError::NotAllowed)
+    );
+    assert_eq!(store.trash().unwrap().len(), 1);
+    store
+        .trash_entry(personal.clone(), counter.clone())
+        .unwrap();
+    store
+        .delete_forever_selection(selection(&[&timed, &counter]))
+        .unwrap();
+    assert!(store.trash().unwrap().is_empty());
+    assert!(store.entries(personal).unwrap().is_empty());
+}
+
+#[test]
+fn a_damaged_backup_is_reported_apart_from_a_wrong_key() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let recovery_key = create(
+        &store,
+        new_device(&TestKey::new(Ok(ProtectionLevel::Software))),
+    );
+    let personal = store.vaults().unwrap()[0].id.clone();
+    added(
+        store
+            .add_from_uri(personal, uri("GitHub", "luna"), false)
+            .unwrap(),
+    );
+    let backup = store.create_backup(BackupProtection::RecoveryKey).unwrap();
+    let right = || BackupCredential::RecoveryKey {
+        recovery_key: recovery_key.grouped().into_bytes().into(),
+    };
+    let other = create(
+        &directory.store("other.sqlite"),
+        new_device(&TestKey::new(Ok(ProtectionLevel::Software))),
+    );
+    let wrong = || BackupCredential::RecoveryKey {
+        recovery_key: other.grouped().into_bytes().into(),
+    };
+    let damaged = (0..backup.len())
+        .map(|index| {
+            let mut damaged = backup.clone();
+            damaged[index] ^= 1;
+            damaged
+        })
+        .find(|damaged| {
+            store.preview_restore(damaged.clone(), right()).err() == Some(AstraError::Damaged)
+        })
+        .unwrap();
+    assert_eq!(
+        store.preview_restore(damaged, wrong()).err(),
+        Some(AstraError::WrongCredential)
+    );
+    assert_eq!(
+        store.preview_restore(backup, wrong()).err(),
+        Some(AstraError::WrongCredential)
+    );
+}
+
+#[test]
+fn a_weak_master_password_is_refused_before_any_prompt() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    store.create(new_device(&key)).unwrap();
+    key.refuse_with(Some(DeviceKeyError::Cancelled));
+    assert_eq!(
+        store
+            .set_master_password(
+                device(&key),
+                b"fourteen chars".to_vec().into(),
+                PasswordProfile::Constrained
+            )
+            .err(),
+        Some(AstraError::PasswordTooWeak)
+    );
+    assert_eq!(
+        store
+            .set_master_password(
+                device(&key),
+                b"long master password".to_vec().into(),
+                PasswordProfile::Constrained
+            )
+            .err(),
+        Some(AstraError::DeviceKey {
+            reason: DeviceKeyError::Cancelled
+        })
+    );
+}
+
+#[test]
+fn a_failed_preview_clears_the_pending_ticket() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let recovery_key = create(
+        &store,
+        new_device(&TestKey::new(Ok(ProtectionLevel::Software))),
+    );
+    let personal = store.vaults().unwrap()[0].id.clone();
+    added(
+        store
+            .add_from_uri(personal, uri("GitHub", "luna"), false)
+            .unwrap(),
+    );
+    let backup = store.create_backup(BackupProtection::RecoveryKey).unwrap();
+    let preview = store
+        .preview_restore(
+            backup.clone(),
+            BackupCredential::RecoveryKey {
+                recovery_key: recovery_key.grouped().into_bytes().into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .preview_restore(
+                backup,
+                BackupCredential::Password {
+                    password: b"no password slot here".to_vec().into(),
+                },
+            )
+            .err(),
+        Some(AstraError::NotFound)
+    );
+    assert_eq!(
+        store.apply_restore(preview.ticket).err(),
+        Some(AstraError::NoPendingRestore)
+    );
 }

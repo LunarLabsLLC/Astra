@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::store::{Change, after_last, next_position, unix_now};
 use crate::{
-    Entry, FORMAT_VERSION, Folder, ID_LEN, ItemId, Match, PasswordSlot, PasswordTarget,
-    RestoreReport, Vault, VaultError, VaultId, VaultKind, VaultStore, classify,
+    Entry, Existing, FORMAT_VERSION, Folder, ID_LEN, ItemId, Match, PasswordSlot, PasswordTarget,
+    Unlock, Vault, VaultError, VaultId, VaultKind, VaultStore, classify,
 };
 
 pub const BACKUP_LABEL: &str = "astra/v1/backup";
@@ -49,6 +49,57 @@ pub struct BackupVault {
     vault: Vault,
     folders: Vec<(ItemId, Folder)>,
     entries: Vec<(ItemId, Entry)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreOutcome {
+    Added,
+    AlreadyHere,
+    DifferentKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreItem {
+    pub vault: VaultId,
+    pub item: ItemId,
+    pub vault_name: String,
+    pub folder_name: Option<String>,
+    pub issuer: Option<String>,
+    pub account: String,
+    pub name: Option<String>,
+    pub outcome: RestoreOutcome,
+    pub matches: Vec<Existing>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RestoreReport {
+    pub vaults_created: usize,
+    pub folders_created: usize,
+    pub added: usize,
+    pub duplicates: usize,
+    pub seed_swaps: usize,
+    pub items: Vec<RestoreItem>,
+}
+
+pub struct RestorePreview {
+    instance: [u8; ID_LEN],
+    revision: u64,
+    changes: Vec<Change>,
+    report: RestoreReport,
+}
+
+impl RestorePreview {
+    pub fn report(&self) -> &RestoreReport {
+        &self.report
+    }
+
+    #[cfg(feature = "fuzzing")]
+    pub(crate) fn planned_entries(&self) -> usize {
+        self.changes
+            .iter()
+            .filter(|change| matches!(change, Change::Entry(..)))
+            .count()
+    }
 }
 
 impl BackupFile {
@@ -158,8 +209,12 @@ impl BackupFile {
             &self.nonce,
             &aad,
             &self.ciphertext,
-        )?;
-        BackupContents::from_cbor(plaintext.as_bytes())
+        )
+        .map_err(|_| VaultError::Damaged)?;
+        BackupContents::from_cbor(plaintext.as_bytes()).map_err(|error| match error {
+            VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => error,
+            _ => VaultError::Damaged,
+        })
     }
 }
 
@@ -293,6 +348,13 @@ impl VaultStore {
             BackupProtection::Password(password)
             | BackupProtection::RecoveryKeyAndPassword(password) => Some(password),
         };
+        if let Some(password) = password {
+            if self.has_master_password()? {
+                self.reauthenticate(Unlock::Password(password))?;
+            } else {
+                crate::keys::require_strength(password)?;
+            }
+        }
         let contents = self.backup_contents()?;
         Ok(
             BackupFile::seal(&contents.to_cbor(), recovery.as_ref(), password, unix_now())?
@@ -334,6 +396,19 @@ impl VaultStore {
         &mut self,
         contents: &BackupContents,
     ) -> Result<RestoreReport, VaultError> {
+        let preview = self.preview_restore(contents)?;
+        self.apply_restore(preview)
+    }
+
+    pub fn apply_restore(&mut self, preview: RestorePreview) -> Result<RestoreReport, VaultError> {
+        if preview.instance != self.instance || preview.revision != self.revision {
+            return Err(VaultError::PreviewOutdated);
+        }
+        self.apply(preview.changes)?;
+        Ok(preview.report)
+    }
+
+    pub fn preview_restore(&self, contents: &BackupContents) -> Result<RestorePreview, VaultError> {
         let mut report = RestoreReport::default();
         let mut changes = Vec::new();
         let mut next_vault_order = match self.vaults().last() {
@@ -376,6 +451,23 @@ impl VaultStore {
             if existing.is_some_and(|state| state.vault.kind() != VaultKind::Personal) {
                 continue;
             }
+            let vault_name = existing
+                .map_or(backup.vault.name(), |state| state.vault.name())
+                .to_owned();
+            let folder_name = |folder: Option<ItemId>| {
+                let folder = folder?;
+                existing
+                    .and_then(|state| state.folders.get(&folder))
+                    .map(|sealed| sealed.value.name())
+                    .or_else(|| {
+                        backup
+                            .folders
+                            .iter()
+                            .find(|(id, _)| *id == folder)
+                            .map(|(_, folder)| folder.name())
+                    })
+                    .map(str::to_owned)
+            };
             if existing.is_none() {
                 let mut vault = backup.vault.clone();
                 vault.set_order(next_vault_order);
@@ -436,43 +528,80 @@ impl VaultStore {
                 changes.push(Change::Folder(target, id, folder));
                 report.folders_created += 1;
             }
-            let mut present: Vec<&Entry> = existing
-                .map(|state| state.entries.values().map(|sealed| &sealed.value).collect())
+            let mut present: Vec<(ItemId, &Entry)> = existing
+                .map(|state| {
+                    state
+                        .entries
+                        .iter()
+                        .map(|(id, sealed)| (*id, &sealed.value))
+                        .collect()
+                })
                 .unwrap_or_default();
+            let stored = present.len();
             let mut next_order = self.next_entry_order(target)?;
             let mut entries: Vec<_> = backup.entries.iter().collect();
             entries.sort_by_key(|(id, entry)| (entry.order(), *id));
             for (id, entry) in entries {
-                if !taken.insert(*id) {
-                    report.duplicates += 1;
-                    continue;
-                }
-                let verdict = present
-                    .iter()
-                    .map(|existing| classify(existing.otp(), entry.otp()))
-                    .max_by_key(|verdict| match verdict {
-                        Match::Distinct => 0,
-                        Match::PossibleSeedSwap => 1,
-                        Match::Duplicate => 2,
-                    })
-                    .unwrap_or(Match::Distinct);
-                match verdict {
-                    Match::Duplicate => report.duplicates += 1,
-                    Match::PossibleSeedSwap => report.seed_swaps += 1,
-                    Match::Distinct => {
+                let found = |item: ItemId, entry: &Entry| Existing {
+                    item,
+                    in_trash: entry.trashed().is_some(),
+                };
+                let (outcome, matches) = if taken.insert(*id) {
+                    let duplicate = present
+                        .iter()
+                        .find(|(_, other)| classify(other.otp(), entry.otp()) == Match::Duplicate);
+                    let swaps: Vec<Existing> = present[..stored]
+                        .iter()
+                        .filter(|(_, other)| {
+                            classify(other.otp(), entry.otp()) == Match::PossibleSeedSwap
+                        })
+                        .map(|(item, other)| found(*item, other))
+                        .collect();
+                    match duplicate {
+                        Some((item, other)) => {
+                            (RestoreOutcome::AlreadyHere, vec![found(*item, other)])
+                        }
+                        None if !swaps.is_empty() => (RestoreOutcome::DifferentKey, swaps),
+                        None => (RestoreOutcome::Added, Vec::new()),
+                    }
+                } else {
+                    let same_id = existing
+                        .and_then(|state| state.entries.get(id))
+                        .map(|sealed| found(*id, &sealed.value));
+                    (RestoreOutcome::AlreadyHere, same_id.into_iter().collect())
+                };
+                match outcome {
+                    RestoreOutcome::AlreadyHere => report.duplicates += 1,
+                    RestoreOutcome::DifferentKey => report.seed_swaps += 1,
+                    RestoreOutcome::Added => {
                         let mut restored = entry.duplicate()?;
                         restored.set_order(next_order);
                         next_order = next_position(next_order)?;
                         restored.set_favourite(favourite_positions.get(&(index, *id)).copied());
                         changes.push(Change::Entry(target, *id, Box::new(restored)));
-                        present.push(entry);
+                        present.push((*id, entry));
                         report.added += 1;
                     }
                 }
+                report.items.push(RestoreItem {
+                    vault: target,
+                    item: *id,
+                    vault_name: vault_name.clone(),
+                    folder_name: folder_name(entry.folder()),
+                    issuer: entry.issuer().map(str::to_owned),
+                    account: entry.account().to_owned(),
+                    name: entry.name().map(str::to_owned),
+                    outcome,
+                    matches,
+                });
             }
         }
-        self.apply(changes)?;
-        Ok(report)
+        Ok(RestorePreview {
+            instance: self.instance,
+            revision: self.revision,
+            changes,
+            report,
+        })
     }
 }
 
@@ -667,7 +796,7 @@ mod tests {
         let path = directory.join("vault.sqlite");
         let mut store = VaultStore::create(
             &path,
-            Protection::Password(b"test password", Argon2Profile::Constrained),
+            Protection::Password(b"plain test password", Argon2Profile::Constrained),
         )
         .unwrap();
         let organisation = VaultId([9; ID_LEN]);
@@ -676,12 +805,12 @@ mod tests {
             .unwrap();
         let backup = BackupFile::from_bytes(
             &store
-                .create_backup(BackupProtection::Password(b"backup password"))
+                .create_backup(BackupProtection::Password(b"plain test password"))
                 .unwrap(),
         )
         .unwrap();
         let contents = backup
-            .open(BackupUnlock::Password(b"backup password"))
+            .open(BackupUnlock::Password(b"plain test password"))
             .unwrap();
         assert!(
             contents
@@ -903,7 +1032,7 @@ mod review_regressions {
         let path = directory.join("vault.sqlite");
         let store = VaultStore::create(
             &path,
-            Protection::Password(b"pw", Argon2Profile::Constrained),
+            Protection::Password(b"plain test password", Argon2Profile::Constrained),
         )
         .unwrap();
         Fixture {
@@ -957,7 +1086,8 @@ mod review_regressions {
             ))
             .unwrap();
         assert_eq!(report, RestoreReport::default());
-        let reopened = VaultStore::unlock(&fixture.path, Unlock::Password(b"pw")).unwrap();
+        let reopened =
+            VaultStore::unlock(&fixture.path, Unlock::Password(b"plain test password")).unwrap();
         assert_eq!(reopened.entry(personal, item).unwrap().account(), "luna");
         assert!(reopened.folders(personal).unwrap().is_empty());
     }
@@ -985,7 +1115,8 @@ mod review_regressions {
             (report.folders_created, report.added, report.duplicates),
             (1, 0, 1)
         );
-        let reopened = VaultStore::unlock(&fixture.path, Unlock::Password(b"pw")).unwrap();
+        let reopened =
+            VaultStore::unlock(&fixture.path, Unlock::Password(b"plain test password")).unwrap();
         assert_eq!(reopened.folders(personal).unwrap().len(), 2);
         assert!(reopened.entries(personal).unwrap().is_empty());
     }
@@ -1026,7 +1157,8 @@ mod review_regressions {
                 .err(),
             Some(VaultError::InvalidField)
         );
-        let reopened = VaultStore::unlock(&fixture.path, Unlock::Password(b"pw")).unwrap();
+        let reopened =
+            VaultStore::unlock(&fixture.path, Unlock::Password(b"plain test password")).unwrap();
         assert!(reopened.entry(personal, item).is_ok());
         assert!(reopened.folders(personal).unwrap().is_empty());
     }

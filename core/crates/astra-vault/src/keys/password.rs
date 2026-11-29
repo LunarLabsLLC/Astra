@@ -1,6 +1,8 @@
 use astra_crypto::{Argon2Profile, Purpose, SALT_LEN, SymmetricKey, derive_password_key};
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
+use unicode_normalization::UnicodeNormalization;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::cbor::{decode_canonical, encode};
 use crate::{VaultError, WrapContext, WrappedKey};
@@ -27,11 +29,12 @@ impl PasswordSlot {
         target: PasswordTarget,
         key: &SymmetricKey,
     ) -> Result<Self, VaultError> {
+        let password = normalize_password(password);
         if password.is_empty() {
             return Err(VaultError::InvalidField);
         }
         let salt = astra_crypto::random_bytes()?;
-        let password_key = derive_password_key(password, &salt, profile)?;
+        let password_key = derive_password_key(&password, &salt, profile)?;
         let wrapped = WrappedKey::wrap(
             &password_key.derive(Purpose::KeyWrap),
             &context(target, salt, profile),
@@ -49,7 +52,8 @@ impl PasswordSlot {
         password: &[u8],
         target: PasswordTarget,
     ) -> Result<SymmetricKey, VaultError> {
-        let password_key = derive_password_key(password, &self.salt, self.profile)?;
+        let password = normalize_password(password);
+        let password_key = derive_password_key(&password, &self.salt, self.profile)?;
         self.wrapped.unwrap(
             &password_key.derive(Purpose::KeyWrap),
             &context(target, self.salt, self.profile),
@@ -78,6 +82,20 @@ impl PasswordSlot {
     }
 }
 
+pub fn normalize_password(password: &[u8]) -> Zeroizing<Vec<u8>> {
+    let Ok(text) = std::str::from_utf8(password) else {
+        return Zeroizing::new(password.to_vec());
+    };
+    let length = text.nfc().map(char::len_utf8).sum();
+    let mut normalized = Zeroizing::new(Vec::with_capacity(length));
+    let mut encoded = [0u8; 4];
+    for symbol in text.nfc() {
+        normalized.extend_from_slice(symbol.encode_utf8(&mut encoded).as_bytes());
+    }
+    encoded.zeroize();
+    normalized
+}
+
 fn context(target: PasswordTarget, salt: [u8; SALT_LEN], profile: Argon2Profile) -> WrapContext {
     match target {
         PasswordTarget::UserKey => WrapContext::UserKeyByPassword { salt, profile },
@@ -95,6 +113,36 @@ struct WirePasswordSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(serde::Deserialize)]
+    struct Vectors {
+        cases: Vec<Case>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        password_hex: String,
+        normalized_hex: String,
+    }
+
+    #[test]
+    fn passwords_normalise_to_the_shared_nfc_vectors() {
+        let vectors: Vectors = serde_json::from_str(include_str!(
+            "../../../../../spec/vectors/vault/password-normalization.json"
+        ))
+        .unwrap();
+        for case in vectors.cases {
+            let normalized = normalize_password(&hex::decode(&case.password_hex).unwrap());
+            assert_eq!(
+                hex::encode(&*normalized),
+                case.normalized_hex,
+                "{}",
+                case.name
+            );
+            assert_eq!(normalized.len(), normalized.capacity(), "{}", case.name);
+        }
+    }
 
     #[test]
     fn a_password_slot_opens_only_with_its_password_and_target() {

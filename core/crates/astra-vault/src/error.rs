@@ -42,6 +42,14 @@ pub enum VaultError {
     Storage,
     #[error("another session changed the vault store; unlock it again")]
     Stale,
+    #[error("the password is too weak to protect a vault or a backup")]
+    WeakPassword,
+    #[error("the credential was accepted but the stored data it opens is damaged")]
+    Damaged,
+    #[error("the vault store changed after the restore preview")]
+    PreviewOutdated,
+    #[error("the entry is not counter based")]
+    NotCounterBased,
     #[error(transparent)]
     Envelope(#[from] EnvelopeError),
     #[error(transparent)]
