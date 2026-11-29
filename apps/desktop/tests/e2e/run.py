@@ -110,7 +110,7 @@ class Run:
         x, y, w, h = (int(float(value)) for value in box)
         raw = self.root / "screen.png"
         subprocess.run(["import", "-display", self.env["DISPLAY"], "-window", "root", str(raw)], check=True, env=self.env)
-        target = self.out / f"{name}-{self.args.theme}.png"
+        target = self.out / f"{'keyring' if self.args.keyring else 'password'}-{name}-{self.args.theme}.png"
         subprocess.run(["magick", str(raw), "-crop", f"{w}x{h}+{x}+{y}", "+repage", str(target)], check=True)
 
     def clipboard(self):
@@ -124,7 +124,7 @@ class Run:
         has = lambda role, name: any(node["role"] == role and node["name"].startswith(name) for node in nodes)
         self.check(has("list", "Accounts"), "AT-SPI exposes the account list as a list named Accounts")
         self.check(any(node["role"] == "list item" and "code" in node["name"] and "seconds left" in node["name"] for node in nodes), "AT-SPI reads a row as name, account, place, code digits and seconds left")
-        self.check(has("entry", "Search all vaults"), "AT-SPI names the search field")
+        self.check(any(node["role"] in ("entry", "search box") and node["name"] == "Search all vaults" for node in nodes), "AT-SPI names the search field")
         self.check(has("push button", "Copy code") or has("button", "Copy code"), "AT-SPI exposes the Copy code button")
 
     def check(self, condition, message):

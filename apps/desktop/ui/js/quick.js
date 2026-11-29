@@ -84,7 +84,7 @@ async function copyAndClose(index = selected) {
 }
 
 async function search() {
-  const input = h("input", { type: "search", "aria-label": "Search all vaults", placeholder: "Search all vaults", spellcheck: "false", autocomplete: "off" });
+  const input = h("input", { type: "text", role: "searchbox", "aria-label": "Search all vaults", placeholder: "Search all vaults", spellcheck: "false", autocomplete: "off" });
   const label = h("div", { class: "plabel", "aria-live": "polite" });
   list = h("ul", { class: "list", role: "list", "aria-label": "Results" });
   const refresh = async () => {

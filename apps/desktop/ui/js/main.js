@@ -393,7 +393,8 @@ async function codes(focus = "search") {
   board.stop();
   closeDialog(false);
   const search = h("input", {
-    type: "search",
+    type: "text",
+    role: "searchbox",
     "aria-label": "Search all vaults",
     placeholder: "Search all vaults",
     spellcheck: "false",

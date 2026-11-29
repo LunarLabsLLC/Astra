@@ -112,12 +112,12 @@ export class Board {
     this.items.clear();
   }
 
-  track(row, parts, extra = []) {
+  track(row, parts) {
     if (row.trashed) return;
     const existing = this.items.get(key(row));
     const entry = existing ?? { row, views: [] };
     entry.row = row;
-    entry.views.push({ ...parts, extra });
+    entry.views.push(parts);
     this.items.set(key(row), entry);
   }
 
@@ -145,10 +145,6 @@ export class Board {
         if (view.code) paintCode(view.code, code);
         if (view.countdown) paintCountdown(view.countdown, code);
         if (view.node) view.node.setAttribute("aria-label", spoken(entry.row, code));
-        for (const extra of view.extra) {
-          paintCode(extra.code, code);
-          paintCountdown(extra.countdown, code);
-        }
       }
     });
   }
