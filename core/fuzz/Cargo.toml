@@ -58,3 +58,10 @@ path = "fuzz_targets/recovery_key_parse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "restore_preview"
+path = "fuzz_targets/restore_preview.rs"
+test = false
+doc = false
+bench = false
