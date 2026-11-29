@@ -4,7 +4,30 @@ use crate::{
 
 pub const WRAPPED_KEY_LEN: usize = KEY_LEN + TAG_LEN;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceKeyKind {
+    Wrapping,
+    Agreement,
+}
+
+impl DeviceKeyKind {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Wrapping => "wrapping",
+            Self::Agreement => "agreement",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Wrapping, Self::Agreement]
+            .into_iter()
+            .find(|kind| kind.name() == name)
+    }
+}
+
 pub trait DeviceWrappingKey {
+    fn kind(&self) -> DeviceKeyKind;
+
     fn wrap(&self, aad: &[u8], key: &[u8]) -> Result<Vec<u8>, CryptoError>;
 
     fn unwrap(
@@ -131,6 +154,10 @@ mod tests {
     struct EchoDevice;
 
     impl DeviceWrappingKey for EchoDevice {
+        fn kind(&self) -> DeviceKeyKind {
+            DeviceKeyKind::Wrapping
+        }
+
         fn wrap(&self, aad: &[u8], key: &[u8]) -> Result<Vec<u8>, CryptoError> {
             Ok([aad, key].concat())
         }

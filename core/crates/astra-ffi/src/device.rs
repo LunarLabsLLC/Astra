@@ -1,8 +1,9 @@
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::sync::Arc;
 
 use astra_crypto::{
-    CryptoError, DeviceKeyAgreement, DeviceWrappingKey, unwrap_with_agreement, wrap_with_agreement,
+    CryptoError, DeviceKeyAgreement, DeviceKeyKind, DeviceWrappingKey, unwrap_with_agreement,
+    wrap_with_agreement,
 };
 use zeroize::Zeroizing;
 
@@ -16,6 +17,15 @@ pub enum ProtectionLevel {
     Tpm,
     Keyring,
     Software,
+}
+
+impl ProtectionLevel {
+    pub(crate) fn is_hardware(self) -> bool {
+        matches!(
+            self,
+            Self::SecureEnclave | Self::StrongBox | Self::Tee | Self::Tpm
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Error, thiserror::Error)]
@@ -63,6 +73,7 @@ pub enum DeviceKey {
 pub(crate) struct PlatformKey<'a> {
     key: &'a DeviceKey,
     failure: Cell<Option<DeviceKeyError>>,
+    public_key: OnceCell<Vec<u8>>,
 }
 
 impl<'a> PlatformKey<'a> {
@@ -70,6 +81,7 @@ impl<'a> PlatformKey<'a> {
         Self {
             key,
             failure: Cell::new(None),
+            public_key: OnceCell::new(),
         }
     }
 
@@ -92,6 +104,13 @@ impl<'a> PlatformKey<'a> {
 }
 
 impl DeviceWrappingKey for PlatformKey<'_> {
+    fn kind(&self) -> DeviceKeyKind {
+        match self.key {
+            DeviceKey::Wrapping { .. } => DeviceKeyKind::Wrapping,
+            DeviceKey::Agreement { .. } => DeviceKeyKind::Agreement,
+        }
+    }
+
     fn wrap(&self, aad: &[u8], key: &[u8]) -> Result<Vec<u8>, CryptoError> {
         match self.key {
             DeviceKey::Wrapping { key: platform } => platform
@@ -120,7 +139,11 @@ struct Agreement<'a>(&'a PlatformKey<'a>, &'a dyn AgreementKey);
 
 impl DeviceKeyAgreement for Agreement<'_> {
     fn public_key(&self) -> Result<Vec<u8>, CryptoError> {
-        self.1.public_key().map_err(|error| self.0.record(error))
+        if let Some(public_key) = self.0.public_key.get() {
+            return Ok(public_key.clone());
+        }
+        let public_key = self.1.public_key().map_err(|error| self.0.record(error))?;
+        Ok(self.0.public_key.get_or_init(|| public_key).clone())
     }
 
     fn agree(&self, ephemeral_public_key: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {

@@ -42,7 +42,8 @@ pub fn unwrap_with_agreement(
         .as_slice()
         .try_into()
         .map_err(|_| CryptoError::DeviceKey)?;
-    let subkey = SubKey::from_agreement(shared, ephemeral_public, &uncompressed(&device_public));
+    let subkey =
+        SubKey::from_agreement(shared, ephemeral_public, &uncompressed(&device_public), aad);
     let plaintext = decrypt(&subkey, &Nonce::from_bytes(*nonce), aad, ciphertext)?;
     Ok(Zeroizing::new(plaintext.as_bytes().to_vec()))
 }
@@ -55,14 +56,20 @@ fn seal(
     key: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
     let device_public = device_public_key(device)?;
-    let shared = ecdh::diffie_hellman(ephemeral.to_nonzero_scalar(), device_public.as_affine());
+    let scalar = Zeroizing::new(ephemeral.to_nonzero_scalar());
+    let shared = ecdh::diffie_hellman(&*scalar, device_public.as_affine());
     let ephemeral_public = uncompressed(&ephemeral.public_key());
     let shared: &[u8; AGREEMENT_SHARED_SECRET_LEN] = shared
         .raw_secret_bytes()
         .as_slice()
         .try_into()
         .map_err(|_| CryptoError::Encrypt)?;
-    let subkey = SubKey::from_agreement(shared, &ephemeral_public, &uncompressed(&device_public));
+    let subkey = SubKey::from_agreement(
+        shared,
+        &ephemeral_public,
+        &uncompressed(&device_public),
+        aad,
+    );
     let mut wrapped = ephemeral_public.to_vec();
     wrapped.extend_from_slice(nonce.as_bytes());
     wrapped.extend(encrypt(&subkey, nonce, aad, key)?);
@@ -70,7 +77,7 @@ fn seal(
 }
 
 fn device_public_key(device: &dyn DeviceKeyAgreement) -> Result<PublicKey, CryptoError> {
-    PublicKey::from_sec1_bytes(&device.public_key()?).map_err(|_| CryptoError::InvalidPublicKey)
+    PublicKey::from_sec1_bytes(&device.public_key()?).map_err(|_| CryptoError::DeviceKey)
 }
 
 fn uncompressed(public: &PublicKey) -> [u8; AGREEMENT_PUBLIC_KEY_LEN] {
@@ -96,7 +103,8 @@ mod tests {
         fn agree(&self, ephemeral_public_key: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
             let public = PublicKey::from_sec1_bytes(ephemeral_public_key)
                 .map_err(|_| CryptoError::InvalidPublicKey)?;
-            let shared = ecdh::diffie_hellman(self.0.to_nonzero_scalar(), public.as_affine());
+            let scalar = Zeroizing::new(self.0.to_nonzero_scalar());
+            let shared = ecdh::diffie_hellman(&*scalar, public.as_affine());
             Ok(Zeroizing::new(shared.raw_secret_bytes().to_vec()))
         }
     }
@@ -133,14 +141,15 @@ mod tests {
         let ephemeral_public = uncompressed(&ephemeral.public_key());
         let shared = device.agree(&ephemeral_public).unwrap();
         assert_eq!(hex::encode(&shared), vector.shared_secret_hex);
+        let aad = hex::decode(&vector.aad_hex).unwrap();
         let subkey = SubKey::from_agreement(
             shared.as_slice().try_into().unwrap(),
             &ephemeral_public,
             &device.public_key().unwrap(),
+            &aad,
         );
         assert_eq!(hex::encode(subkey.expose()), vector.wrapping_subkey_hex);
         let nonce = Nonce::from_bytes(hex::decode(&vector.nonce_hex).unwrap().try_into().unwrap());
-        let aad = hex::decode(&vector.aad_hex).unwrap();
         let key = hex::decode(&vector.key_hex).unwrap();
         let wrapped = seal(&device, &ephemeral, &nonce, &aad, &key).unwrap();
         assert_eq!(hex::encode(&wrapped), vector.wrapped_hex);
@@ -235,7 +244,7 @@ mod tests {
                 &[9; 32]
             )
             .err(),
-            Some(CryptoError::InvalidPublicKey)
+            Some(CryptoError::DeviceKey)
         );
         assert_eq!(
             unwrap_with_agreement(

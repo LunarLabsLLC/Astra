@@ -126,6 +126,7 @@ impl SubKey {
         shared: &[u8; KEY_LEN],
         ephemeral_public: &[u8],
         device_public: &[u8],
+        aad: &[u8],
     ) -> Self {
         let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
         Hkdf::<Sha256>::new(None, shared)
@@ -134,6 +135,7 @@ impl SubKey {
                     crate::DEVICE_AGREEMENT_LABEL.as_bytes(),
                     ephemeral_public,
                     device_public,
+                    aad,
                 ],
                 bytes.as_mut_slice(),
             )

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use astra_crypto::{
-    CryptoError, DeviceWrappingKey, NONCE_LEN, Nonce, Purpose, SubKey, SymmetricKey,
+    CryptoError, DeviceKeyKind, DeviceWrappingKey, NONCE_LEN, Nonce, Purpose, SubKey, SymmetricKey,
 };
 use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
 use zeroize::Zeroizing;
@@ -17,6 +17,10 @@ impl MemoryDeviceKey {
 }
 
 impl DeviceWrappingKey for MemoryDeviceKey {
+    fn kind(&self) -> DeviceKeyKind {
+        DeviceKeyKind::Wrapping
+    }
+
     fn wrap(&self, aad: &[u8], key: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let nonce = Nonce::generate()?;
         let mut wrapped = nonce.as_bytes().to_vec();
@@ -67,4 +71,20 @@ pub fn otp(issuer: &str, account: &str, secret: &[u8]) -> OtpUri {
         account.to_owned(),
     )
     .unwrap()
+}
+
+pub struct UnwrapFailsKey(pub MemoryDeviceKey);
+
+impl DeviceWrappingKey for UnwrapFailsKey {
+    fn kind(&self) -> DeviceKeyKind {
+        DeviceKeyKind::Wrapping
+    }
+
+    fn wrap(&self, aad: &[u8], key: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        self.0.wrap(aad, key)
+    }
+
+    fn unwrap(&self, _: &[u8], _: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+        Err(CryptoError::DeviceKey)
+    }
 }

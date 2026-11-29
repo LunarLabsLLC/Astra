@@ -42,6 +42,7 @@ pub enum WrapContext {
         generation: u64,
     },
     RecoveryPublicKey,
+    RecoveryKeyDisplayed,
 }
 
 impl WrapContext {
@@ -97,6 +98,7 @@ impl WrapContext {
                 aad.generation = Some(generation);
             }
             Self::RecoveryPublicKey => aad.kind = "recovery-public-key",
+            Self::RecoveryKeyDisplayed => aad.kind = "recovery-key-displayed",
         }
         encode(&aad)
     }
@@ -306,6 +308,7 @@ mod tests {
                 device: DeviceId(array(&case.device_id_hex)),
             },
             "recovery-public-key" => WrapContext::RecoveryPublicKey,
+            "recovery-key-displayed" => WrapContext::RecoveryKeyDisplayed,
             other => panic!("unknown context {other}"),
         }
     }
@@ -324,7 +327,7 @@ mod tests {
             .derive(Purpose::KeyWrap);
         let key: [u8; 32] = array(&Some(vectors.key_hex.clone()));
         let nonce = Nonce::from_bytes(array(&Some(vectors.nonce_hex.clone())));
-        assert_eq!(vectors.cases.len(), 9);
+        assert_eq!(vectors.cases.len(), 10);
         let mut aads = std::collections::HashSet::new();
         for case in &vectors.cases {
             let context = context(case);

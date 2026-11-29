@@ -4,7 +4,7 @@ use astra_crypto::Argon2Profile;
 use astra_vault::{
     AddOutcome, EntryEdit, Protection, Unlock, UnlockMethods, VaultError, VaultStore,
 };
-use support::{MemoryDeviceKey, TempDir, otp};
+use support::{MemoryDeviceKey, TempDir, UnwrapFailsKey, otp};
 
 const SECRET: &[u8] = b"12345678901234567890";
 
@@ -1194,4 +1194,65 @@ fn reauthentication_refuses_a_credential_for_another_store() {
             .reauthenticate(Unlock::RecoveryKey(&first_recovery))
             .is_err()
     );
+}
+
+#[test]
+fn a_device_key_that_does_not_round_trip_is_never_enrolled() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let broken = UnwrapFailsKey(MemoryDeviceKey::new());
+    assert_eq!(
+        VaultStore::create(&path, Protection::Device(&broken)).err(),
+        Some(VaultError::Crypto(astra_crypto::CryptoError::DeviceKey))
+    );
+    assert!(!path.exists());
+    let mut store = VaultStore::create(
+        &path,
+        Protection::Password(b"correct horse battery", Argon2Profile::Constrained),
+    )
+    .unwrap();
+    let before = all_slots(&path);
+    assert_eq!(
+        store.set_device_key(&broken).err(),
+        Some(VaultError::Crypto(astra_crypto::CryptoError::DeviceKey))
+    );
+    assert_eq!(all_slots(&path), before);
+    assert!(store.needs_device_enrolment());
+    store.create_vault("Work").unwrap();
+}
+
+#[test]
+fn the_recovery_key_display_state_follows_the_current_key() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    assert!(!store.recovery_key_displayed());
+    assert_eq!(
+        store.mark_recovery_key_displayed().err(),
+        Some(VaultError::NoRecoveryKey)
+    );
+    let first = store.create_recovery_key().unwrap();
+    assert!(!store.recovery_key_displayed());
+    store.mark_recovery_key_displayed().unwrap();
+    drop(store);
+    let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    assert!(store.recovery_key_displayed());
+    let second = astra_crypto::RecoveryKey::generate().unwrap();
+    store.install_recovery_key(&second, false).unwrap();
+    assert!(!store.recovery_key_displayed());
+    drop(store);
+    let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    assert!(!store.recovery_key_displayed());
+    let third = astra_crypto::RecoveryKey::generate().unwrap();
+    store.install_recovery_key(&third, true).unwrap();
+    drop(store);
+    assert!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key))
+            .unwrap()
+            .recovery_key_displayed()
+    );
+    assert!(VaultStore::unlock(&path, Unlock::RecoveryKey(&first)).is_err());
+    assert!(VaultStore::unlock(&path, Unlock::RecoveryKey(&second)).is_err());
+    VaultStore::unlock(&path, Unlock::RecoveryKey(&third)).unwrap();
 }
