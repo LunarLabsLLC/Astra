@@ -36,7 +36,7 @@ Evidence tiers: **Emu** = measured on the API 35 emulator (software KeyMint). **
 | 3c | Biometric enrolment change (0 → 1 → 2 fingers) | `STRONG \| CREDENTIAL` keys survive, with the PIN and with the finger. A biometric-only key is invalidated | Emu + AOSP |
 | 3d | Lock screen removed | Every auth-bound key deleted; the Recovery Key still opens the vault | Emu |
 | 4 | Android 9 and 10 `BiometricPrompt` with device-credential fallback | No crypto-bound fallback before API 30; time-bound key only | Docs; Open |
-| 5 | One authentication for both unwraps | `CryptoObject`: no (1 prompt per cipher). Time-bound: yes | Emu |
+| 5 | One authentication for both unwraps | `CryptoObject`: no (1 prompt per cipher). Time-bound: yes, measured with the PIN | Emu |
 
 ## How it was run
 
@@ -163,16 +163,23 @@ No API 28 or 29 image was downloaded. The API 29 x86_64 image is a 657 MiB zip a
 - **Per-use keys are biometric-only.** `setUserAuthenticationParameters` is API 30. Before it, a per-use key, meaning the default or a validity of -1, "can only use biometric authentication … wrapping it into a BiometricPrompt.CryptoObject" [K1].
   - Such a key needs an enrolled biometric to be created (measured on API 35 with `legacy-per-use`).
   - With the default `setInvalidatedByBiometricEnrollment(true)`, such keys "are irreversibly invalidated when a new biometric is enrolled, or when all existing biometrics are deleted" [K1].
+- **Time-bound keys before API 30 are released by the lock screen.** The same page: keys "authorized to be used for a duration of time after a successful user authentication event can only use secure lock screen authentication … resolved by the user unlocking the secure lock screen … or by going through the confirm credential flow initiated by KeyguardManager.createConfirmDeviceCredentialIntent" [K1].
 - **Credential fallback on 28 and 29 exists only without crypto.**
   - Framework API 29: `BiometricPrompt.Builder.setDeviceCredentialAllowed` [F1].
   - AndroidX: the deprecated `setDeviceCredentialAllowed`, or `BIOMETRIC_WEAK | DEVICE_CREDENTIAL`. Below API 29 the library launches `createConfirmDeviceCredentialIntent` in a separate activity [X1].
   - None of these can carry a `CryptoObject`.
 
-**Answer.** On Android 9 and 10, a DWK with a screen-lock fallback can only be a time-bound key: `setUserAuthenticationValidityDurationSeconds(N > 0)`, `authType=3` (measured on API 35 as `legacy-timed`), unlocked after a prompt without crypto that allows the device credential. A per-use `CryptoObject` key on those versions would be biometric-only. Adding a finger would destroy it, which breaks Amendment A item 5.
+**Answer.** On Android 9 and 10 there is no single key that both biometrics and the screen lock release, per operation, without being destroyed by an enrolment change.
+
+- A per-use `CryptoObject` key there is biometric-only. Adding a finger would destroy it, which breaks Amendment A item 5.
+- A time-bound key (`setUserAuthenticationValidityDurationSeconds(N > 0)`, which reports `authType=3` on API 35 as `legacy-timed`) survives enrolment changes. The documented way to release it is the screen lock: a keyguard unlock or `createConfirmDeviceCredentialIntent`.
+- Whether a biometric success in a prompt without crypto also releases it on API 28 and 29 is **Open**.
+
+So the documented Android 9 and 10 path is a time-bound DWK released by the screen-lock confirmation. A fingerprint there would be a convenience that may not release the key.
 
 Open questions, needing an API 28 or 29 device or image:
 
-- Whether the prompt behaves as documented.
+- Whether the prompt behaves as documented, and whether a Class 3 fingerprint in a prompt without crypto releases a time-bound key.
 - Whether a Class 2 biometric success authorises a time-bound key. Expected not: Keystore auth tokens come from Class 3 biometrics and the credential. Not verified.
 - Whether `KeyguardManager.createConfirmDeviceCredentialIntent` alone is a usable "Use my screen lock only" path there.
 
@@ -197,7 +204,7 @@ Evidence: [`b3_prompts.txt`](evidence/b3_prompts.txt)
 | per-use, `CryptoObject` per call | create | 2 | 2 | 4 | 12.1 s |
 | per-use, `CryptoObject` per call | unlock | 0 | 2 | 2 | 6.0 s |
 | credential-only, `CryptoObject` per call | create / unlock | 2 / 0 | 2 / 2 | 4 / 2 | 12.2 s / 6.0 s |
-| time-bound 10 s, one prompt without crypto first | create + unlock | 2 | 4 | 1 | 0.04 s after the prompt |
+| time-bound 10 s, one prompt without crypto first (PIN; fingerprint not measured) | create + unlock | 2 | 4 | 1 | 0.04 s after the prompt |
 | time-bound, 11 s later | unlock | 0 | 1 | 0 | `DeviceKey(Unavailable)` from `UserNotAuthenticatedException` |
 | time-bound, after a new prompt | unlock | 0 | 2 | 1 | ok |
 
@@ -208,7 +215,7 @@ Evidence: [`b3_prompts.txt`](evidence/b3_prompts.txt)
 - Unlock is 1 prompt.
 - Create and enrol are 2 prompts: wrap, then the round-trip check. They would be 1 if the round-trip check were dropped or done in software, which is a separate decision.
 
-A time-bound key gets to one prompt with no core change. It is weaker in two measured ways: anything in the app process can use the key during the window, and a keyguard unlock opens the window too. Use it only on Android 9 and 10, where it is the only way to offer a fallback (item 4), with the shortest window that covers one unlock.
+A time-bound key gets to one prompt with no core change. It was measured with the PIN only: releasing it with a fingerprint was not measured, on API 35 or below. It is weaker in two measured ways: anything in the app process can use the key during the window, and a keyguard unlock opens the window too. Use it only on Android 9 and 10, where it is the only way to offer a fallback (item 4), with the shortest window that covers one unlock.
 
 ## Required changes
 
@@ -219,7 +226,7 @@ A time-bound key gets to one prompt with no core change. It is weaker in two mea
 3. **Removing the lock screen deletes the DWK.** The Recovery Key or the master password then opens the vault, followed by re-enrolment. Add this to the threat model's availability notes, and to design item 28 as a cause of "the key is missing".
 4. **Label:** from `KeyInfo.getSecurityLevel()` on API 31 and later, and `isInsideSecureHardware()` on API 28 to 30. `UNKNOWN_SECURE` and `UNKNOWN` read "Software". Never use `FEATURE_HARDWARE_KEYSTORE`, which is true on the software emulator. Show "StrongBox" only when `setIsStrongBoxBacked(true)` succeeded and `KeyInfo` says `STRONGBOX`.
 5. **"Use my screen lock only" on Android 11 and later:** a `(0, AUTH_DEVICE_CREDENTIAL)` key with a `DEVICE_CREDENTIAL` prompt and a `CryptoObject`. Measured working, so design item 15 is unblocked for Android 11 and later.
-6. **Amendment A item 5, Android 9 and 10:** a time-bound key (`setUserAuthenticationValidityDurationSeconds(N > 0)`) with a prompt that allows the device credential and carries no crypto. Never a biometric-only per-use key. "Use my screen lock only" stays hidden. This rests on Docs; confirm on an API 28 or 29 device before release.
+6. **Amendment A item 5, Android 9 and 10:** a time-bound key (`setUserAuthenticationValidityDurationSeconds(N > 0)`), released by the screen-lock confirmation (`createConfirmDeviceCredentialIntent`, or the AndroidX credential fallback that uses it). Never a biometric-only per-use key. The docs say only the secure lock screen releases such a key, so offering a fingerprint there needs a measurement first. "Use my screen lock only" stays hidden. This rests on Docs; confirm on an API 28 or 29 device before release.
 
 ### Core and FFI
 
@@ -240,10 +247,11 @@ A time-bound key gets to one prompt with no core change. It is weaker in two mea
 | --- | --- | --- |
 | `~/Android/Sdk/ndk/30.0.16248370` (NDK r30, via `sdkmanager`) | 2.3 GB | `~/Android/Sdk/cmdline-tools/latest/bin/sdkmanager --uninstall "ndk;30.0.16248370"` |
 | rustup target `x86_64-linux-android` for 1.99.1 | 145 MiB | `rustup target remove --toolchain 1.99.1 x86_64-linux-android` |
-| `/tmp/android-luna/netsimd/` logs from the emulator's `netsimd` | < 1 MB | `rm -r /tmp/android-luna/netsimd` once no emulator is running |
+| `netsimd` process (PID 4115828), started by this spike's emulator at 23:36 | | Still running: another session's `halo_phone` emulator, started at 23:50, holds open connections to it, and killing it would cut that emulator's virtual network. Stop it with `kill 4115828` after `halo_phone` exits |
+| `/tmp/android-luna/netsimd/` logs from that `netsimd` | < 1 MB | `rm -r /tmp/android-luna/netsimd` once no emulator is running |
 
-- The AVD, the Gradle home, the Android user home and the build output were in scratch or `~/.cache` and were deleted.
-- `~/.android` and `~/.gradle` were not written by this spike. Changes in `~/.android` at 23:50 came from another session's `halo_phone` emulator on port 5554.
+- The AVD (`~/.cache/astra-keystore-spike-avd`) was deleted with `avdmanager delete avd`. The Gradle home, the Android user home, the cargo target dir and the spike's `build/` and `.gradle/` were in scratch or the worktree and were deleted after the push.
+- `~/.android` and `~/.gradle` were compared with snapshots. In `~/.android`, the only changes, at 23:50, came from the `halo_phone` emulator on port 5554. New files in `~/.gradle` belong to a HaloAndroid build (Gradle 9.9.3). This spike used Gradle 9.9.0 with its own Gradle home.
 - No cmake was installed; nothing in the build needed it.
 
 ## Sources
