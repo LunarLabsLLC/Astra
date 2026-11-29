@@ -213,3 +213,9 @@ input::placeholder{color:var(--text-tertiary)}
 .cd.jump{transition:none}
 .ptitle h2{font:inherit}
 .meta dd.flag{color:var(--warning)}
+input:focus-visible,select:focus-visible{outline:0}
+input[type="search"]{appearance:none}
+input[type="search"]::-webkit-search-cancel-button,input[type="search"]::-webkit-search-decoration{-webkit-appearance:none;appearance:none}
+.dfield input{width:100%}
+.two>span{min-width:0}
+.pbody{overflow-x:hidden}
