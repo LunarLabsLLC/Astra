@@ -31,6 +31,14 @@ const COMMANDS: &[&str] = &[
     "keep_running",
     "shortcut",
     "copy_command",
+    "replace_master_password",
+    "delete_forever",
+    "move_entry",
+    "reorder",
+    "create_folder",
+    "rename_folder",
+    "delete_folder",
+    "version",
     "e2e_report",
 ];
 

@@ -5,8 +5,8 @@ use tauri::{AppHandle, State};
 use zeroize::Zeroizing;
 
 use crate::app::view::{
-    AccountEdit, Addition, Code, EntryRef, EntryRow, Filter, Library, NewAccount, Protection,
-    SetupPreview, Status,
+    AccountEdit, Addition, Code, Direction, EntryRef, EntryRow, Filter, Library, NewAccount, Place,
+    Protection, SetupPreview, Status,
 };
 use crate::app::{Desktop, Settings, Theme, UiError};
 
@@ -112,6 +112,15 @@ pub async fn set_master_password(
 }
 
 #[tauri::command]
+pub async fn replace_master_password(desktop: Shared<'_>, password: String) -> Reply<()> {
+    let password = Zeroizing::new(password);
+    run(&desktop, move |desktop| {
+        desktop.replace_master_password(password)
+    })
+    .await
+}
+
+#[tauri::command]
 pub fn lock(app: AppHandle) {
     super::lock(&app);
 }
@@ -183,6 +192,76 @@ pub async fn move_to_trash(desktop: Shared<'_>, entry: EntryRef) -> Reply<()> {
 #[tauri::command]
 pub async fn restore(desktop: Shared<'_>, entry: EntryRef) -> Reply<()> {
     run(&desktop, move |desktop| desktop.restore(&entry)).await
+}
+
+#[tauri::command]
+pub async fn delete_forever(desktop: Shared<'_>, entries: Vec<EntryRef>) -> Reply<()> {
+    run(&desktop, move |desktop| desktop.delete_forever(&entries)).await
+}
+
+#[tauri::command]
+pub async fn move_entry(
+    desktop: Shared<'_>,
+    entry: EntryRef,
+    vault: String,
+    folder: Option<String>,
+) -> Reply<Place> {
+    run(&desktop, move |desktop| {
+        desktop.move_entry(&entry, &vault, folder.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn reorder(
+    desktop: Shared<'_>,
+    entry: EntryRef,
+    filter: Filter,
+    direction: Direction,
+) -> Reply<()> {
+    run(&desktop, move |desktop| {
+        desktop.reorder(&entry, &filter, direction)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn create_folder(
+    desktop: Shared<'_>,
+    vault: String,
+    name: String,
+    parent: Option<String>,
+) -> Reply<String> {
+    run(&desktop, move |desktop| {
+        desktop.create_folder(&vault, &name, parent.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rename_folder(
+    desktop: Shared<'_>,
+    vault: String,
+    folder: String,
+    name: String,
+) -> Reply<()> {
+    run(&desktop, move |desktop| {
+        desktop.rename_folder(&vault, &folder, &name)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_folder(desktop: Shared<'_>, vault: String, folder: String) -> Reply<()> {
+    run(&desktop, move |desktop| {
+        desktop.delete_folder(&vault, &folder)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
 }
 
 #[tauri::command]

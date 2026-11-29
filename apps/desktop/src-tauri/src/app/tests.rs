@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use zeroize::Zeroizing;
 
-use super::view::{AccountEdit, Addition, EntryRef, Filter, NewAccount, Protection};
+use super::view::{AccountEdit, Addition, Direction, EntryRef, Filter, NewAccount, Protection};
 use super::{Clipboard, Desktop, DeviceKey, Keystore, KeystoreError, Theme, UiError};
 
 const PASSWORD: &str = "correct horse battery staple twice";
@@ -927,4 +927,310 @@ fn a_failed_recovery_key_leaves_no_vault_and_no_keyring_item() {
         fixture.desktop.create_vault(password()).unwrap();
         assert!(fixture.desktop.status().unwrap().recovery_pending);
     }
+}
+
+const NEW_PASSWORD: &str = "amber orchard signal gently 77";
+
+fn saved_recovery_key(desktop: &Desktop) -> String {
+    let groups = desktop.take_recovery_key().unwrap().unwrap();
+    desktop.finish_recovery_key(true).unwrap();
+    groups.join("-")
+}
+
+fn titles(desktop: &Desktop, filter: &Filter) -> Vec<String> {
+    desktop
+        .entries(filter)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.issuer.unwrap_or(row.account))
+        .collect()
+}
+
+#[test]
+fn a_forgotten_master_password_is_replaced_after_a_recovery_key_unlock() {
+    for keyring in [true, false] {
+        let fixture = fixture(keyring);
+        fixture.desktop.create_vault(password()).unwrap();
+        let recovery_key = saved_recovery_key(&fixture.desktop);
+        assert_eq!(
+            fixture
+                .desktop
+                .replace_master_password(Zeroizing::new(NEW_PASSWORD.to_owned())),
+            Err(UiError::CredentialRequired)
+        );
+        fixture.desktop.lock();
+        fixture
+            .desktop
+            .unlock_with_recovery_key(&recovery_key)
+            .unwrap();
+        assert_eq!(
+            fixture
+                .desktop
+                .replace_master_password(Zeroizing::new("short".to_owned())),
+            Err(UiError::WeakPassword)
+        );
+        fixture
+            .desktop
+            .replace_master_password(Zeroizing::new(NEW_PASSWORD.to_owned()))
+            .unwrap();
+        assert_eq!(
+            fixture
+                .desktop
+                .replace_master_password(Zeroizing::new(NEW_PASSWORD.to_owned())),
+            Err(UiError::CredentialRequired)
+        );
+        fixture.desktop.lock();
+        assert_eq!(
+            fixture.desktop.unlock(password()),
+            Err(UiError::WrongPassword)
+        );
+        let protection = fixture
+            .desktop
+            .unlock(Some(Zeroizing::new(NEW_PASSWORD.to_owned())))
+            .unwrap();
+        assert_eq!(protection == Protection::DesktopKeyring, keyring);
+    }
+}
+
+#[test]
+fn the_recovery_unlock_allowance_ends_at_the_first_other_write_and_at_lock() {
+    let fixture = fixture(false);
+    fixture.desktop.create_vault(password()).unwrap();
+    let recovery_key = saved_recovery_key(&fixture.desktop);
+    fixture.desktop.lock();
+    fixture
+        .desktop
+        .unlock_with_recovery_key(&recovery_key)
+        .unwrap();
+    add(&fixture.desktop, SECRET, "GitHub", "mira");
+    assert_eq!(
+        fixture
+            .desktop
+            .replace_master_password(Zeroizing::new(NEW_PASSWORD.to_owned())),
+        Err(UiError::CredentialRequired)
+    );
+    fixture.desktop.lock();
+    fixture.desktop.unlock(password()).unwrap();
+    assert_eq!(
+        fixture
+            .desktop
+            .replace_master_password(Zeroizing::new(NEW_PASSWORD.to_owned())),
+        Err(UiError::CredentialRequired)
+    );
+}
+
+#[test]
+fn while_unlocked_the_saved_flag_comes_from_the_store_not_the_file() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    assert!(!fixture.desktop.status().unwrap().recovery_key_saved);
+    saved_recovery_key(&fixture.desktop);
+    assert!(fixture.desktop.status().unwrap().recovery_key_saved);
+    let skipped = fixture_with(fixture.keystore.clone());
+    skipped.desktop.create_vault(None).unwrap();
+    skipped.desktop.finish_recovery_key(false).unwrap();
+    assert!(!skipped.desktop.status().unwrap().recovery_key_saved);
+}
+
+#[test]
+fn delete_forever_takes_only_accounts_in_trash_and_all_of_them_together() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    let github = added_ref(&add(&fixture.desktop, SECRET, "GitHub", "mira"));
+    let gitlab = added_ref(&add(&fixture.desktop, "GEZDGNBVGY3TQOJQ", "GitLab", "mira"));
+    fixture.desktop.move_to_trash(&entry(&github)).unwrap();
+    let trash = fixture.desktop.entries(&Filter::Trash).unwrap();
+    assert!(trash[0].trashed_at.is_some());
+    assert!(
+        fixture.desktop.entries(&Filter::All).unwrap()[0]
+            .trashed_at
+            .is_none()
+    );
+    assert_eq!(
+        fixture
+            .desktop
+            .delete_forever(&[entry(&github), entry(&gitlab)]),
+        Err(UiError::NotFound)
+    );
+    assert_eq!(fixture.desktop.library().unwrap().trash, 1);
+    assert_eq!(fixture.desktop.delete_forever(&[]), Err(UiError::NotFound));
+    fixture.desktop.delete_forever(&[entry(&github)]).unwrap();
+    let library = fixture.desktop.library().unwrap();
+    assert_eq!((library.trash, library.all), (0, 1));
+    assert_eq!(
+        fixture.desktop.restore(&entry(&github)),
+        Err(UiError::NotFound)
+    );
+}
+
+#[test]
+fn an_account_moves_to_a_folder_or_another_vault_and_keeps_its_shown_counter_code() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    let vault = personal(&fixture.desktop);
+    let folder = fixture
+        .desktop
+        .create_folder(&vault, "  Dev tools ", None)
+        .unwrap();
+    let other = fixture
+        .desktop
+        .with(|session| Ok(super::hex(&session.store.create_vault("Calder Works")?.0)))
+        .unwrap();
+    let bank = added_ref(&add(
+        &fixture.desktop,
+        "otpauth://hotp/Bank:mira?secret=GEZDGNBVGY3TQOJQGEZA&counter=0&issuer=Bank",
+        "Bank",
+        "mira",
+    ));
+    let moved = fixture
+        .desktop
+        .move_entry(&entry(&bank), &vault, Some(&folder))
+        .unwrap();
+    assert_eq!(moved.place, "Personal › Dev tools");
+    assert_eq!((moved.vault.clone(), moved.id.clone()), bank);
+    fixture.desktop.next_code(&entry(&bank)).unwrap();
+    let shown = fixture.desktop.codes(&[entry(&bank)]).unwrap()[0].clone();
+    let moved = fixture
+        .desktop
+        .move_entry(&entry(&bank), &other, None)
+        .unwrap();
+    assert_eq!(moved.place, "Calder Works");
+    let moved = (moved.vault, moved.id);
+    assert_eq!(fixture.desktop.codes(&[entry(&moved)]).unwrap()[0], shown);
+    assert_eq!(
+        fixture.desktop.codes(&[entry(&bank)]),
+        Err(UiError::NotFound)
+    );
+    assert_eq!(
+        fixture
+            .desktop
+            .move_entry(&entry(&moved), &vault, Some(&"00".repeat(16))),
+        Err(UiError::NotFound)
+    );
+}
+
+#[test]
+fn move_up_and_down_follow_the_visible_list_and_stop_at_its_ends() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    let a = added_ref(&add(&fixture.desktop, SECRET, "Alpha", "mira"));
+    let b = added_ref(&add(&fixture.desktop, "GEZDGNBVGY3TQOJQ", "Bravo", "mira"));
+    let c = added_ref(&add(
+        &fixture.desktop,
+        "GEZDGNBVGY3TQOJQGEZA",
+        "Charlie",
+        "mira",
+    ));
+    let order = |filter: &Filter| titles(&fixture.desktop, filter);
+    fixture
+        .desktop
+        .reorder(&entry(&c), &Filter::All, Direction::Up)
+        .unwrap();
+    assert_eq!(order(&Filter::All), ["Alpha", "Charlie", "Bravo"]);
+    fixture
+        .desktop
+        .reorder(&entry(&a), &Filter::All, Direction::Up)
+        .unwrap();
+    fixture
+        .desktop
+        .reorder(&entry(&b), &Filter::All, Direction::Down)
+        .unwrap();
+    assert_eq!(order(&Filter::All), ["Alpha", "Charlie", "Bravo"]);
+    fixture
+        .desktop
+        .reorder(&entry(&a), &Filter::All, Direction::Down)
+        .unwrap();
+    assert_eq!(order(&Filter::All), ["Charlie", "Alpha", "Bravo"]);
+    let vault = personal(&fixture.desktop);
+    let folder = fixture.desktop.create_folder(&vault, "Dev", None).unwrap();
+    for pair in [&a, &c] {
+        fixture
+            .desktop
+            .move_entry(&entry(pair), &vault, Some(&folder))
+            .unwrap();
+    }
+    let in_folder = Filter::Folder {
+        vault: vault.clone(),
+        folder,
+    };
+    assert_eq!(order(&in_folder), ["Charlie", "Alpha"]);
+    fixture
+        .desktop
+        .reorder(&entry(&a), &in_folder, Direction::Up)
+        .unwrap();
+    assert_eq!(order(&in_folder), ["Alpha", "Charlie"]);
+    for pair in [&a, &b] {
+        fixture.desktop.set_favourite(&entry(pair), true).unwrap();
+    }
+    fixture
+        .desktop
+        .reorder(&entry(&b), &Filter::Favourites, Direction::Up)
+        .unwrap();
+    assert_eq!(order(&Filter::Favourites), ["Bravo", "Alpha"]);
+    assert_eq!(
+        fixture
+            .desktop
+            .reorder(&entry(&c), &Filter::Favourites, Direction::Up),
+        Err(UiError::NotFound)
+    );
+}
+
+#[test]
+fn folders_are_made_renamed_and_deleted_without_losing_an_account() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    let vault = personal(&fixture.desktop);
+    assert_eq!(
+        fixture.desktop.create_folder(&vault, "   ", None),
+        Err(UiError::InvalidName)
+    );
+    assert_eq!(
+        fixture.desktop.create_folder(&vault, "a\u{202e}b", None),
+        Err(UiError::InvalidName)
+    );
+    let folder = fixture
+        .desktop
+        .create_folder(&vault, "Engineering", None)
+        .unwrap();
+    let child = fixture
+        .desktop
+        .create_folder(&vault, "CI", Some(&folder))
+        .unwrap();
+    assert!(
+        fixture
+            .desktop
+            .create_folder(&vault, "Deeper", Some(&child))
+            .is_err()
+    );
+    fixture
+        .desktop
+        .rename_folder(&vault, &folder, "Engineers")
+        .unwrap();
+    let github = added_ref(&add(&fixture.desktop, SECRET, "GitHub", "mira"));
+    fixture
+        .desktop
+        .move_entry(&entry(&github), &vault, Some(&folder))
+        .unwrap();
+    let folders = fixture.desktop.library().unwrap().vaults[0].folders.clone();
+    assert_eq!(folders[0].name, "Engineers");
+    assert_eq!(folders[0].count, 1);
+    fixture.desktop.delete_folder(&vault, &folder).unwrap();
+    let library = fixture.desktop.library().unwrap();
+    assert_eq!(library.all, 1);
+    assert_eq!(library.trash, 0);
+    let folders = &library.vaults[0].folders;
+    assert_eq!(folders.len(), 1);
+    assert_eq!(
+        (folders[0].id.clone(), folders[0].parent.clone()),
+        (child, None)
+    );
+    let rows = fixture.desktop.entries(&Filter::All).unwrap();
+    assert_eq!(
+        (rows[0].folder.clone(), rows[0].folder_name.clone()),
+        (None, None)
+    );
+    assert_eq!(
+        fixture.desktop.delete_folder(&vault, &folder),
+        Err(UiError::NotFound)
+    );
 }

@@ -40,6 +40,14 @@ macro_rules! commands {
             shell::ipc::keep_running,
             shell::ipc::shortcut,
             shell::ipc::copy_command,
+            shell::ipc::replace_master_password,
+            shell::ipc::delete_forever,
+            shell::ipc::move_entry,
+            shell::ipc::reorder,
+            shell::ipc::create_folder,
+            shell::ipc::rename_folder,
+            shell::ipc::delete_folder,
+            shell::ipc::version,
             $($extra),*
         ]
     };
