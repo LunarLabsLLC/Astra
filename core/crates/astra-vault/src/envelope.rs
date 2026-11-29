@@ -69,14 +69,21 @@ impl Envelope {
         nonce: Nonce,
         plaintext: &[u8],
     ) -> Result<Self, EnvelopeError> {
+        if plaintext.len() > MAX_ENVELOPE_LEN {
+            return Err(EnvelopeError::TooLarge);
+        }
         let suite = Suite::One;
         let ciphertext = astra_crypto::encrypt(key, &nonce, &aad(suite, &kid, context), plaintext)?;
-        Ok(Self {
+        let envelope = Self {
             suite,
             kid,
             nonce,
             ciphertext,
-        })
+        };
+        if envelope.to_cbor().len() > MAX_ENVELOPE_LEN {
+            return Err(EnvelopeError::TooLarge);
+        }
+        Ok(envelope)
     }
 
     pub fn open(&self, key: &SubKey, context: &RecordContext) -> Result<Plaintext, EnvelopeError> {
@@ -322,6 +329,40 @@ mod tests {
     fn oversized_input_is_rejected_before_parsing() {
         assert_eq!(
             Envelope::from_cbor(&vec![0u8; MAX_ENVELOPE_LEN + 1]).err(),
+            Some(EnvelopeError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn sealing_accepts_exactly_the_size_limit_and_nothing_larger() {
+        let key = SymmetricKey::generate().unwrap().derive(Purpose::Item);
+        let context = RecordContext {
+            vault_id: VaultId([1; ID_LEN]),
+            item_id: ItemId([2; ID_LEN]),
+            item_version: 1,
+        };
+        let kid = KeyId([3; ID_LEN]);
+        let probe = 1 << 16;
+        let overhead = Envelope::seal(&key, kid, &context, &vec![0; probe])
+            .unwrap()
+            .to_cbor()
+            .len()
+            - probe;
+        let largest = vec![0x5a; MAX_ENVELOPE_LEN - overhead];
+        let envelope = Envelope::seal(&key, kid, &context, &largest).unwrap();
+        let bytes = envelope.to_cbor();
+        assert_eq!(bytes.len(), MAX_ENVELOPE_LEN);
+        let decoded = Envelope::from_cbor(&bytes).unwrap();
+        assert_eq!(
+            decoded.open(&key, &context).unwrap().as_bytes(),
+            largest.as_slice()
+        );
+        assert_eq!(
+            Envelope::seal(&key, kid, &context, &vec![0; largest.len() + 1]).err(),
+            Some(EnvelopeError::TooLarge)
+        );
+        assert_eq!(
+            Envelope::seal(&key, kid, &context, &vec![0; MAX_ENVELOPE_LEN + 1]).err(),
             Some(EnvelopeError::TooLarge)
         );
     }
