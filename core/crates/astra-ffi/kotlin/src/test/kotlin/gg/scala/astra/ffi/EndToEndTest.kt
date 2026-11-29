@@ -15,6 +15,10 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+/**
+ * @author Luna
+ * @date 2026-11-28
+ */
 class SoftwareDeviceKey : WrappingKey {
     private val random = SecureRandom()
     private val secret = SecretKeySpec(ByteArray(32).also(random::nextBytes), "AES")
@@ -51,6 +55,10 @@ class SoftwareDeviceKey : WrappingKey {
     }
 }
 
+/**
+ * @author Luna
+ * @date 2026-11-28
+ */
 class EndToEndTest {
     private val directory = Files.createTempDirectory("astra-ffi-kotlin")
     private val seed = "kotlin binding test seed 0123".toByteArray()
