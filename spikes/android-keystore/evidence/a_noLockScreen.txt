@@ -1,35 +1,35 @@
 # a_noLockScreen
-23:38:13.157 device: sdk=35 release=15 fingerprint=Android/sdk_phone64_x86_64/emu64x:15/AE3A.240806.019/12368160:userdebug/test-keys
-23:38:13.170 device: model=Android SDK built for x86_64 hardware=ranchu qemu=11
-23:38:13.171 feature: strongbox=false hardwareKeystore=true fingerprint=true
-23:38:13.171 keyguard: deviceSecure=false keyguardSecure=false
-23:38:13.172 canAuthenticate: strong=11 credential=11 strongOrCredential=11
-23:38:13.262 keymint:   [45	android.hardware.security.keymint.IKeyMintDevice/default: [], 46	android.hardware.security.keymint.IRemotelyProvisionedComponent/default: [android.hardware.security.keymint.IRemotelyProvisionedComponent]]
-23:38:13.263 strongbox key: android.security.keystore.StrongBoxUnavailableException(Failed to generate key) <- android.security.KeyStoreException(No StrongBox available)
-23:38:13.300 attestation: ok attestationVersion=300 attestationSecurityLevel=0 keyMintVersion=300 keyMintSecurityLevel=0 chainLength=3 root="O=Google Test LLC,CN=Droid Unregistered Device CA" rootSpkiSha256=f1e64aa47af6199aa5845c630fa691fbfce3a571697e7c464a456e0beae7ad1f
-23:38:13.302 auth-bound key without lock screen: per-use: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: Secure lock screen must be enabled to create keys requiring user authentication) <- java.lang.IllegalStateException(Secure lock screen must be enabled to create keys requiring user authentication)
-23:38:13.302 auth-bound key without lock screen: per-use-keep: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: Secure lock screen must be enabled to create keys requiring user authentication) <- java.lang.IllegalStateException(Secure lock screen must be enabled to create keys requiring user authentication)
-23:38:13.303 auth-bound key without lock screen: timed: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: Secure lock screen must be enabled to create keys requiring user authentication) <- java.lang.IllegalStateException(Secure lock screen must be enabled to create keys requiring user authentication)
-23:38:13.303 auth-bound key without lock screen: credential-only: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: Secure lock screen must be enabled to create keys requiring user authentication) <- java.lang.IllegalStateException(Secure lock screen must be enabled to create keys requiring user authentication)
-23:38:13.304 auth-bound key without lock screen: biometric-only: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: At least one biometric must be enrolled to create keys requiring user authentication for every use) <- java.lang.IllegalStateException(At least one biometric must be enrolled to create keys requiring user authentication for every use)
-23:38:13.304 auth-bound key without lock screen: legacy-timed: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: Secure lock screen must be enabled to create keys requiring user authentication) <- java.lang.IllegalStateException(Secure lock screen must be enabled to create keys requiring user authentication)
-23:38:13.305 auth-bound key without lock screen: legacy-per-use: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: At least one biometric must be enrolled to create keys requiring user authentication for every use) <- java.lang.IllegalStateException(At least one biometric must be enrolled to create keys requiring user authentication for every use)
-23:38:13.308 plain keyInfo: securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=false authType=0 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false mapped=SOFTWARE
-23:38:13.371 plain create: ok wraps=2 unwraps=2 prompts=0 ms=22 keyError=null
-23:38:13.377 plain add: ok wraps=0 unwraps=0 prompts=0 ms=2 keyError=null
-23:38:13.380 plain deviceProtection=SOFTWARE
-23:38:13.385 plain unlock with another keystore key: gg.scala.astra.ffi.AstraException$DeviceKey(reason=gg.scala.astra.ffi.DeviceKeyException$Failed: ) wraps=0 unwraps=1 prompts=0 ms=3 keyError=javax.crypto.AEADBadTagException(null) <- android.security.KeyStoreException(Signature/MAC verification failed (internal Keystore code: -30 message: system/security/keystore2/src/operation.rs:847: KeystoreOperation::finish
-23:38:13.385 
-23:38:13.385 Caused by:
-23:38:13.385     0: system/security/keystore2/src/operation.rs:428: Finish failed.
-23:38:13.385     1: Error::Km(r#VERIFICATION_FAILED)))
-23:38:13.391 plain deviceProtection=SOFTWARE needsDeviceEnrolment=false
-23:38:13.391 plain unlock: ok wraps=0 unwraps=2 prompts=0 ms=6 keyError=null
-23:38:13.393 plain recovery key unlock: ok wraps=0 unwraps=0 prompts=0 ms=2 keyError=null
-23:38:13.401 plain enrol device: ok wraps=2 unwraps=2 prompts=0 ms=8 keyError=null
-23:38:13.402 plain replace recovery key with the device key (level SOFTWARE): gg.scala.astra.ffi.AstraException$CredentialTooWeak()
-23:38:13.407 plain deviceProtection=SOFTWARE needsDeviceEnrolment=false
-23:38:13.407 plain unlock: ok wraps=0 unwraps=2 prompts=0 ms=5 keyError=null
-23:38:13.421 protectionLevel throws: core deviceProtection=SOFTWARE
+23:51:50.799 device: sdk=35 release=15 fingerprint=Android/sdk_phone64_x86_64/emu64x:15/AE3A.240806.019/12368160:userdebug/test-keys
+23:51:51.044 device: model=Android SDK built for x86_64 hardware=ranchu qemu=11
+23:51:51.045 feature: strongbox=false hardwareKeystore=true fingerprint=true
+23:51:51.046 keyguard: deviceSecure=false keyguardSecure=false
+23:51:51.106 canAuthenticate: strong=11 credential=11 strongOrCredential=11
+23:51:51.829 keymint:   [45	android.hardware.security.keymint.IKeyMintDevice/default: [], 46	android.hardware.security.keymint.IRemotelyProvisionedComponent/default: [android.hardware.security.keymint.IRemotelyProvisionedComponent]]
+23:51:51.888 strongbox key: android.security.keystore.StrongBoxUnavailableException(Failed to generate key) <- android.security.KeyStoreException(No StrongBox available)
+23:51:52.492 attestation: ok attestationVersion=300 attestationSecurityLevel=0 keyMintVersion=300 keyMintSecurityLevel=0 chainLength=3 root="O=Google Test LLC,CN=Droid Unregistered Device CA" rootSpkiSha256=f1e64aa47af6199aa5845c630fa691fbfce3a571697e7c464a456e0beae7ad1f
+23:51:52.525 auth-bound key without lock screen: per-use: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: Secure lock screen must be enabled to create keys requiring user authentication) <- java.lang.IllegalStateException(Secure lock screen must be enabled to create keys requiring user authentication)
+23:51:52.527 auth-bound key without lock screen: per-use-keep: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: Secure lock screen must be enabled to create keys requiring user authentication) <- java.lang.IllegalStateException(Secure lock screen must be enabled to create keys requiring user authentication)
+23:51:52.529 auth-bound key without lock screen: timed: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: Secure lock screen must be enabled to create keys requiring user authentication) <- java.lang.IllegalStateException(Secure lock screen must be enabled to create keys requiring user authentication)
+23:51:52.531 auth-bound key without lock screen: credential-only: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: Secure lock screen must be enabled to create keys requiring user authentication) <- java.lang.IllegalStateException(Secure lock screen must be enabled to create keys requiring user authentication)
+23:51:52.537 auth-bound key without lock screen: biometric-only: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: At least one biometric must be enrolled to create keys requiring user authentication for every use) <- java.lang.IllegalStateException(At least one biometric must be enrolled to create keys requiring user authentication for every use)
+23:51:52.539 auth-bound key without lock screen: legacy-timed: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: Secure lock screen must be enabled to create keys requiring user authentication) <- java.lang.IllegalStateException(Secure lock screen must be enabled to create keys requiring user authentication)
+23:51:52.540 auth-bound key without lock screen: legacy-per-use: java.security.InvalidAlgorithmParameterException(java.lang.IllegalStateException: At least one biometric must be enrolled to create keys requiring user authentication for every use) <- java.lang.IllegalStateException(At least one biometric must be enrolled to create keys requiring user authentication for every use)
+23:51:52.594 plain keyInfo: securityLevel=0 insideSecureHardware=false origin=1 size=256 authRequired=false authType=0 authTimeout=0 authEnforcedBySecureHardware=false invalidatedByBiometricEnrollment=false mapped=SOFTWARE
+23:51:53.097 plain create: ok wraps=2 unwraps=2 prompts=0 ms=305 keyError=null
+23:51:53.142 plain add: ok wraps=0 unwraps=0 prompts=0 ms=6 keyError=null
+23:51:53.156 plain deviceProtection=SOFTWARE
+23:51:53.210 plain unlock with another keystore key: gg.scala.astra.ffi.AstraException$DeviceKey(reason=gg.scala.astra.ffi.DeviceKeyException$Failed: ) wraps=0 unwraps=1 prompts=0 ms=18 keyError=javax.crypto.AEADBadTagException(null) <- android.security.KeyStoreException(Signature/MAC verification failed (internal Keystore code: -30 message: system/security/keystore2/src/operation.rs:847: KeystoreOperation::finish
+23:51:53.210 
+23:51:53.210 Caused by:
+23:51:53.210     0: system/security/keystore2/src/operation.rs:428: Finish failed.
+23:51:53.210     1: Error::Km(r#VERIFICATION_FAILED)))
+23:51:53.264 plain deviceProtection=SOFTWARE needsDeviceEnrolment=false
+23:51:53.265 plain unlock: ok wraps=0 unwraps=2 prompts=0 ms=53 keyError=null
+23:51:53.270 plain recovery key unlock: ok wraps=0 unwraps=0 prompts=0 ms=5 keyError=null
+23:51:53.310 plain enrol device: ok wraps=2 unwraps=2 prompts=0 ms=39 keyError=null
+23:51:53.312 plain replace recovery key with the device key (level SOFTWARE): gg.scala.astra.ffi.AstraException$CredentialTooWeak()
+23:51:53.323 plain deviceProtection=SOFTWARE needsDeviceEnrolment=false
+23:51:53.323 plain unlock: ok wraps=0 unwraps=2 prompts=0 ms=11 keyError=null
+23:51:53.465 protectionLevel throws: core deviceProtection=SOFTWARE
 
 OK (1 test)
