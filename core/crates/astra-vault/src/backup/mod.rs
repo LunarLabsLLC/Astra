@@ -448,15 +448,15 @@ impl VaultStore {
                 .to_owned();
             let folder_name = |folder: Option<ItemId>| {
                 let folder = folder?;
-                backup
-                    .folders
-                    .iter()
-                    .find(|(id, _)| *id == folder)
-                    .map(|(_, folder)| folder.name())
+                existing
+                    .and_then(|state| state.folders.get(&folder))
+                    .map(|sealed| sealed.value.name())
                     .or_else(|| {
-                        existing
-                            .and_then(|state| state.folders.get(&folder))
-                            .map(|sealed| sealed.value.name())
+                        backup
+                            .folders
+                            .iter()
+                            .find(|(id, _)| *id == folder)
+                            .map(|(_, folder)| folder.name())
                     })
                     .map(str::to_owned)
             };

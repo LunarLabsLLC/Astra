@@ -460,3 +460,40 @@ fn a_pair_kept_on_purpose_restores_as_a_pair() {
         2
     );
 }
+
+#[test]
+fn a_preview_names_the_folder_as_it_is_called_here_now() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(
+        &directory.path("vault.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    let personal = store.personal_vault();
+    let folder = store.create_folder(personal, "Work", None).unwrap();
+    let item = added(
+        store
+            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .unwrap(),
+    );
+    store
+        .edit_entry(personal, item, EntryEdit::Folder(Some(folder)))
+        .unwrap();
+    store.rename_vault(personal, "Mine").unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    let contents =
+        BackupFile::from_bytes(&store.create_backup(BackupProtection::RecoveryKey).unwrap())
+            .unwrap()
+            .open(BackupUnlock::RecoveryKey(&recovery_key))
+            .unwrap();
+    store.rename_folder(personal, folder, "Office").unwrap();
+    store.rename_vault(personal, "Personal").unwrap();
+    let preview = store.preview_restore(&contents).unwrap();
+    let item = &preview.report().items[0];
+    assert_eq!(item.outcome, RestoreOutcome::AlreadyHere);
+    assert_eq!(
+        (item.vault_name.as_str(), item.folder_name.as_deref()),
+        ("Personal", Some("Office"))
+    );
+}
