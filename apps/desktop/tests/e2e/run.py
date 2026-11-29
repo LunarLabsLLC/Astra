@@ -47,6 +47,7 @@ class Run:
         self.processes = []
         self.failures = []
         self.steps = []
+        self.mode = "skipped" if args.skipped else "keyring" if args.keyring else "password"
 
     def path(self, name):
         target = self.root / name
@@ -115,7 +116,7 @@ class Run:
         x, y, w, h = (int(float(value)) for value in box)
         raw = self.root / "screen.png"
         subprocess.run(["import", "-display", self.env["DISPLAY"], "-window", "root", str(raw)], check=True, env=self.env)
-        target = self.out / f"{'keyring' if self.args.keyring else 'password'}-{name}-{self.args.theme}.png"
+        target = self.out / f"{self.mode}-{name}-{self.args.theme}.png"
         subprocess.run(["magick", str(raw), "-crop", f"{w}x{h}+{x}+{y}", "+repage", str(target)], check=True)
 
     def clipboard(self):
@@ -198,9 +199,9 @@ class Run:
         env["ASTRA_E2E_SCRIPT"] = str(HERE / "flow.js")
         env["ASTRA_E2E_QUICK_SCRIPT"] = str(HERE / "quick.js")
         env["ASTRA_E2E_DIR"] = str(self.root)
-        env["ASTRA_E2E_MODE"] = "keyring" if self.args.keyring else "password"
+        env["ASTRA_E2E_MODE"] = self.mode
         env["ASTRA_E2E_LONG"] = "1" if self.args.long else "0"
-        log = open(self.out / f"app-{'keyring' if self.args.keyring else 'password'}-{self.args.theme}.log", "w")
+        log = open(self.out / f"app-{self.mode}-{self.args.theme}.log", "w")
         app = self.spawn([self.args.app], env, stdout=subprocess.PIPE, stderr=log, text=True)
         deadline = time.time() + self.args.timeout
         done = False
@@ -243,6 +244,7 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--scratch", required=True)
     parser.add_argument("--keyring", action="store_true")
+    parser.add_argument("--skipped", action="store_true")
     parser.add_argument("--theme", choices=["light", "dark"], default="light")
     parser.add_argument("--shots", action="store_true")
     parser.add_argument("--long", action="store_true")
@@ -250,6 +252,7 @@ def main():
     parser.add_argument("--display", type=int, default=97)
     parser.add_argument("--timeout", type=int, default=300)
     args = parser.parse_args()
+    args.keyring = args.keyring or args.skipped
     run = Run(args)
     try:
         run.start()
