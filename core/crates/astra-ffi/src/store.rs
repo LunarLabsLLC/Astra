@@ -175,6 +175,9 @@ impl AstraStore {
         password: SecretBytes,
         profile: PasswordProfile,
     ) -> Result<(), AstraError> {
+        if astra_vault::password_strength(password.bytes()) == astra_vault::PasswordStrength::Weak {
+            return Err(AstraError::PasswordTooWeak);
+        }
         self.with_released_write(|session| {
             reauthenticate(session, credential)?;
             session
@@ -559,7 +562,10 @@ impl AstraStore {
         file: Vec<u8>,
         credential: BackupCredential,
     ) -> Result<RestorePreview, AstraError> {
-        self.with(|_| Ok(()))?;
+        self.with(|session| {
+            session.pending_restore = None;
+            Ok(())
+        })?;
         let backup = BackupFile::from_bytes(&file)?;
         let contents = match credential {
             BackupCredential::RecoveryKey { recovery_key } => {

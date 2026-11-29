@@ -1534,3 +1534,74 @@ fn a_damaged_backup_is_reported_apart_from_a_wrong_key() {
         Some(AstraError::WrongCredential)
     );
 }
+
+#[test]
+fn a_weak_master_password_is_refused_before_any_prompt() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    store.create(new_device(&key)).unwrap();
+    key.refuse_with(Some(DeviceKeyError::Cancelled));
+    assert_eq!(
+        store
+            .set_master_password(
+                device(&key),
+                b"fourteen chars".to_vec().into(),
+                PasswordProfile::Constrained
+            )
+            .err(),
+        Some(AstraError::PasswordTooWeak)
+    );
+    assert_eq!(
+        store
+            .set_master_password(
+                device(&key),
+                b"long master password".to_vec().into(),
+                PasswordProfile::Constrained
+            )
+            .err(),
+        Some(AstraError::DeviceKey {
+            reason: DeviceKeyError::Cancelled
+        })
+    );
+}
+
+#[test]
+fn a_failed_preview_clears_the_pending_ticket() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let recovery_key = create(
+        &store,
+        new_device(&TestKey::new(Ok(ProtectionLevel::Software))),
+    );
+    let personal = store.vaults().unwrap()[0].id.clone();
+    added(
+        store
+            .add_from_uri(personal, uri("GitHub", "luna"), false)
+            .unwrap(),
+    );
+    let backup = store.create_backup(BackupProtection::RecoveryKey).unwrap();
+    let preview = store
+        .preview_restore(
+            backup.clone(),
+            BackupCredential::RecoveryKey {
+                recovery_key: recovery_key.grouped().into_bytes().into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .preview_restore(
+                backup,
+                BackupCredential::Password {
+                    password: b"no password slot here".to_vec().into(),
+                },
+            )
+            .err(),
+        Some(AstraError::NotFound)
+    );
+    assert_eq!(
+        store.apply_restore(preview.ticket).err(),
+        Some(AstraError::NoPendingRestore)
+    );
+}
