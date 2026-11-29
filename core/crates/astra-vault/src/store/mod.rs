@@ -832,6 +832,17 @@ impl VaultStore {
         self.recovery_displayed
     }
 
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn require_confirmed_recovery_key(&self) -> Result<(), VaultError> {
+        let unconfirmed = self.recovery_public.is_some()
+            && (!self.recovery_displayed
+                || db::slot(&self.connection, RECOVERY_PENDING_SLOT)?.is_some());
+        if unconfirmed {
+            return Err(VaultError::RecoveryKeyUnconfirmed);
+        }
+        Ok(())
+    }
+
     fn displayed_slot(&self, public: &SealingPublicKey) -> Result<Change, VaultError> {
         let sealed = WrappedKey::seal_bytes(
             &self.user_key.derive(Purpose::KeyWrap),
@@ -2519,6 +2530,34 @@ mod tests {
             Some(VaultError::Tampered)
         );
         assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_pending_or_skipped_recovery_key_blocks_recovery_copies_and_re_keys() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let unconfirmed = Err(VaultError::RecoveryKeyUnconfirmed);
+        assert_eq!(store.require_confirmed_recovery_key(), Ok(()));
+        let recovery_key = RecoveryKey::generate().unwrap();
+        store.install_pending_recovery_key(&recovery_key).unwrap();
+        assert_eq!(store.require_confirmed_recovery_key(), unconfirmed);
+        store.discard_pending_recovery_key().unwrap();
+        assert_eq!(store.require_confirmed_recovery_key(), unconfirmed);
+        drop(store);
+        let mut store = unlock_with_password(&fixture.path);
+        assert_eq!(store.require_confirmed_recovery_key(), unconfirmed);
+        store.install_pending_recovery_key(&recovery_key).unwrap();
+        store.confirm_recovery_key().unwrap();
+        assert_eq!(store.require_confirmed_recovery_key(), Ok(()));
+        store.create_recovery_key().unwrap();
+        assert_eq!(store.require_confirmed_recovery_key(), unconfirmed);
+        store.mark_recovery_key_displayed().unwrap();
+        assert_eq!(store.require_confirmed_recovery_key(), Ok(()));
+        drop(store);
+        assert_eq!(
+            unlock_with_password(&fixture.path).require_confirmed_recovery_key(),
+            Ok(())
+        );
     }
 
     fn unlock_with_password(path: &Path) -> VaultStore {
