@@ -139,12 +139,12 @@ fn a_decoy_index_planted_through_writable_schema_is_refused() {
         "PRAGMA writable_schema = ON;
          UPDATE sqlite_schema SET rootpage = CASE name
              WHEN 'sqlite_autoindex_slots_1'
-                 THEN (SELECT rootpage FROM sqlite_schema WHERE name = 'sqlite_autoindex_vaults_1')
+                 THEN (SELECT rootpage FROM sqlite_schema WHERE name = 'sqlite_autoindex_records_1')
              ELSE (SELECT rootpage FROM sqlite_schema WHERE name = 'sqlite_autoindex_slots_1') END
-         WHERE name IN ('sqlite_autoindex_slots_1', 'sqlite_autoindex_vaults_1');",
+         WHERE name IN ('sqlite_autoindex_slots_1', 'sqlite_autoindex_records_1');",
         "CREATE TABLE shadow (name TEXT PRIMARY KEY, data BLOB) STRICT;
          INSERT INTO shadow (rowid, name, data)
-             SELECT rowid, CASE name WHEN 'recovery' THEN 'chain' WHEN 'chain' THEN 'recovery'
+             SELECT rowid, CASE name WHEN 'recovery' THEN 'account' WHEN 'account' THEN 'recovery'
                  ELSE name END, x'' FROM slots;
          PRAGMA writable_schema = ON;
          UPDATE sqlite_schema

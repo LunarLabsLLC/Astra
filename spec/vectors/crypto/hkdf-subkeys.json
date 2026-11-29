@@ -34,6 +34,10 @@
     {
       "label": "astra/v1/key-wrap",
       "okm_hex": "3d90c6213a19afe6d61e9d64e2f58e679ac40ad9f59250747d4e845658441b0f"
+    },
+    {
+      "label": "astra/v1/account-keyring",
+      "okm_hex": "31e8b51e51e84b84be2acd3b22ce5e4c77940703b549e8b257ba0525f095ba0a"
     }
   ]
 }

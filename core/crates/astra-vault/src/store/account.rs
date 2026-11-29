@@ -1,0 +1,283 @@
+use std::collections::BTreeMap;
+
+use astra_crypto::{
+    KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, Purpose, SEALING_PUBLIC_KEY_LEN, SealingPublicKey,
+    SymmetricKey, VerifyingKey,
+};
+use serde::{Deserialize, Serialize};
+use serde_bytes::{ByteArray, ByteBuf};
+use zeroize::Zeroizing;
+
+use crate::cbor::{SecretBytes, decode_canonical, encode, encode_secret};
+use crate::registry::{Hash, SealedKeyring};
+use crate::{AccountId, ID_LEN, StoreId, VaultError, VaultId, WrapContext};
+
+const MAX_STATE_LEN: usize = 64 * 1024;
+const STATE_VERSION: u64 = 2;
+const LOCAL_SERVER: &str = "local";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AccountState {
+    pub(crate) account: AccountId,
+    pub(crate) generation: u64,
+    pub(crate) epoch: u64,
+    pub(crate) registry: (u64, Hash),
+    pub(crate) vaults: BTreeMap<VaultId, (u64, Hash)>,
+    pub(crate) slots: BTreeMap<String, Hash>,
+}
+
+impl AccountState {
+    pub(crate) fn seal(
+        &self,
+        user_key: &SymmetricKey,
+        store: StoreId,
+    ) -> Result<Vec<u8>, VaultError> {
+        let nonce = Nonce::generate()?;
+        let ciphertext = astra_crypto::encrypt(
+            &user_key.derive(Purpose::KeyWrap),
+            &nonce,
+            &self.aad(store),
+            &self.contents(),
+        )?;
+        let bytes = encode(&WireState {
+            v: STATE_VERSION,
+            ct: ByteBuf::from(ciphertext),
+            nonce: ByteArray::new(*nonce.as_bytes()),
+            account: ByteArray::new(self.account.0),
+            generation: self.generation,
+        });
+        if bytes.len() > MAX_STATE_LEN {
+            return Err(VaultError::TooLarge);
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn open(
+        user_key: &SymmetricKey,
+        store: StoreId,
+        bytes: &[u8],
+    ) -> Result<Self, VaultError> {
+        let wire: WireState = decode_canonical(bytes, MAX_STATE_LEN)?;
+        if wire.v != STATE_VERSION {
+            return Err(VaultError::UnsupportedVersion);
+        }
+        let mut state = Self {
+            account: AccountId(wire.account.into_array()),
+            generation: wire.generation,
+            epoch: 0,
+            registry: (0, [0; KEY_LEN]),
+            vaults: BTreeMap::new(),
+            slots: BTreeMap::new(),
+        };
+        let plaintext = astra_crypto::decrypt(
+            &user_key.derive(Purpose::KeyWrap),
+            &Nonce::from_bytes(wire.nonce.into_array()),
+            &state.aad(store),
+            &wire.ct,
+        )?;
+        let contents: WireContents = decode_canonical(plaintext.as_bytes(), MAX_STATE_LEN)?;
+        if contents.server != LOCAL_SERVER {
+            return Err(VaultError::UnsupportedVersion);
+        }
+        state.epoch = contents.epoch;
+        state.registry = (contents.registry.seq, contents.registry.hash.into_array());
+        state.vaults = contents
+            .vaults
+            .iter()
+            .map(|pin| {
+                (
+                    VaultId(pin.vault.into_array()),
+                    (pin.seq, pin.hash.into_array()),
+                )
+            })
+            .collect();
+        state.slots = contents
+            .slots
+            .iter()
+            .map(|slot| (slot.name.clone(), slot.digest.into_array()))
+            .collect();
+        if state.contents() != plaintext.as_bytes() {
+            return Err(VaultError::NonCanonical);
+        }
+        Ok(state)
+    }
+
+    fn aad(&self, store: StoreId) -> Vec<u8> {
+        WrapContext::AccountState {
+            store,
+            account: self.account,
+            generation: self.generation,
+        }
+        .aad()
+    }
+
+    fn contents(&self) -> Vec<u8> {
+        encode(&WireContents {
+            epoch: self.epoch,
+            slots: self
+                .slots
+                .iter()
+                .map(|(name, digest)| WireSlot {
+                    name: name.clone(),
+                    digest: ByteArray::new(*digest),
+                })
+                .collect(),
+            server: LOCAL_SERVER.to_owned(),
+            vaults: self
+                .vaults
+                .iter()
+                .map(|(vault, (seq, hash))| WirePin {
+                    seq: *seq,
+                    hash: ByteArray::new(*hash),
+                    vault: ByteArray::new(vault.0),
+                })
+                .collect(),
+            registry: WireRegistryPin {
+                seq: self.registry.0,
+                hash: ByteArray::new(self.registry.1),
+            },
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RecoveryPublic {
+    pub(crate) seal: SealingPublicKey,
+    pub(crate) sign: VerifyingKey,
+}
+
+pub(crate) struct Keyring {
+    uek: Zeroizing<[u8; KEY_LEN]>,
+    ask: Zeroizing<[u8; KEY_LEN]>,
+    pub(crate) recovery: Option<RecoveryPublic>,
+}
+
+impl Keyring {
+    pub(crate) fn generate(recovery: Option<RecoveryPublic>) -> Result<Self, VaultError> {
+        Ok(Self {
+            uek: Zeroizing::new(astra_crypto::random_bytes()?),
+            ask: Zeroizing::new(astra_crypto::random_bytes()?),
+            recovery,
+        })
+    }
+
+    pub(crate) fn with_recovery(&self, recovery: Option<RecoveryPublic>) -> Self {
+        Self {
+            uek: self.uek.clone(),
+            ask: self.ask.clone(),
+            recovery,
+        }
+    }
+
+    pub(crate) fn seal(
+        &self,
+        user_key: &SymmetricKey,
+        account: AccountId,
+        epoch: u64,
+    ) -> Result<SealedKeyring, VaultError> {
+        let plaintext = encode_secret(
+            &WireKeyring {
+                ask: SecretBytes(Zeroizing::new(self.ask.to_vec())),
+                uek: SecretBytes(Zeroizing::new(self.uek.to_vec())),
+                seal_pub: self
+                    .recovery
+                    .map(|recovery| ByteArray::new(recovery.seal.to_bytes())),
+                sign_pub: self
+                    .recovery
+                    .map(|recovery| ByteArray::new(recovery.sign.to_bytes())),
+            },
+            256,
+        );
+        let nonce = Nonce::generate()?;
+        let ciphertext = astra_crypto::encrypt(
+            &user_key.derive(Purpose::AccountKeyring),
+            &nonce,
+            &WrapContext::AccountKeyring { account, epoch }.aad(),
+            &plaintext,
+        )?;
+        Ok(SealedKeyring { nonce, ciphertext })
+    }
+
+    pub(crate) fn open(
+        user_key: &SymmetricKey,
+        account: AccountId,
+        epoch: u64,
+        sealed: &SealedKeyring,
+    ) -> Result<Self, VaultError> {
+        let plaintext = astra_crypto::decrypt(
+            &user_key.derive(Purpose::AccountKeyring),
+            &sealed.nonce,
+            &WrapContext::AccountKeyring { account, epoch }.aad(),
+            &sealed.ciphertext,
+        )?;
+        let wire: WireKeyring = decode_canonical(plaintext.as_bytes(), 256)?;
+        let seed = |bytes: &SecretBytes| -> Result<Zeroizing<[u8; KEY_LEN]>, VaultError> {
+            let mut seed = Zeroizing::new([0; KEY_LEN]);
+            if bytes.0.len() != KEY_LEN {
+                return Err(VaultError::InvalidField);
+            }
+            seed.copy_from_slice(&bytes.0);
+            Ok(seed)
+        };
+        let recovery = match (wire.seal_pub, wire.sign_pub) {
+            (Some(seal), Some(sign)) => Some(RecoveryPublic {
+                seal: SealingPublicKey::from_bytes(seal.into_array())?,
+                sign: VerifyingKey::from_bytes(&sign.into_array())?,
+            }),
+            (None, None) => None,
+            _ => return Err(VaultError::Malformed),
+        };
+        Ok(Self {
+            uek: seed(&wire.uek)?,
+            ask: seed(&wire.ask)?,
+            recovery,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireState {
+    v: u64,
+    ct: ByteBuf,
+    nonce: ByteArray<NONCE_LEN>,
+    account: ByteArray<ID_LEN>,
+    generation: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireContents {
+    epoch: u64,
+    slots: Vec<WireSlot>,
+    server: String,
+    vaults: Vec<WirePin>,
+    registry: WireRegistryPin,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireSlot {
+    name: String,
+    digest: ByteArray<KEY_LEN>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WirePin {
+    seq: u64,
+    hash: ByteArray<KEY_LEN>,
+    vault: ByteArray<ID_LEN>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireRegistryPin {
+    seq: u64,
+    hash: ByteArray<KEY_LEN>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireKeyring {
+    ask: SecretBytes,
+    uek: SecretBytes,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seal_pub: Option<ByteArray<SEALING_PUBLIC_KEY_LEN>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sign_pub: Option<ByteArray<PUBLIC_KEY_LEN>>,
+}

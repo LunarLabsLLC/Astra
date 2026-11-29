@@ -14,6 +14,10 @@ impl MemoryDeviceKey {
     pub fn new() -> Self {
         Self(SymmetricKey::generate().unwrap().derive(Purpose::KeyWrap))
     }
+
+    pub fn fixed(byte: u8) -> Self {
+        Self(SymmetricKey::from_bytes([byte; 32]).derive(Purpose::KeyWrap))
+    }
 }
 
 impl DeviceWrappingKey for MemoryDeviceKey {

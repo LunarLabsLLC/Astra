@@ -1,10 +1,11 @@
 mod backup;
 mod cbor;
+mod commit;
 mod envelope;
 mod error;
 mod keys;
-mod manifest;
 mod model;
+mod registry;
 mod store;
 
 pub use backup::{
@@ -12,17 +13,13 @@ pub use backup::{
     RestoreOutcome, RestorePreview, RestoreReport,
 };
 pub use envelope::{
-    AAD_LABEL, DeviceId, Envelope, EnvelopeError, FORMAT_VERSION, ID_LEN, ItemId, KeyId,
+    AAD_LABEL, AccountId, DeviceId, Envelope, EnvelopeError, FORMAT_VERSION, ID_LEN, ItemId, KeyId,
     MAX_ENVELOPE_LEN, RecordContext, StoreId, VaultId,
 };
 pub use error::VaultError;
 pub use keys::{
     MAX_PASSWORD_LEN, MIN_DISTINCT_CHARS, MIN_PASSWORD_CHARS, PasswordSlot, PasswordStrength,
     PasswordTarget, WRAP_LABEL, WrapContext, WrappedKey, normalize_password, password_strength,
-};
-pub use manifest::{
-    MANIFEST_META_LABEL, MANIFEST_SIGNATURE_LABEL, MAX_MANIFEST_LEN, ManifestHeader,
-    ManifestHistory, SignedManifest,
 };
 pub use model::{
     Entry, EntryEdit, Folder, MAX_LIST_LEN, MAX_RECORD_LEN, MAX_VAULT_ENTRIES, Match, Vault,
@@ -37,6 +34,20 @@ pub mod fuzzing {
             Ok(folder) => folder.to_cbor() == bytes,
             Err(_) => true,
         }
+    }
+
+    pub fn decode_registry_entry(bytes: &[u8]) -> bool {
+        crate::registry::Entry::from_cbor(bytes).is_ok_and(|entry| {
+            assert_eq!(entry.to_cbor(), bytes);
+            true
+        })
+    }
+
+    pub fn decode_commit(bytes: &[u8]) -> bool {
+        crate::commit::Commit::from_cbor(bytes).is_ok_and(|commit| {
+            assert_eq!(commit.to_cbor(), bytes);
+            true
+        })
     }
 
     pub fn decode_backup_contents(bytes: &[u8]) -> bool {
@@ -245,24 +256,26 @@ pub mod fuzzing {
                         store.edit_entry(personal, item, crate::EntryEdit::Folder(Some(folder)));
                 }
             }
+            let gone = astra_otp::OtpUri::parse(
+                "otpauth://totp/Gone:luna?secret=KRSXG5CTMVRXEZLUKRSXG5CTMVRXEZLU&issuer=Gone",
+            )
+            .expect("fuzz otp");
+            if let Ok(crate::AddOutcome::Added(item)) = store.add_entry(personal, gone, false) {
+                let _ = store.trash_entry(personal, item);
+                let _ = store.delete_forever(personal, item);
+            }
             drop(store);
             let connection = rusqlite::Connection::open(&path).expect("fuzz template");
             let mut cells = Vec::new();
             for (table, columns) in [
                 ("slots", &["name", "data"][..]),
-                ("vaults", &["vault_id", "wrapped_key", "manifest"][..]),
-                (
-                    "manifest_floors",
-                    &["vault_id", "min_suite", "argon2", "device_id"][..],
-                ),
-                (
-                    "manifest_counters",
-                    &["vault_id", "device_id", "counter", "body"][..],
-                ),
+                ("registry", &["seq", "entry"][..]),
+                ("commits", &["vault_id", "seq", "data"][..]),
                 (
                     "records",
                     &["vault_id", "item_id", "version", "wrapped_key", "envelope"][..],
                 ),
+                ("tombstones", &["vault_id", "item_id", "version"][..]),
                 (
                     "sqlite_schema",
                     &["type", "name", "tbl_name", "rootpage", "sql"][..],

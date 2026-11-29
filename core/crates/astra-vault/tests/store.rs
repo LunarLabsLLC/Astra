@@ -95,18 +95,18 @@ fn a_device_key_can_be_enrolled_after_recovery() {
     let new_key = MemoryDeviceKey::new();
     let mut store = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
     assert_eq!(
-        store.set_device_key(&new_key, None).err(),
-        Some(VaultError::CredentialRequired)
-    );
-    assert_eq!(
         store
             .set_device_key(&new_key, Some(Unlock::Device(&new_key)))
             .err(),
         Some(VaultError::Crypto(astra_crypto::CryptoError::Decrypt))
     );
-    store
-        .set_device_key(&new_key, Some(Unlock::RecoveryKey(&recovery_key)))
-        .unwrap();
+    assert!(store.needs_device_enrolment());
+    store.set_device_key(&new_key, None).unwrap();
+    assert!(!store.needs_device_enrolment());
+    assert_eq!(
+        store.set_device_key(&MemoryDeviceKey::new(), None).err(),
+        Some(VaultError::CredentialRequired)
+    );
     drop(store);
     assert!(VaultStore::unlock(&path, Unlock::Device(&new_key)).is_ok());
     assert!(VaultStore::unlock(&path, Unlock::Device(&lost_key)).is_err());
@@ -162,11 +162,11 @@ fn a_rolled_back_password_slot_with_a_weaker_profile_is_refused() {
         .unwrap();
     assert_eq!(
         VaultStore::unlock(&path, Unlock::Password(b"old constrained password")).err(),
-        Some(VaultError::Downgrade)
+        Some(VaultError::Tampered)
     );
     assert_eq!(
         VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
-        Some(VaultError::Downgrade)
+        Some(VaultError::Tampered)
     );
 }
 
@@ -582,24 +582,21 @@ fn storage_holds_no_plaintext_and_only_opaque_columns() {
     assert_eq!(
         columns,
         [
-            "manifest_counters.body:BLOB",
-            "manifest_counters.counter:INTEGER",
-            "manifest_counters.device_id:BLOB",
-            "manifest_counters.vault_id:BLOB",
-            "manifest_floors.argon2:TEXT",
-            "manifest_floors.device_id:BLOB",
-            "manifest_floors.min_suite:INTEGER",
-            "manifest_floors.vault_id:BLOB",
+            "commits.data:BLOB",
+            "commits.seq:INTEGER",
+            "commits.vault_id:BLOB",
             "records.envelope:BLOB",
             "records.item_id:BLOB",
             "records.vault_id:BLOB",
             "records.version:INTEGER",
             "records.wrapped_key:BLOB",
+            "registry.entry:BLOB",
+            "registry.seq:INTEGER",
             "slots.data:BLOB",
             "slots.name:TEXT",
-            "vaults.manifest:BLOB",
-            "vaults.vault_id:BLOB",
-            "vaults.wrapped_key:BLOB",
+            "tombstones.item_id:BLOB",
+            "tombstones.vault_id:BLOB",
+            "tombstones.version:INTEGER",
         ]
     );
     let slots: Vec<String> = connection
@@ -612,7 +609,7 @@ fn storage_holds_no_plaintext_and_only_opaque_columns() {
     assert_eq!(
         slots,
         [
-            "chain",
+            "account",
             "device",
             "identity",
             "recovery",
@@ -623,58 +620,45 @@ fn storage_holds_no_plaintext_and_only_opaque_columns() {
 }
 
 #[test]
-fn a_rolled_back_manifest_or_floor_is_refused() {
+fn a_rolled_back_or_rewritten_commit_is_refused() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");
     let device_key = MemoryDeviceKey::new();
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
     let vault = store.create_vault("Calder Works").unwrap();
-    drop(store);
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    let read = |connection: &rusqlite::Connection| -> Vec<u8> {
-        connection
-            .query_row(
-                "SELECT manifest FROM vaults WHERE vault_id = ?1",
-                [vault.0],
-                |row| row.get(0),
-            )
-            .unwrap()
-    };
-    let old = read(&connection);
-    drop(connection);
-    let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
     store.rename_vault(vault, "Calder Works Ltd").unwrap();
     drop(store);
-
+    let rows = vault_rows(&path, vault);
+    assert_eq!(rows.len(), 2);
+    let nonce = map_field(&head_field(&path, vault, "meta"), "nonce")
+        .as_bytes()
+        .unwrap()
+        .clone();
     let connection = rusqlite::Connection::open(&path).unwrap();
-    let current = read(&connection);
     connection
         .execute(
-            "UPDATE vaults SET manifest = ?1 WHERE vault_id = ?2",
-            rusqlite::params![old, vault.0],
+            "DELETE FROM commits WHERE vault_id = ?1 AND seq = 1",
+            [vault.0],
         )
         .unwrap();
     assert_eq!(
         VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
         Some(VaultError::Rollback)
     );
-    connection
-        .execute(
-            "UPDATE vaults SET manifest = ?1 WHERE vault_id = ?2",
-            rusqlite::params![current, vault.0],
-        )
+    let mut forged = rows[1].1.clone();
+    let at = forged
+        .windows(nonce.len())
+        .position(|window| window == nonce)
         .unwrap();
-    assert!(VaultStore::unlock(&path, Unlock::Device(&device_key)).is_ok());
-    connection
-        .execute(
-            "UPDATE manifest_floors SET min_suite = 2 WHERE vault_id = ?1",
-            [vault.0],
-        )
-        .unwrap();
+    forged[at] ^= 1;
+    put_vault_rows(&path, vault, &[rows[0].clone(), (1, forged)]);
     assert_eq!(
         VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
-        Some(VaultError::Downgrade)
+        Some(VaultError::Tampered)
     );
+    put_vault_rows(&path, vault, &rows);
+    let store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    assert_eq!(store.vault(vault).unwrap().name(), "Calder Works Ltd");
 }
 
 #[cfg(unix)]
@@ -703,79 +687,53 @@ fn the_directory_file_and_journal_are_private_to_the_user() {
     );
 }
 
-fn manifest_of(path: &std::path::Path, vault: astra_vault::VaultId) -> astra_vault::SignedManifest {
-    let bytes: Vec<u8> = rusqlite::Connection::open(path)
-        .unwrap()
-        .query_row(
-            "SELECT manifest FROM vaults WHERE vault_id = ?1",
-            [vault.0],
-            |row| row.get(0),
-        )
-        .unwrap();
-    astra_vault::SignedManifest::from_cbor(&bytes).unwrap()
+fn head_field(path: &std::path::Path, vault: astra_vault::VaultId, field: &str) -> ciborium::Value {
+    let rows = vault_rows(path, vault);
+    let commit: ciborium::Value = ciborium::from_reader(&rows[rows.len() - 1].1[..]).unwrap();
+    let body = map_field(&commit, "body").as_bytes().unwrap().clone();
+    let body: ciborium::Value = ciborium::from_reader(&body[..]).unwrap();
+    map_field(&body, field).clone()
 }
 
-struct VaultRows {
-    vault: (Vec<u8>, Vec<u8>),
-    floor: (i64, String, Vec<u8>),
-    counters: Vec<(Vec<u8>, i64, Vec<u8>)>,
+fn head_device(path: &std::path::Path, vault: astra_vault::VaultId) -> astra_vault::DeviceId {
+    let bytes = head_field(path, vault, "device")
+        .as_bytes()
+        .unwrap()
+        .clone();
+    astra_vault::DeviceId(bytes.try_into().unwrap())
 }
 
-fn vault_rows(path: &std::path::Path, vault: astra_vault::VaultId) -> VaultRows {
-    let connection = rusqlite::Connection::open(path).unwrap();
-    let vault_row = connection
-        .query_row(
-            "SELECT wrapped_key, manifest FROM vaults WHERE vault_id = ?1",
-            [vault.0],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
-    let floor = connection
-        .query_row(
-            "SELECT min_suite, argon2, device_id FROM manifest_floors WHERE vault_id = ?1",
-            [vault.0],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .unwrap();
-    let counters = connection
-        .prepare("SELECT device_id, counter, body FROM manifest_counters WHERE vault_id = ?1")
+fn map_field<'a>(value: &'a ciborium::Value, name: &str) -> &'a ciborium::Value {
+    value
+        .as_map()
         .unwrap()
-        .query_map([vault.0], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .iter()
+        .find(|(key, _)| key.as_text() == Some(name))
+        .map(|(_, value)| value)
+        .unwrap()
+}
+
+fn vault_rows(path: &std::path::Path, vault: astra_vault::VaultId) -> Vec<(i64, Vec<u8>)> {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .prepare("SELECT seq, data FROM commits WHERE vault_id = ?1 ORDER BY seq")
+        .unwrap()
+        .query_map([vault.0], |row| Ok((row.get(0)?, row.get(1)?)))
         .unwrap()
         .collect::<Result<_, _>>()
-        .unwrap();
-    VaultRows {
-        vault: vault_row,
-        floor,
-        counters,
-    }
+        .unwrap()
 }
 
-fn put_vault_rows(path: &std::path::Path, vault: astra_vault::VaultId, rows: &VaultRows) {
+fn put_vault_rows(path: &std::path::Path, vault: astra_vault::VaultId, rows: &[(i64, Vec<u8>)]) {
     let connection = rusqlite::Connection::open(path).unwrap();
     connection
-        .execute(
-            "UPDATE vaults SET wrapped_key = ?1, manifest = ?2 WHERE vault_id = ?3",
-            rusqlite::params![rows.vault.0, rows.vault.1, vault.0],
-        )
+        .execute("DELETE FROM commits WHERE vault_id = ?1", [vault.0])
         .unwrap();
-    connection
-        .execute(
-            "UPDATE manifest_floors SET min_suite = ?1, argon2 = ?2, device_id = ?3 WHERE vault_id = ?4",
-            rusqlite::params![rows.floor.0, rows.floor.1, rows.floor.2, vault.0],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "DELETE FROM manifest_counters WHERE vault_id = ?1",
-            [vault.0],
-        )
-        .unwrap();
-    for (device, counter, body) in &rows.counters {
+    for (seq, data) in rows {
         connection
             .execute(
-                "INSERT INTO manifest_counters (vault_id, device_id, counter, body) VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![vault.0, device, counter, body],
+                "INSERT INTO commits (vault_id, seq, data) VALUES (?1, ?2, ?3)",
+                rusqlite::params![vault.0, seq, data],
             )
             .unwrap();
     }
@@ -846,10 +804,7 @@ fn a_fallback_unlock_keeps_device_unlock_until_re_enrolment() {
     assert_eq!(device.device_id(), enrolled);
     assert_eq!(device.vault(vault).unwrap().name(), "Renamed in recovery");
     device.rename_vault(vault, "Renamed on the device").unwrap();
-    assert_eq!(
-        manifest_of(&path, vault).unverified_header().device,
-        enrolled
-    );
+    assert_eq!(head_device(&path, vault), enrolled);
     drop(device);
 
     let second_key = MemoryDeviceKey::new();
@@ -890,14 +845,8 @@ fn copies_share_a_device_only_when_they_share_the_device_key() {
     second.rename_vault(vault, "Renamed on B").unwrap();
     let recovery_session = second.device_id();
     drop((first, second));
-    assert_eq!(
-        manifest_of(&path, vault).unverified_header().device,
-        enrolled
-    );
-    assert_eq!(
-        manifest_of(&copy, vault).unverified_header().device,
-        recovery_session
-    );
+    assert_eq!(head_device(&path, vault), enrolled);
+    assert_eq!(head_device(&copy, vault), recovery_session);
     assert_eq!(
         VaultStore::unlock(&copy, Unlock::Device(&device_key))
             .unwrap()
@@ -910,7 +859,7 @@ fn copies_share_a_device_only_when_they_share_the_device_key() {
     put_vault_rows(&path, vault, &foreign);
     assert_eq!(
         VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
-        Some(VaultError::UnknownSigner)
+        Some(VaultError::Tampered)
     );
     put_vault_rows(&path, vault, &original);
     assert!(VaultStore::unlock(&path, Unlock::Device(&device_key)).is_ok());
@@ -926,14 +875,14 @@ fn a_grafted_signer_or_restored_old_rows_are_refused() {
     let vault = store.create_vault("Shared").unwrap();
     drop(store);
     let old_rows = vault_rows(&path, vault);
-    let old_chain = slot(&path, "chain");
+    let old_account = slot(&path, "account");
 
     VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key))
         .unwrap()
         .rename_vault(vault, "Renamed in recovery")
         .unwrap();
     let new_rows = vault_rows(&path, vault);
-    let new_chain = slot(&path, "chain");
+    let new_account = slot(&path, "account");
 
     put_vault_rows(&path, vault, &old_rows);
     assert_eq!(
@@ -946,24 +895,24 @@ fn a_grafted_signer_or_restored_old_rows_are_refused() {
     );
     put_vault_rows(&path, vault, &new_rows);
 
-    put_slot(&path, "chain", &old_chain);
+    put_slot(&path, "account", &old_account);
     assert_eq!(
         VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).err(),
-        Some(VaultError::UnknownSigner)
+        Some(VaultError::Tampered)
     );
-    let regenerated = edit_map(&new_chain, |map| {
+    let regenerated = edit_map(&new_account, |map| {
         for (key, value) in map.iter_mut() {
             if key.as_text() == Some("generation") {
                 *value = ciborium::Value::Integer(1.into());
             }
         }
     });
-    put_slot(&path, "chain", &regenerated);
+    put_slot(&path, "account", &regenerated);
     assert_eq!(
         VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).err(),
         Some(VaultError::Damaged)
     );
-    put_slot(&path, "chain", &new_chain);
+    put_slot(&path, "account", &new_account);
     let store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
     assert_eq!(store.vault(vault).unwrap().name(), "Renamed in recovery");
 }
@@ -1025,67 +974,37 @@ fn a_read_only_file_still_unlocks_with_every_method() {
 }
 
 #[test]
-fn lowering_a_manifest_floor_row_is_refused() {
+fn the_argon2_floor_lives_in_the_signed_head_commit() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");
     let device_key = MemoryDeviceKey::new();
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
     store
-        .set_master_password(b"old constrained password", Argon2Profile::Constrained)
-        .unwrap();
-    let old: Vec<u8> = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT data FROM slots WHERE name = 'password'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    store
         .set_master_password(b"new standard password", Argon2Profile::Standard)
         .unwrap();
     let personal = store.personal_vault();
     drop(store);
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    connection
-        .execute("UPDATE slots SET data = ?1 WHERE name = 'password'", [old])
-        .unwrap();
-    connection
-        .execute("UPDATE manifest_floors SET argon2 = 'constrained'", [])
-        .unwrap();
     assert_eq!(
-        VaultStore::unlock(&path, Unlock::Password(b"old constrained password")).err(),
-        Some(VaultError::Downgrade)
+        head_field(&path, personal, "argon2").as_text(),
+        Some("standard")
     );
-    assert_eq!(
-        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
-        Some(VaultError::Downgrade)
-    );
-    connection
-        .execute(
-            "UPDATE manifest_floors SET argon2 = 'standard', min_suite = 0",
-            [],
-        )
-        .unwrap();
-    assert_eq!(
-        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
-        Some(VaultError::Downgrade)
-    );
-    connection
-        .execute("UPDATE manifest_floors SET min_suite = 1", [])
-        .unwrap();
-    assert_eq!(
-        VaultStore::unlock(&path, Unlock::Password(b"old constrained password")).err(),
-        Some(VaultError::Downgrade)
-    );
-    assert_eq!(
-        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
-        Some(VaultError::Downgrade)
-    );
-    assert_eq!(
-        manifest_of(&path, personal).unverified_header().argon2,
-        Argon2Profile::Standard
-    );
+    let rows = vault_rows(&path, personal);
+    let lowered = edit_map(&rows[rows.len() - 1].1, |map| {
+        for (key, value) in map.iter_mut() {
+            if key.as_text() == Some("body") {
+                let body = String::from_utf8_lossy(value.as_bytes().unwrap())
+                    .replace("standard", "constrained");
+                *value = ciborium::Value::Bytes(body.into_bytes());
+            }
+        }
+    });
+    let mut forged = rows.clone();
+    let last = forged.len() - 1;
+    forged[last].1 = lowered;
+    put_vault_rows(&path, personal, &forged);
+    assert!(VaultStore::unlock(&path, Unlock::Device(&device_key)).is_err());
+    put_vault_rows(&path, personal, &rows);
+    assert!(VaultStore::unlock(&path, Unlock::Password(b"new standard password")).is_ok());
 }
 
 #[test]
@@ -1108,7 +1027,7 @@ fn a_password_only_store_is_a_new_device_on_every_unlock() {
 }
 
 #[test]
-fn a_damaged_identity_still_allows_recovery_and_reports_enrolment() {
+fn a_changed_identity_slot_is_refused_by_every_unlock_method() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");
     let device_key = MemoryDeviceKey::new();
@@ -1136,18 +1055,15 @@ fn a_damaged_identity_still_allows_recovery_and_reports_enrolment() {
             Unlock::RecoveryKey(&recovery_key),
             Unlock::Password(b"long master password"),
         ] {
-            let store = VaultStore::unlock(&path, unlock).unwrap();
-            assert!(store.needs_device_enrolment());
+            assert_eq!(
+                VaultStore::unlock(&path, unlock).err(),
+                Some(VaultError::Tampered)
+            );
         }
     }
-    let mut store = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
-    let fresh_key = MemoryDeviceKey::new();
-    store
-        .set_device_key(&fresh_key, Some(Unlock::RecoveryKey(&recovery_key)))
-        .unwrap();
-    drop(store);
+    put_slot(&path, "identity", &original);
     assert!(
-        !VaultStore::unlock(&path, Unlock::Device(&fresh_key))
+        !VaultStore::unlock(&path, Unlock::Device(&device_key))
             .unwrap()
             .needs_device_enrolment()
     );
@@ -1378,7 +1294,7 @@ fn a_damaged_vault_is_told_apart_from_a_wrong_credential() {
     ] {
         assert_eq!(
             VaultStore::unlock(&path, unlock).err(),
-            Some(VaultError::Damaged)
+            Some(VaultError::Tampered)
         );
     }
     assert_eq!(

@@ -17,10 +17,11 @@ pub enum Purpose {
     RecoverySign,
     RecoverySeal,
     KeyWrap,
+    AccountKeyring,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Item,
         Self::VaultManifest,
         Self::Backup,
@@ -28,6 +29,7 @@ impl Purpose {
         Self::RecoverySign,
         Self::RecoverySeal,
         Self::KeyWrap,
+        Self::AccountKeyring,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -39,13 +41,19 @@ impl Purpose {
             Self::RecoverySign => "astra/v1/recovery-sign",
             Self::RecoverySeal => "astra/v1/recovery-seal",
             Self::KeyWrap => "astra/v1/key-wrap",
+            Self::AccountKeyring => "astra/v1/account-keyring",
         }
     }
 
     pub const fn is_encryption(self) -> bool {
         matches!(
             self,
-            Self::Item | Self::VaultManifest | Self::Backup | Self::SecretPortal | Self::KeyWrap
+            Self::Item
+                | Self::VaultManifest
+                | Self::Backup
+                | Self::SecretPortal
+                | Self::KeyWrap
+                | Self::AccountKeyring
         )
     }
 }
@@ -115,6 +123,11 @@ impl SymmetricKey {
 pub struct SubKey {
     bytes: Zeroizing<[u8; KEY_LEN]>,
     purpose: Purpose,
+}
+
+pub fn sha256(data: &[u8]) -> [u8; KEY_LEN] {
+    use sha2::Digest;
+    Sha256::digest(data).into()
 }
 
 pub fn random_bytes<const N: usize>() -> Result<[u8; N], CryptoError> {

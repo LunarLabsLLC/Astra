@@ -190,11 +190,18 @@ fn create_add_code_lock_and_unlock_end_to_end() {
     assert_eq!(store.device_protection().unwrap(), None);
     assert!(store.needs_device_enrolment().unwrap());
     assert_eq!(
-        store.enrol_device(wrapping(&key), None).err(),
+        store.enrol_device(wrapping(&key), Some(device(&key))).err(),
         Some(AstraError::CredentialTooWeak)
     );
+    assert!(store.needs_device_enrolment().unwrap());
+    store.enrol_device(wrapping(&key), None).unwrap();
     assert_eq!(
-        store.enrol_device(wrapping(&key), Some(device(&key))).err(),
+        store.device_protection().unwrap(),
+        Some(ProtectionLevel::Software)
+    );
+    assert!(!store.needs_device_enrolment().unwrap());
+    assert_eq!(
+        store.enrol_device(wrapping(&key), None).err(),
         Some(AstraError::CredentialTooWeak)
     );
     store
@@ -205,10 +212,6 @@ fn create_add_code_lock_and_unlock_end_to_end() {
             }),
         )
         .unwrap();
-    assert_eq!(
-        store.device_protection().unwrap(),
-        Some(ProtectionLevel::Software)
-    );
     assert!(!store.needs_device_enrolment().unwrap());
 }
 
