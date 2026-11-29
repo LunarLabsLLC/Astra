@@ -1,5 +1,8 @@
 mod password;
+mod strength;
 mod wrap;
 
 pub use password::{PasswordSlot, PasswordTarget};
+pub(crate) use strength::require_strength;
+pub use strength::{MIN_DISTINCT_CHARS, MIN_PASSWORD_CHARS, PasswordStrength, password_strength};
 pub use wrap::{WRAP_LABEL, WrapContext, WrappedKey};

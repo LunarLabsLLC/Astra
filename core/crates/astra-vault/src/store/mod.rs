@@ -16,9 +16,9 @@ use crate::model::duplicates::account_key;
 use crate::model::folder::{RecordKind, record_kind};
 use crate::store::identity::{Chain, StoredIdentity, store_from_cbor, store_to_cbor};
 use crate::{
-    DeviceId, Entry, EntryEdit, Folder, ItemId, KeyId, ManifestHeader, ManifestHistory, Match,
-    PasswordSlot, PasswordTarget, RecordContext, SignedManifest, StoreId, Vault, VaultError,
-    VaultId, VaultKind, WrapContext, WrappedKey, classify,
+    DeviceId, Entry, EntryEdit, EnvelopeError, Folder, ItemId, KeyId, ManifestHeader,
+    ManifestHistory, Match, PasswordSlot, PasswordTarget, RecordContext, SignedManifest, StoreId,
+    Vault, VaultError, VaultId, VaultKind, WrapContext, WrappedKey, classify,
 };
 
 const DEVICE_SLOT: &str = "device";
@@ -49,20 +49,17 @@ pub struct UnlockMethods {
     pub password: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Existing {
+    pub item: ItemId,
+    pub in_trash: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AddOutcome {
     Added(ItemId),
-    Duplicate(ItemId),
-    PossibleSeedSwap(Vec<ItemId>),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RestoreReport {
-    pub vaults_created: usize,
-    pub folders_created: usize,
-    pub added: usize,
-    pub duplicates: usize,
-    pub seed_swaps: usize,
+    Duplicate(Existing),
+    PossibleSeedSwap(Vec<Existing>),
 }
 
 pub(crate) struct Sealed<T> {
@@ -112,6 +109,8 @@ pub struct VaultStore {
     recovery_displayed: bool,
     argon2: Argon2Profile,
     pub(crate) vaults: BTreeMap<VaultId, VaultState>,
+    pub(crate) instance: [u8; crate::ID_LEN],
+    pub(crate) revision: u64,
 }
 
 impl VaultStore {
@@ -142,6 +141,7 @@ impl VaultStore {
                 )
             }
             Protection::Password(password, profile) => {
+                crate::keys::require_strength(password)?;
                 let slot =
                     PasswordSlot::seal(password, profile, PasswordTarget::UserKey, &user_key)?;
                 changes.push(Change::Slot(PASSWORD_SLOT, slot.to_cbor()));
@@ -162,6 +162,8 @@ impl VaultStore {
             recovery_displayed: false,
             argon2,
             vaults: BTreeMap::new(),
+            instance: crate::envelope::random_id()?,
+            revision: 0,
         };
         changes.push(Change::Vault(
             personal,
@@ -198,7 +200,26 @@ impl VaultStore {
             .map(|slot| PasswordSlot::from_cbor(&slot))
             .transpose()?;
         let (user_key, device_session) = open_user_key(&connection, store, unlock)?;
-        let chain_slot = required(CHAIN_SLOT)?;
+        Self::open_unlocked(
+            connection,
+            store,
+            identity_slot,
+            password_slot,
+            user_key,
+            device_session,
+        )
+        .map_err(damage)
+    }
+
+    fn open_unlocked(
+        connection: Connection,
+        store: StoreId,
+        identity_slot: Option<Vec<u8>>,
+        password_slot: Option<PasswordSlot>,
+        user_key: SymmetricKey,
+        device_session: Option<(DeviceId, SigningKey)>,
+    ) -> Result<Self, VaultError> {
+        let chain_slot = db::slot(&connection, CHAIN_SLOT)?.ok_or(VaultError::NotFound)?;
         let chain = Chain::open(&user_key, store, &chain_slot)?;
         let (identity, device, signer) = match device_session {
             Some((device, signer)) => {
@@ -254,6 +275,8 @@ impl VaultStore {
             recovery_displayed,
             argon2,
             vaults: BTreeMap::new(),
+            instance: crate::envelope::random_id()?,
+            revision: 0,
         };
         vault_store.load()?;
         if vault_store
@@ -408,6 +431,7 @@ impl VaultStore {
         password: &[u8],
         profile: Argon2Profile,
     ) -> Result<(), VaultError> {
+        crate::keys::require_strength(password)?;
         if self
             .vaults
             .values()
@@ -480,6 +504,10 @@ impl VaultStore {
 
     pub(crate) fn recovery_public(&self) -> Option<SealingPublicKey> {
         self.recovery_public
+    }
+
+    pub(crate) fn has_master_password(&self) -> Result<bool, VaultError> {
+        Ok(db::slot(&self.connection, PASSWORD_SLOT)?.is_some())
     }
 
     pub fn personal_vault(&self) -> VaultId {
@@ -707,9 +735,13 @@ impl VaultStore {
         let state = self.personal_state(vault)?;
         let mut seed_swaps = Vec::new();
         for (id, sealed) in &state.entries {
+            let existing = Existing {
+                item: *id,
+                in_trash: sealed.value.trashed().is_some(),
+            };
             match classify(sealed.value.otp(), &otp) {
-                Match::Duplicate => return Ok(AddOutcome::Duplicate(*id)),
-                Match::PossibleSeedSwap => seed_swaps.push(*id),
+                Match::Duplicate => return Ok(AddOutcome::Duplicate(existing)),
+                Match::PossibleSeedSwap => seed_swaps.push(existing),
                 Match::Distinct => {}
             }
         }
@@ -761,14 +793,19 @@ impl VaultStore {
         vault: VaultId,
         item: ItemId,
         target: VaultId,
+        folder: Option<ItemId>,
     ) -> Result<ItemId, VaultError> {
         self.personal_state(target)?;
         self.personal_state(vault)?;
+        if let Some(folder) = folder {
+            self.folder(target, folder)?;
+        }
         let mut entry = self.live_entry(vault, item)?.duplicate()?;
         if vault == target {
+            self.edit_entry(vault, item, EntryEdit::Folder(folder))?;
             return Ok(item);
         }
-        entry.apply(EntryEdit::Folder(None))?;
+        entry.apply(EntryEdit::Folder(folder))?;
         entry.set_order(self.next_entry_order(target)?);
         entry.touch(unix_now());
         let moved = self.free_id(target, item)?;
@@ -777,6 +814,10 @@ impl VaultStore {
             Change::Entry(target, moved, Box::new(entry)),
         ])?;
         Ok(moved)
+    }
+
+    pub fn advance_counter(&mut self, vault: VaultId, item: ItemId) -> Result<(), VaultError> {
+        self.update_entry(vault, item, Entry::advance_counter)
     }
 
     pub fn set_favourite(
@@ -869,6 +910,22 @@ impl VaultStore {
         self.apply(vec![Change::Delete(vault, item)])
     }
 
+    pub fn delete_forever_selection(
+        &mut self,
+        selection: &[(VaultId, ItemId)],
+    ) -> Result<(), VaultError> {
+        let unique: BTreeSet<(VaultId, ItemId)> = selection.iter().copied().collect();
+        for (vault, item) in &unique {
+            self.trashed_entry(*vault, *item)?;
+        }
+        self.apply(
+            unique
+                .into_iter()
+                .map(|(vault, item)| Change::Delete(vault, item))
+                .collect(),
+        )
+    }
+
     pub fn trash(&self) -> Vec<(VaultId, ItemId)> {
         let mut trashed: Vec<_> = self
             .vaults
@@ -915,6 +972,9 @@ impl VaultStore {
     pub fn possible_seed_swaps(&self, vault: VaultId) -> Result<BTreeSet<ItemId>, VaultError> {
         let mut groups: HashMap<(String, String), Vec<(ItemId, &Entry)>> = HashMap::new();
         for (id, sealed) in &self.state(vault)?.entries {
+            if sealed.value.trashed().is_some() {
+                continue;
+            }
             groups
                 .entry(account_key(sealed.value.otp()))
                 .or_default()
@@ -1075,6 +1135,7 @@ impl VaultStore {
             sealed = Some(bytes);
         }
         tx.commit()?;
+        self.revision = self.revision.wrapping_add(1);
         self.chain = chain;
         if sealed.is_some() {
             self.chain_slot = sealed;
@@ -1341,6 +1402,25 @@ pub(crate) fn unix_now() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
+fn damage(error: VaultError) -> VaultError {
+    match error {
+        VaultError::Crypto(_)
+        | VaultError::Malformed
+        | VaultError::NonCanonical
+        | VaultError::InvalidField
+        | VaultError::TooLarge
+        | VaultError::NotFound
+        | VaultError::Envelope(
+            EnvelopeError::Crypto(_)
+            | EnvelopeError::Malformed
+            | EnvelopeError::NonCanonical
+            | EnvelopeError::TooLarge
+            | EnvelopeError::WrongPurpose,
+        ) => VaultError::Damaged,
+        other => other,
+    }
+}
+
 fn open_recovery_public(
     user_key: &SymmetricKey,
     bytes: &[u8],
@@ -1476,7 +1556,7 @@ mod tests {
         let fixture = fixture();
         let mut store = VaultStore::create(
             &fixture.path,
-            Protection::Password(b"pw", Argon2Profile::Constrained),
+            Protection::Password(b"plain test password", Argon2Profile::Constrained),
         )
         .unwrap();
         let organisation = VaultId([9; crate::ID_LEN]);
@@ -1493,7 +1573,7 @@ mod tests {
         store.rename_vault(client, "Calder Works Ltd").unwrap();
         drop(store);
         assert_eq!(
-            VaultStore::unlock(&fixture.path, Unlock::Password(b"pw")).err(),
+            VaultStore::unlock(&fixture.path, Unlock::Password(b"plain test password")).err(),
             Some(VaultError::OrganisationVault)
         );
     }
@@ -1503,7 +1583,7 @@ mod tests {
         let fixture = fixture();
         let store = VaultStore::create(
             &fixture.path,
-            Protection::Password(b"pw", Argon2Profile::Constrained),
+            Protection::Password(b"plain test password", Argon2Profile::Constrained),
         )
         .unwrap();
         let personal = store.personal_vault();
@@ -1525,6 +1605,8 @@ mod tests {
         let last = tampered.len() - 20;
         tampered[last] ^= 1;
         db::put_slot(&connection, CHAIN_SLOT, &tampered).unwrap();
-        assert!(VaultStore::unlock(&fixture.path, Unlock::Password(b"pw")).is_err());
+        assert!(
+            VaultStore::unlock(&fixture.path, Unlock::Password(b"plain test password")).is_err()
+        );
     }
 }

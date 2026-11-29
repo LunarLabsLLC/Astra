@@ -159,10 +159,10 @@ impl Entry {
     pub(crate) fn apply(&mut self, edit: EntryEdit) -> Result<(), VaultError> {
         match edit {
             EntryEdit::Issuer(issuer) => {
-                self.otp = self.rebuild(issuer, self.account().to_owned())?
+                self.otp = self.rebuild(self.kind(), issuer, self.account().to_owned())?
             }
             EntryEdit::Account(account) => {
-                self.otp = self.rebuild(self.issuer().map(str::to_owned), account)?
+                self.otp = self.rebuild(self.kind(), self.issuer().map(str::to_owned), account)?
             }
             EntryEdit::Name(name) => self.name = name,
             EntryEdit::Icon(icon) => self.icon = icon,
@@ -175,7 +175,11 @@ impl Entry {
 
     pub(crate) fn duplicate(&self) -> Result<Self, VaultError> {
         Ok(Self {
-            otp: self.rebuild(self.issuer().map(str::to_owned), self.account().to_owned())?,
+            otp: self.rebuild(
+                self.kind(),
+                self.issuer().map(str::to_owned),
+                self.account().to_owned(),
+            )?,
             name: self.name.clone(),
             icon: self.icon.clone(),
             tags: self.tags.clone(),
@@ -189,11 +193,29 @@ impl Entry {
         })
     }
 
-    fn rebuild(&self, issuer: Option<String>, account: String) -> Result<OtpUri, VaultError> {
+    pub(crate) fn advance_counter(&mut self) -> Result<(), VaultError> {
+        let OtpKind::Hotp { counter } = self.kind() else {
+            return Err(VaultError::NotCounterBased);
+        };
+        let counter = counter.checked_add(1).ok_or(VaultError::InvalidField)?;
+        self.otp = self.rebuild(
+            OtpKind::Hotp { counter },
+            self.issuer().map(str::to_owned),
+            self.account().to_owned(),
+        )?;
+        Ok(())
+    }
+
+    fn rebuild(
+        &self,
+        kind: OtpKind,
+        issuer: Option<String>,
+        account: String,
+    ) -> Result<OtpUri, VaultError> {
         let secret = Secret::from_bytes(self.otp.secret().expose().to_vec())
             .map_err(|_| VaultError::InvalidField)?;
         OtpUri::new(
-            self.otp.kind(),
+            kind,
             secret,
             self.otp.algorithm(),
             self.otp.digits(),
