@@ -36,6 +36,8 @@ pub enum VaultError {
     NotTrashed,
     #[error("no Recovery Key was created for this vault store")]
     NoRecoveryKey,
+    #[error("the Recovery Key was not confirmed as saved")]
+    RecoveryKeyUnconfirmed,
     #[error("a vault store already exists at this path")]
     AlreadyExists,
     #[error("the vault storage failed")]

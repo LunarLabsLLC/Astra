@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::cbor::{SecretBytes, decode_canonical, encode, encode_secret};
 use crate::registry::{Hash, SealedKeyring};
-use crate::{AccountId, ID_LEN, StoreId, VaultError, VaultId, WrapContext};
+use crate::{AccountId, DeviceId, ID_LEN, StoreId, VaultError, VaultId, WrapContext};
 
 const MAX_STATE_LEN: usize = 64 * 1024;
 const STATE_VERSION: u64 = 2;
@@ -24,6 +24,7 @@ pub(crate) struct AccountState {
     pub(crate) registry: (u64, Hash),
     pub(crate) vaults: BTreeMap<VaultId, (u64, Hash)>,
     pub(crate) slots: BTreeMap<String, Hash>,
+    pub(crate) fallback: Option<DeviceId>,
 }
 
 impl AccountState {
@@ -68,6 +69,7 @@ impl AccountState {
             registry: (0, [0; KEY_LEN]),
             vaults: BTreeMap::new(),
             slots: BTreeMap::new(),
+            fallback: None,
         };
         let plaintext = astra_crypto::decrypt(
             &user_key.derive(Purpose::KeyWrap),
@@ -96,6 +98,9 @@ impl AccountState {
             .iter()
             .map(|slot| (slot.name.clone(), slot.digest.into_array()))
             .collect();
+        state.fallback = contents
+            .fallback
+            .map(|device| DeviceId(device.into_array()));
         if state.contents() != plaintext.as_bytes() {
             return Err(VaultError::NonCanonical);
         }
@@ -132,6 +137,7 @@ impl AccountState {
                     vault: ByteArray::new(vault.0),
                 })
                 .collect(),
+            fallback: self.fallback.map(|device| ByteArray::new(device.0)),
             registry: WireRegistryPin {
                 seq: self.registry.0,
                 hash: ByteArray::new(self.registry.1),
@@ -250,6 +256,8 @@ struct WireContents {
     slots: Vec<WireSlot>,
     server: String,
     vaults: Vec<WirePin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fallback: Option<ByteArray<ID_LEN>>,
     registry: WireRegistryPin,
 }
 
@@ -338,7 +346,17 @@ mod tests {
             registry: (4, [1; KEY_LEN]),
             vaults: BTreeMap::from([(VaultId([2; ID_LEN]), (5, [3; KEY_LEN]))]),
             slots: BTreeMap::from([("password".to_owned(), [4; KEY_LEN])]),
+            fallback: None,
         };
+        let with_fallback = AccountState {
+            fallback: Some(DeviceId([6; ID_LEN])),
+            ..state.clone()
+        };
+        let sealed = with_fallback.seal(&user_key, store).unwrap();
+        assert_eq!(
+            AccountState::open(&user_key, store, &sealed).unwrap(),
+            with_fallback
+        );
         let sealed = state.seal(&user_key, store).unwrap();
         assert_eq!(
             AccountState::open(&user_key, store, &sealed).unwrap(),

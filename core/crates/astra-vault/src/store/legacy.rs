@@ -50,7 +50,7 @@ pub(super) fn migrate(
     let vaults = verified_vaults(connection, user_key, &chain)?;
     let recovery_slot = db::slot(connection, RECOVERY_SLOT)?;
     let recovery = match (fallback, &recovery_slot) {
-        (Some(Fallback::Recovery(key, id)), Some(slot)) => Some((
+        (Some(Fallback::Recovery(key, id, _)), Some(slot)) => Some((
             RecoveryInfo {
                 id: *id,
                 sign: key.verifying_key(),
@@ -147,6 +147,7 @@ pub(super) fn migrate(
         registry: registry.head(),
         vaults: pins,
         slots: slot_digests(connection)?,
+        fallback: fallback.map(|_| device),
     };
     db::put_slot(connection, ACCOUNT_SLOT, &state.seal(user_key, store)?)?;
     connection.pragma_update(None, "user_version", db::SCHEMA_VERSION)?;

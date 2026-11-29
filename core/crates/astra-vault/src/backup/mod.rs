@@ -460,15 +460,17 @@ impl VaultStore {
         for (index, backup) in contents.vaults.iter().enumerate() {
             let target = if backup.id == contents.personal {
                 self.personal_vault()
-            } else {
+            } else if self.vaults.contains_key(&backup.id) {
                 backup.id
+            } else {
+                self.restored_vault_id(backup.id)?
             };
             if !targets.insert(target) {
                 return Err(VaultError::InvalidField);
             }
             let existing = self.vaults.get(&target);
             if existing.is_some_and(|state| state.vault.kind() != VaultKind::Personal) {
-                continue;
+                return Err(VaultError::OrganisationVault);
             }
             let vault_name = existing
                 .map_or(backup.vault.name(), |state| state.vault.name())
@@ -625,6 +627,24 @@ impl VaultStore {
             changes,
             report,
         })
+    }
+}
+
+pub(crate) fn derive_restored_vault_id(
+    user_key: &SymmetricKey,
+    backup: VaultId,
+    retired: impl Fn(VaultId) -> bool,
+) -> Result<VaultId, VaultError> {
+    let key = user_key.derive(Purpose::RestoredVault);
+    let mut attempt = 0u64;
+    loop {
+        let digest = key.mac(&encode(&(ByteArray::new(backup.0), attempt)))?;
+        let mut id = [0; ID_LEN];
+        id.copy_from_slice(&digest[..ID_LEN]);
+        if !retired(VaultId(id)) {
+            return Ok(VaultId(id));
+        }
+        attempt = next_position(attempt)?;
     }
 }
 
@@ -854,14 +874,65 @@ mod tests {
                 entries: Vec::new(),
             }],
         };
-        let report = store.restore_backup(&crafted).unwrap();
-        assert_eq!(report, RestoreReport::default());
+        assert_eq!(
+            store.preview_restore(&crafted).err(),
+            Some(VaultError::OrganisationVault)
+        );
+        assert_eq!(
+            store.restore_backup(&crafted).err(),
+            Some(VaultError::OrganisationVault)
+        );
         assert!(store.folders(organisation).unwrap().is_empty());
         assert_eq!(
             store.vault(organisation).unwrap().kind(),
             VaultKind::Organisation
         );
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod restored_ids {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const BACKUP_VAULT: VaultId = VaultId([0xa1; ID_LEN]);
+
+    fn user_key() -> SymmetricKey {
+        SymmetricKey::from_bytes([0x55; 32])
+    }
+
+    pub(super) fn render() -> Value {
+        let first = derive_restored_vault_id(&user_key(), BACKUP_VAULT, |_| false).unwrap();
+        let second = derive_restored_vault_id(&user_key(), BACKUP_VAULT, |id| id == first).unwrap();
+        json!({
+            "description": "Restored vault ids: the first 16 bytes of HMAC-SHA-256 under the User Key subkey HKDF-SHA-256(user key, \"astra/v1/restored-vault\") over the deterministic CBOR array [backup vault id, attempt], with attempt counting up from 0 past every retired id",
+            "confirmed_by": "HKDF, HMAC and the CBOR message rebuilt with the Python standard library in spec/tools/check_vectors.py",
+            "user_key_hex": hex::encode([0x55u8; 32]),
+            "backup_vault_id_hex": hex::encode(BACKUP_VAULT.0),
+            "cases": [
+                {"retired_hex": [], "id_hex": hex::encode(first.0)},
+                {"retired_hex": [hex::encode(first.0)], "id_hex": hex::encode(second.0)},
+            ],
+        })
+    }
+
+    #[test]
+    fn restored_ids_match_the_shared_vectors() {
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../../../../../spec/vectors/vault/restored-vault.json"
+        ))
+        .unwrap();
+        assert_eq!(render(), vectors);
+    }
+
+    #[test]
+    fn restored_ids_depend_on_the_user_key() {
+        let other = SymmetricKey::from_bytes([0x56; 32]);
+        assert_ne!(
+            derive_restored_vault_id(&user_key(), BACKUP_VAULT, |_| false),
+            derive_restored_vault_id(&other, BACKUP_VAULT, |_| false)
+        );
     }
 }
 
@@ -891,7 +962,7 @@ mod restore_tests {
     }
 
     type Snapshot = Vec<(
-        Option<VaultId>,
+        bool,
         String,
         u64,
         Vec<(ItemId, Vec<u8>)>,
@@ -905,7 +976,7 @@ mod restore_tests {
             .map(|(id, vault)| {
                 let state = store.state(id).unwrap();
                 (
-                    (id != personal).then_some(id),
+                    id == personal,
                     vault.name().to_owned(),
                     vault.order(),
                     state
@@ -1011,7 +1082,9 @@ mod restore_tests {
         )
         .unwrap();
         assert!(snapshot(&reopened, target_personal) == expected);
-        assert_eq!(reopened.favourites(), [(client, items[3].1)]);
+        let restored_client = reopened.vaults()[1].0;
+        assert_ne!(restored_client, client);
+        assert_eq!(reopened.favourites(), [(restored_client, items[3].1)]);
         std::fs::remove_dir_all(&directory).unwrap();
     }
 }

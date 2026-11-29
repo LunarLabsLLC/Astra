@@ -73,7 +73,8 @@ impl From<VaultError> for AstraError {
             | VaultError::FolderDepth
             | VaultError::Trashed
             | VaultError::NotTrashed
-            | VaultError::NotCounterBased => Self::NotAllowed,
+            | VaultError::NotCounterBased
+            | VaultError::RecoveryKeyUnconfirmed => Self::NotAllowed,
             VaultError::WeakPassword => Self::PasswordTooWeak,
             VaultError::Damaged => Self::Damaged,
             VaultError::PreviewOutdated => Self::RestoreOutdated,

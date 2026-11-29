@@ -100,6 +100,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "hkdf",
+ "hmac",
  "hpke",
  "p256",
  "serde",

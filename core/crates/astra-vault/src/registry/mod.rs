@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use astra_crypto::{
     KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, SIGNATURE_LEN, Signature, SigningKey, TAG_LEN,
@@ -15,7 +15,7 @@ pub(crate) const REGISTRY_VERSION: u64 = 1;
 pub(crate) const MAX_ENTRY_LEN: usize = 16 * 1024;
 pub(crate) const MAX_ACTIVE_DEVICES: usize = 50;
 pub(crate) const MAX_VAULTS: usize = 100;
-const LOCAL_SERVER: &str = "local";
+pub(crate) const LOCAL_SERVER: &str = "local";
 
 pub(crate) type Hash = [u8; KEY_LEN];
 
@@ -71,6 +71,7 @@ pub(crate) enum EntryKind {
         device: DeviceId,
         key: VerifyingKey,
         personal: VaultId,
+        server: String,
         recovery: Option<Box<RecoveryInfo>>,
     },
     AddDevice {
@@ -85,6 +86,7 @@ pub(crate) enum EntryKind {
     ReplaceDevice {
         old: DeviceId,
         new: DeviceId,
+        last: BTreeMap<VaultId, u64>,
     },
     SetRecovery {
         recovery: Option<Box<RecoveryInfo>>,
@@ -122,12 +124,13 @@ impl EntryKind {
                 device,
                 key,
                 personal,
+                server,
                 recovery,
             } => {
                 wire.device = Some(ByteArray::new(device.0));
                 wire.dsk_pub = Some(ByteArray::new(key.to_bytes()));
                 wire.personal = Some(ByteArray::new(personal.0));
-                wire.server = Some(LOCAL_SERVER.to_owned());
+                wire.server = Some(server.clone());
                 wire.recovery = recovery.as_deref().map(WireRecovery::from_info);
             }
             Self::AddDevice { device, key, via } => {
@@ -137,18 +140,12 @@ impl EntryKind {
             }
             Self::RevokeDevice { device, last } => {
                 wire.device = Some(ByteArray::new(device.0));
-                wire.last = Some(
-                    last.iter()
-                        .map(|(vault, counter)| WireLast {
-                            vault: ByteArray::new(vault.0),
-                            counter: *counter,
-                        })
-                        .collect(),
-                );
+                wire.last = Some(last_to_wire(last));
             }
-            Self::ReplaceDevice { old, new } => {
+            Self::ReplaceDevice { old, new, last } => {
                 wire.old = Some(ByteArray::new(old.0));
                 wire.new = Some(ByteArray::new(new.0));
+                wire.last = Some(last_to_wire(last));
             }
             Self::SetRecovery { recovery } => {
                 wire.recovery = recovery.as_deref().map(WireRecovery::from_info);
@@ -194,6 +191,7 @@ impl EntryKind {
                     device: DeviceId(id(&wire.device)?),
                     key: key()?,
                     personal: VaultId(id(&wire.personal)?),
+                    server: wire.server.clone().ok_or(VaultError::Malformed)?,
                     recovery: recovery()?,
                 }
             }
@@ -203,26 +201,14 @@ impl EntryKind {
                 via: Via::from_name(wire.via.as_deref().ok_or(VaultError::Malformed)?)
                     .ok_or(VaultError::InvalidField)?,
             },
-            "revoke-device" => {
-                let list = wire.last.as_ref().ok_or(VaultError::Malformed)?;
-                let last: BTreeMap<VaultId, u64> = list
-                    .iter()
-                    .map(|item| (VaultId(item.vault.into_array()), item.counter))
-                    .collect();
-                if !list
-                    .windows(2)
-                    .all(|pair| pair[0].vault.into_array() < pair[1].vault.into_array())
-                {
-                    return Err(VaultError::NonCanonical);
-                }
-                Self::RevokeDevice {
-                    device: DeviceId(id(&wire.device)?),
-                    last,
-                }
-            }
+            "revoke-device" => Self::RevokeDevice {
+                device: DeviceId(id(&wire.device)?),
+                last: last_from_wire(wire)?,
+            },
             "replace-device" => Self::ReplaceDevice {
                 old: DeviceId(id(&wire.old)?),
                 new: DeviceId(id(&wire.new)?),
+                last: last_from_wire(wire)?,
             },
             "set-recovery" => Self::SetRecovery {
                 recovery: recovery()?,
@@ -368,12 +354,14 @@ struct DeviceRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Registry {
     account: AccountId,
+    server: String,
     epoch: u64,
     personal: VaultId,
     hashes: Vec<Hash>,
     devices: BTreeMap<DeviceId, DeviceRecord>,
     recovery: Option<RecoveryInfo>,
     vaults: BTreeMap<VaultId, VaultKind>,
+    retired: BTreeSet<VaultId>,
     keyring: Option<SealedKeyring>,
 }
 
@@ -408,6 +396,7 @@ impl Registry {
             device,
             key,
             personal,
+            server,
             recovery,
         } = &entry.kind
         else {
@@ -425,6 +414,7 @@ impl Registry {
         entry.verify(&keys)?;
         Ok(Self {
             account: entry.account,
+            server: server.clone(),
             epoch: 0,
             personal: *personal,
             hashes: vec![entry.hash()],
@@ -439,6 +429,7 @@ impl Registry {
             )]),
             recovery: recovery.as_deref().copied(),
             vaults: BTreeMap::from([(*personal, VaultKind::Personal)]),
+            retired: BTreeSet::new(),
             keyring: None,
         })
     }
@@ -511,6 +502,9 @@ impl Registry {
     }
 
     fn accepts_self_enrolment(&self, via: Via) -> bool {
+        if self.server != LOCAL_SERVER {
+            return false;
+        }
         match via {
             Via::PasswordCredential => true,
             Via::Recovery => self.recovery.is_none(),
@@ -541,17 +535,17 @@ impl Registry {
             EntryKind::RevokeDevice { device, last } => {
                 self.retire(*device, entry.seq, last.clone())?;
             }
-            EntryKind::ReplaceDevice { old, new } => {
+            EntryKind::ReplaceDevice { old, new, last } => {
                 if old == new || entry.signer != Signer::Device(*new) || self.active(*new).is_none()
                 {
                     return Err(VaultError::InvalidField);
                 }
-                self.retire(*old, entry.seq, BTreeMap::new())?;
+                self.retire(*old, entry.seq, last.clone())?;
             }
             EntryKind::SetRecovery { recovery } => self.recovery = recovery.as_deref().copied(),
             EntryKind::Keyring { keyring } => self.keyring = Some(keyring.clone()),
             EntryKind::VaultAdd { vault, kind } => {
-                if self.vaults.contains_key(vault) {
+                if self.vaults.contains_key(vault) || self.retired.contains(vault) {
                     return Err(VaultError::InvalidField);
                 }
                 if self.vaults.len() >= MAX_VAULTS {
@@ -563,6 +557,7 @@ impl Registry {
                 if *vault == self.personal || self.vaults.remove(vault).is_none() {
                     return Err(VaultError::InvalidField);
                 }
+                self.retired.insert(*vault);
             }
         }
         Ok(())
@@ -613,6 +608,10 @@ impl Registry {
         &self.vaults
     }
 
+    pub(crate) fn retired(&self, vault: VaultId) -> bool {
+        self.retired.contains(&vault)
+    }
+
     pub(crate) fn active(&self, device: DeviceId) -> Option<VerifyingKey> {
         self.devices
             .get(&device)
@@ -641,7 +640,8 @@ impl Registry {
         let record = self.devices.get(&device).ok_or(VaultError::UnknownSigner)?;
         let active_then =
             record.added <= at.0 && record.removed.is_none_or(|removed| removed > at.0);
-        let within_last = record.last.get(&vault).is_none_or(|last| counter <= *last);
+        let within_last = record.removed.is_none()
+            || record.last.get(&vault).is_some_and(|last| counter <= *last);
         if !active_then || !within_last {
             return Err(VaultError::UnknownSigner);
         }
@@ -651,6 +651,29 @@ impl Registry {
 
 fn signed_message(body: &[u8]) -> Vec<u8> {
     [ENTRY_SIGNATURE_LABEL, body].concat()
+}
+
+fn last_to_wire(last: &BTreeMap<VaultId, u64>) -> Vec<WireLast> {
+    last.iter()
+        .map(|(vault, counter)| WireLast {
+            vault: ByteArray::new(vault.0),
+            counter: *counter,
+        })
+        .collect()
+}
+
+fn last_from_wire(wire: &WireFields) -> Result<BTreeMap<VaultId, u64>, VaultError> {
+    let list = wire.last.as_ref().ok_or(VaultError::Malformed)?;
+    if !list
+        .windows(2)
+        .all(|pair| pair[0].vault.into_array() < pair[1].vault.into_array())
+    {
+        return Err(VaultError::NonCanonical);
+    }
+    Ok(list
+        .iter()
+        .map(|item| (VaultId(item.vault.into_array()), item.counter))
+        .collect())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -827,6 +850,7 @@ mod tests {
                 device: FIRST,
                 key: keys.first.verifying_key(),
                 personal: PERSONAL,
+                server: LOCAL_SERVER.to_owned(),
                 recovery: Some(Box::new(recovery_info(keys))),
             },
             Signer::Device(FIRST),
@@ -871,6 +895,7 @@ mod tests {
             EntryKind::ReplaceDevice {
                 old: FIRST,
                 new: SECOND,
+                last: BTreeMap::from([(PERSONAL, 9)]),
             },
             Signer::Device(SECOND),
             &[&keys.second],
@@ -1093,6 +1118,19 @@ mod tests {
                 .to_cbor(),
                 "invalid_field",
             ),
+            (
+                "a deleted vault id added again",
+                8,
+                after(
+                    entries,
+                    8,
+                    vault_add(WORK),
+                    Signer::Device(SECOND),
+                    &[&keys.second],
+                )
+                .to_cbor(),
+                "invalid_field",
+            ),
         ];
         let genesis = &entries[0].1;
         let mut extra = genesis.to_cbor();
@@ -1118,6 +1156,31 @@ mod tests {
                 .sigs,
         });
         rows.push(("an extra field", 0, extra, "malformed"));
+        let unbound = encode(&WireBody {
+            v: REGISTRY_VERSION,
+            seq: 5,
+            body: WireFields {
+                old: Some(ByteArray::new(THIRD.0)),
+                new: Some(ByteArray::new(SECOND.0)),
+                ..WireFields::default()
+            },
+            prev: ByteArray::new(entries[4].1.hash()),
+            kind: "replace-device".to_owned(),
+            epoch: 0,
+            signer: WireSigner::from_signer(Signer::Device(SECOND)),
+            account: ByteArray::new(ACCOUNT.0),
+        });
+        rows.push((
+            "a replace-device without final counters",
+            5,
+            encode(&WireEntry {
+                sigs: vec![ByteArray::new(
+                    keys.second.sign(&signed_message(&unbound)).to_bytes(),
+                )],
+                body: ByteBuf::from(unbound),
+            }),
+            "malformed",
+        ));
         rows.push((
             "trailing bytes",
             0,
@@ -1132,7 +1195,7 @@ mod tests {
         let key = |key: &SigningKey| hex::encode(key.verifying_key().to_bytes());
         json!({
             "description": "Account registry entries: deterministic CBOR {body: bstr(entry_body), sigs: [ed25519]}; entry_body is {v, seq, body, prev, type, epoch, signer, account}; prev is SHA-256 of the previous entry_body; each signature covers \"astra/v1/registry-entry\" || entry_body",
-            "confirmed_by": "SHA-256 of each body and every Ed25519 signature checked with the Python cryptography package; the CBOR layout comes from the Rust core",
+            "confirmed_by": "SHA-256 of each body and every Ed25519 signature checked with the Python cryptography package; every body and entry rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the public keys, the recovery id and the signatures from this file",
             "keys": {
                 "first": {"seed_hex": hex::encode([1u8; KEY_LEN]), "public_hex": key(&keys.first)},
                 "second": {"seed_hex": hex::encode([2u8; KEY_LEN]), "public_hex": key(&keys.second)},
@@ -1199,11 +1262,25 @@ mod tests {
             Some(VaultError::UnknownSigner)
         );
         assert_eq!(
+            registry.commit_signer(FIRST, at(3), PERSONAL, 10).err(),
+            Some(VaultError::UnknownSigner)
+        );
+        assert_eq!(
+            registry.commit_signer(FIRST, at(3), WORK, 1).err(),
+            Some(VaultError::UnknownSigner)
+        );
+        assert_eq!(
             registry.commit_signer(THIRD, at(5), WORK, 7),
             Ok(keys.third.verifying_key())
         );
         assert_eq!(
             registry.commit_signer(THIRD, at(5), WORK, 8).err(),
+            Some(VaultError::UnknownSigner)
+        );
+        assert_eq!(
+            registry
+                .commit_signer(THIRD, at(5), VaultId([0xa2; ID_LEN]), 1)
+                .err(),
             Some(VaultError::UnknownSigner)
         );
         assert_eq!(
@@ -1250,6 +1327,60 @@ mod tests {
     }
 
     #[test]
+    fn a_decoded_genesis_keeps_the_server_it_names() {
+        let entry = chain(&keys()).remove(0).1;
+        let bytes = entry.to_cbor();
+        let decoded = Entry::from_cbor(&bytes).unwrap();
+        assert!(matches!(
+            &decoded.kind,
+            EntryKind::Genesis { server, .. } if server == LOCAL_SERVER
+        ));
+        assert_eq!(decoded.to_cbor(), bytes);
+        let registry = Registry::from_entries([bytes.as_slice()].into_iter()).unwrap();
+        assert_eq!(registry.server, LOCAL_SERVER);
+    }
+
+    #[test]
+    fn self_enrolment_is_accepted_only_on_a_local_registry() {
+        let keys = keys();
+        let genesis = |server: &str| {
+            Registry::genesis(
+                ACCOUNT,
+                EntryKind::Genesis {
+                    device: FIRST,
+                    key: keys.first.verifying_key(),
+                    personal: PERSONAL,
+                    server: server.to_owned(),
+                    recovery: None,
+                },
+                &[&keys.first],
+            )
+            .unwrap()
+        };
+        let (local, _) = genesis(LOCAL_SERVER);
+        let (synced, synced_genesis) = genesis("https://sync.scala.gg");
+        assert_eq!(
+            Entry::from_cbor(&synced_genesis).err(),
+            Some(VaultError::UnsupportedVersion)
+        );
+        for via in [Via::PasswordCredential, Via::Recovery] {
+            let enrol = |mut registry: Registry| {
+                registry.append(
+                    EntryKind::AddDevice {
+                        device: SECOND,
+                        key: keys.second.verifying_key(),
+                        via,
+                    },
+                    Signer::Device(SECOND),
+                    &[&keys.second],
+                )
+            };
+            assert!(enrol(local.clone()).is_ok());
+            assert_eq!(enrol(synced.clone()).err(), Some(VaultError::UnknownSigner));
+        }
+    }
+
+    #[test]
     fn appending_uses_the_same_rules_as_verifying() {
         let keys = keys();
         let (mut registry, genesis) = Registry::genesis(
@@ -1258,6 +1389,7 @@ mod tests {
                 device: FIRST,
                 key: keys.first.verifying_key(),
                 personal: PERSONAL,
+                server: LOCAL_SERVER.to_owned(),
                 recovery: None,
             },
             &[&keys.first],

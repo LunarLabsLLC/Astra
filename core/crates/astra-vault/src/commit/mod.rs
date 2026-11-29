@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 
 use crate::cbor::{decode_canonical, encode};
-use crate::registry::Hash;
+use crate::registry::{Hash, Registry};
 use crate::{
     DeviceId, FORMAT_VERSION, ID_LEN, ItemId, Vault, VaultError, VaultId, VaultKind, WrappedKey,
 };
@@ -240,6 +240,46 @@ impl Commit {
         }
         Ok(())
     }
+}
+
+pub(crate) fn verify_chain<'a>(
+    registry: &Registry,
+    commits: &'a [Commit],
+    verified: (u64, Hash),
+    (seq, hash): (u64, Hash),
+) -> Result<(&'a Commit, &'a Commit), VaultError> {
+    let (genesis, head) = match commits {
+        [] => return Err(VaultError::Rollback),
+        [genesis, ..] => (genesis, &commits[commits.len() - 1]),
+    };
+    genesis.check_genesis()?;
+    for pair in commits.windows(2) {
+        pair[1].check_follows(&pair[0])?;
+    }
+    let head_seq = head.header().seq;
+    if head_seq < seq {
+        return Err(VaultError::Rollback);
+    }
+    if head_seq > seq || head.hash() != hash {
+        return Err(VaultError::Tampered);
+    }
+    let from = usize::try_from(verified.0).map_err(|_| VaultError::InvalidField)?;
+    match commits.get(from) {
+        Some(pinned) if pinned.hash() == verified.1 => {}
+        Some(_) => return Err(VaultError::Tampered),
+        None => return Err(VaultError::Rollback),
+    }
+    for commit in &commits[from..] {
+        verify_signer(registry, commit)?;
+    }
+    Ok((genesis, head))
+}
+
+pub(crate) fn verify_signer(registry: &Registry, commit: &Commit) -> Result<(), VaultError> {
+    let header = commit.header();
+    let key =
+        registry.commit_signer(header.device, header.registry, header.vault, header.counter)?;
+    commit.verify(&key)
 }
 
 pub(crate) fn record_set_digest(vault: VaultId, epoch: u64, leaves: &[Leaf]) -> Hash {
@@ -700,7 +740,7 @@ mod tests {
         };
         json!({
             "description": "Vault commits: deterministic CBOR {sig, body: bstr(commit_body)}; the signature covers \"astra/v1/vault-commit\" || commit_body; prev is SHA-256 of the previous commit_body; records.digest is SHA-256 of the record-set preimage, the CBOR array [\"astra/v1/record-set\", vault, epoch, [leaf...]] with leaves {env?, key?, item, live, version} sorted by item",
-            "confirmed_by": "SHA-256 of the preimage and of each body, and every Ed25519 signature, checked with the Python cryptography package; the CBOR layout comes from the Rust core",
+            "confirmed_by": "SHA-256 of the preimage and of each body, and every Ed25519 signature, checked with the Python cryptography package; the preimage, every body and commit rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the signatures, the meta ciphertext and the wrapped vault key from this file",
             "vault_id_hex": hex::encode(VAULT.0),
             "vault_key_hex": hex::encode([0x42u8; KEY_LEN]),
             "user_key_hex": hex::encode([0x55u8; KEY_LEN]),
@@ -731,6 +771,82 @@ mod tests {
 
     fn commit(text: &Value) -> Result<Commit, VaultError> {
         Commit::from_cbor(&hex::decode(text.as_str().unwrap()).unwrap())
+    }
+
+    #[test]
+    fn every_commit_past_the_verified_pin_needs_an_active_signer() {
+        use crate::AccountId;
+        use crate::registry::{EntryKind, Signer, Via};
+        let (mut registry, _) = Registry::genesis(
+            AccountId([0x0a; ID_LEN]),
+            EntryKind::Genesis {
+                device: FIRST,
+                key: signer(1).verifying_key(),
+                personal: VAULT,
+                server: crate::registry::LOCAL_SERVER.to_owned(),
+                recovery: None,
+            },
+            &[&signer(1)],
+        )
+        .unwrap();
+        registry
+            .append(
+                EntryKind::AddDevice {
+                    device: SECOND,
+                    key: signer(2).verifying_key(),
+                    via: Via::PasswordCredential,
+                },
+                Signer::Device(SECOND),
+                &[&signer(2)],
+            )
+            .unwrap();
+        let build = |previous: Option<&Commit>, device, key: &SigningKey| {
+            let mut header =
+                CommitHeader::after(previous, VAULT, VaultKind::Personal, device).unwrap();
+            header.registry = registry.head();
+            if previous.is_none() {
+                header.vault_key = genesis().header().vault_key;
+            }
+            seal(header, key, 0x30)
+        };
+        let first = build(None, FIRST, &signer(1));
+        let pin = (0, first.hash());
+        for (name, device, key, error) in [
+            (
+                "a forged signature",
+                SECOND,
+                signer(3),
+                VaultError::Tampered,
+            ),
+            (
+                "an unknown device",
+                DeviceId([0x33; ID_LEN]),
+                signer(2),
+                VaultError::UnknownSigner,
+            ),
+        ] {
+            let middle = build(Some(&first), device, &key);
+            let last = build(Some(&middle), FIRST, &signer(1));
+            let commits = [first.clone(), middle, last];
+            let head = (2, commits[2].hash());
+            assert_eq!(
+                verify_chain(&registry, &commits, pin, head).err(),
+                Some(error),
+                "{name}"
+            );
+            assert!(verify_chain(&registry, &commits, head, head).is_ok());
+        }
+        let commits = [first.clone(), build(Some(&first), SECOND, &signer(2))];
+        let head = (1, commits[1].hash());
+        assert!(verify_chain(&registry, &commits, pin, head).is_ok());
+        assert_eq!(
+            verify_chain(&registry, &commits, (0, [0; KEY_LEN]), head).err(),
+            Some(VaultError::Tampered)
+        );
+        assert_eq!(
+            verify_chain(&registry, &commits, (2, head.1), head).err(),
+            Some(VaultError::Rollback)
+        );
     }
 
     #[test]
