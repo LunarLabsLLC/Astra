@@ -16,7 +16,7 @@ use astra_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
 use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Secret};
 use astra_vault::{
     AddOutcome, Entry, EntryEdit, Existing, ID_LEN, ItemId, PasswordStrength, Protection as Lock,
-    Unlock, VaultError, VaultId, VaultKind, VaultStore,
+    Rotation, RotationRecovery, Unlock, VaultError, VaultId, VaultKind, VaultStore,
 };
 use data_encoding::HEXLOWER;
 use zeroize::Zeroizing;
@@ -269,6 +269,7 @@ impl Desktop {
                     if methods.password {
                         let password = password.ok_or(UiError::PasswordRequired)?;
                         store.keep_password_identity(password.as_bytes())?;
+                        let _ = store.resume_rotation(Some(&key), Some(password.as_bytes()));
                     }
                     (store, Protection::DesktopKeyring)
                 }
@@ -320,6 +321,7 @@ impl Desktop {
         &self,
         recovery_key_text: &str,
         password: Zeroizing<String>,
+        may_have_leaked: bool,
     ) -> Outcome<()> {
         if Self::password_strength(&password) == PasswordStrength::Weak {
             return Err(UiError::WeakPassword);
@@ -331,11 +333,18 @@ impl Desktop {
                 .store
                 .reauthenticate(Unlock::RecoveryKey(&recovery_key))
                 .map_err(wrong_recovery_key)?;
-            Ok(session.store.set_master_password(
-                password.as_bytes(),
-                PROFILE,
-                device_key.as_ref().map(|key| key as &dyn DeviceWrappingKey),
-            )?)
+            let device_key = device_key.as_ref().map(|key| key as &dyn DeviceWrappingKey);
+            if may_have_leaked {
+                return Ok(session.store.rotate_keys(Rotation {
+                    recovery: RotationRecovery::Entered(&recovery_key),
+                    device_key,
+                    password: Some(password.as_bytes()),
+                    profile: Some(PROFILE),
+                })?);
+            }
+            Ok(session
+                .store
+                .set_master_password(password.as_bytes(), PROFILE, device_key)?)
         })
     }
 
