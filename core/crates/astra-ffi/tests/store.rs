@@ -883,6 +883,7 @@ struct ProbingKey {
     store: std::sync::OnceLock<Arc<AstraStore>>,
     seen: Mutex<Vec<(bool, Option<AstraError>)>>,
     lock_during_call: bool,
+    unlocks_after_lock: Mutex<Vec<Option<AstraError>>>,
 }
 
 impl ProbingKey {
@@ -894,15 +895,17 @@ impl ProbingKey {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let seen = (store.is_locked(), store.vaults().err());
-            if lock {
+            let unlocked = lock.then(|| {
                 store.lock();
-            }
-            let _ = sender.send(seen);
+                store.unlock(password_credential()).err()
+            });
+            let _ = sender.send((seen, unlocked));
         });
-        let seen = receiver
+        let (seen, unlocked) = receiver
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the store blocked while a platform callback ran");
         self.seen.lock().unwrap().push(seen);
+        self.unlocks_after_lock.lock().unwrap().extend(unlocked);
     }
 }
 
@@ -927,7 +930,14 @@ fn probing(lock_during_call: bool) -> Arc<ProbingKey> {
         store: std::sync::OnceLock::new(),
         seen: Mutex::new(Vec::new()),
         lock_during_call,
+        unlocks_after_lock: Mutex::new(Vec::new()),
     })
+}
+
+fn password_credential() -> Credential {
+    Credential::Password {
+        password: b"correct horse battery".to_vec().into(),
+    }
 }
 
 #[test]
@@ -1014,6 +1024,106 @@ fn locking_during_a_platform_callback_wins() {
     assert_eq!(store.vaults().err(), Some(AstraError::Locked));
     assert_eq!(store.unlock(credential()).err(), Some(AstraError::Locked));
     assert!(store.is_locked());
+
+    let inner = Credential::Device {
+        key: DeviceKey::Wrapping {
+            key: key.inner.clone(),
+        },
+    };
+    let other = TestKey::new(Ok(ProtectionLevel::Tee));
+    store.unlock(inner).unwrap();
+    let enrolling = Arc::new(ProbingKey {
+        inner: other.clone(),
+        store: std::sync::OnceLock::new(),
+        seen: Mutex::new(Vec::new()),
+        lock_during_call: true,
+        unlocks_after_lock: Mutex::new(Vec::new()),
+    });
+    enrolling.store.set(store.clone()).ok().unwrap();
+    store
+        .enrol_device(DeviceKey::Wrapping {
+            key: enrolling.clone(),
+        })
+        .unwrap();
+    assert!(!enrolling.seen.lock().unwrap().is_empty());
+    assert!(store.is_locked());
+    assert_eq!(store.vaults().err(), Some(AstraError::Locked));
+    store.unlock(device(&other)).unwrap();
+    assert!(!store.needs_device_enrolment().unwrap());
+}
+
+#[test]
+fn locking_during_a_create_removes_the_new_store() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = probing(true);
+    key.store.set(store.clone()).ok().unwrap();
+    assert_eq!(
+        store
+            .create(NewProtection::Device {
+                key: DeviceKey::Wrapping { key: key.clone() },
+            })
+            .err(),
+        Some(AstraError::Locked)
+    );
+    assert!(!store.exists());
+    assert!(store.is_locked());
+    let unlocks = key.unlocks_after_lock.lock().unwrap().clone();
+    assert!(!unlocks.is_empty());
+    assert!(unlocks.iter().all(|error| *error == Some(AstraError::Busy)));
+    assert_ne!(
+        store.unlock(password_credential()).err(),
+        Some(AstraError::Busy)
+    );
+    create(&store, new_device(&TestKey::new(Ok(ProtectionLevel::Tee))));
+    assert!(store.exists());
+    assert!(!store.is_locked());
+}
+
+struct ReportsAs(Arc<TestKey>, ProtectionLevel);
+
+impl WrappingKey for ReportsAs {
+    fn wrap(&self, aad: Vec<u8>, key: Vec<u8>) -> Result<Vec<u8>, DeviceKeyError> {
+        self.0.wrap(aad, key)
+    }
+
+    fn unwrap(&self, aad: Vec<u8>, wrapped: Vec<u8>) -> Result<SecretBytes, DeviceKeyError> {
+        self.0.unwrap(aad, wrapped)
+    }
+
+    fn protection_level(&self) -> Result<ProtectionLevel, DeviceKeyError> {
+        Ok(self.1)
+    }
+}
+
+#[test]
+fn a_credential_key_reporting_software_is_too_weak_even_in_a_hardware_session() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    create(&store, new_device(&key));
+    let reporting = |level| Credential::Device {
+        key: DeviceKey::Wrapping {
+            key: Arc::new(ReportsAs(key.clone(), level)),
+        },
+    };
+    assert_eq!(
+        store
+            .replace_recovery_key(reporting(ProtectionLevel::Software))
+            .err(),
+        Some(AstraError::CredentialTooWeak)
+    );
+    assert_eq!(
+        store
+            .replace_recovery_key(reporting(ProtectionLevel::Keyring))
+            .err(),
+        Some(AstraError::CredentialTooWeak)
+    );
+    assert!(
+        store
+            .replace_recovery_key(reporting(ProtectionLevel::Tee))
+            .is_ok()
+    );
 }
 
 struct PanickingKey(Arc<TestKey>, std::sync::atomic::AtomicBool);

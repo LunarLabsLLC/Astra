@@ -10,7 +10,7 @@ pub enum AstraError {
     Locked,
     #[error("the vault store is already unlocked")]
     AlreadyUnlocked,
-    #[error("the vault store is waiting for the keystore; try again")]
+    #[error("the vault store is busy with another operation; try again")]
     Busy,
     #[error("a vault store already exists at this path")]
     AlreadyExists,

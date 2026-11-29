@@ -1,6 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use astra_crypto::{Argon2Profile, RecoveryKey};
@@ -43,6 +43,7 @@ enum State {
     Opening(u64),
     Open(Box<Session>),
     Busy(u64),
+    Cancelled(u64),
 }
 
 #[derive(uniffi::Object)]
@@ -102,7 +103,7 @@ impl AstraStore {
     }
 
     pub fn unlock(&self, credential: Credential) -> Result<(), AstraError> {
-        self.open_with(|| {
+        self.open_with(false, || {
             let (store, protection) =
                 with_credential(credential, |unlock| VaultStore::unlock(&self.path, unlock))?;
             Ok(Session::new(store, protection))
@@ -114,7 +115,7 @@ impl AstraStore {
     }
 
     pub fn is_locked(&self) -> bool {
-        !self.unlocked.load(Ordering::SeqCst)
+        !self.unlocked.load(Ordering::SeqCst) || self.state.is_poisoned()
     }
 
     pub fn needs_device_enrolment(&self) -> Result<bool, AstraError> {
@@ -126,7 +127,7 @@ impl AstraStore {
     }
 
     pub fn enrol_device(&self, key: DeviceKey) -> Result<(), AstraError> {
-        self.with_released(|session| {
+        self.with_released_write(|session| {
             let platform = PlatformKey::new(&key);
             session
                 .store
@@ -542,12 +543,30 @@ impl AstraStore {
 
 impl AstraStore {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        match self.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => {
+                let mut state = poisoned.into_inner();
+                self.close(&mut state);
+                self.state.clear_poison();
+                state
+            }
+        }
     }
 
     fn close(&self, state: &mut State) {
-        *state = State::Locked;
         self.unlocked.store(false, Ordering::SeqCst);
+        *state = match *state {
+            State::Opening(ticket) | State::Busy(ticket) | State::Cancelled(ticket) => {
+                State::Cancelled(ticket)
+            }
+            State::Locked | State::Open(_) => State::Locked,
+        };
+    }
+
+    fn settle(&self, state: &mut State) {
+        self.unlocked.store(false, Ordering::SeqCst);
+        *state = State::Locked;
     }
 
     fn ticket(&self) -> u64 {
@@ -562,7 +581,9 @@ impl AstraStore {
         let result = match &mut *state {
             State::Open(session) => run(session),
             State::Busy(_) => return Err(AstraError::Busy),
-            State::Locked | State::Opening(_) => return Err(AstraError::Locked),
+            State::Locked | State::Opening(_) | State::Cancelled(_) => {
+                return Err(AstraError::Locked);
+            }
         };
         if matches!(result, Err(AstraError::Stale)) {
             self.close(&mut state);
@@ -572,6 +593,21 @@ impl AstraStore {
 
     fn with_released<T>(
         &self,
+        run: impl FnOnce(&mut Session) -> Result<T, AstraError>,
+    ) -> Result<T, AstraError> {
+        self.release(false, run)
+    }
+
+    fn with_released_write<T>(
+        &self,
+        run: impl FnOnce(&mut Session) -> Result<T, AstraError>,
+    ) -> Result<T, AstraError> {
+        self.release(true, run)
+    }
+
+    fn release<T>(
+        &self,
+        committed: bool,
         run: impl FnOnce(&mut Session) -> Result<T, AstraError>,
     ) -> Result<T, AstraError> {
         let ticket = self.ticket();
@@ -596,10 +632,15 @@ impl AstraStore {
         let result = run(&mut session);
         let mut state = self.state();
         if !matches!(*state, State::Busy(current) if current == ticket) {
-            return Err(AstraError::Locked);
+            drop(session);
+            return if committed {
+                result
+            } else {
+                result.and(Err(AstraError::Locked))
+            };
         }
         if matches!(result, Err(AstraError::Stale)) {
-            self.close(&mut state);
+            self.settle(&mut state);
         } else {
             *state = State::Open(session);
         }
@@ -608,6 +649,7 @@ impl AstraStore {
 
     fn open_with(
         &self,
+        discard_on_cancel: bool,
         open: impl FnOnce() -> Result<Session, AstraError>,
     ) -> Result<(), AstraError> {
         let ticket = self.ticket();
@@ -619,14 +661,22 @@ impl AstraStore {
             let mut state = self.state();
             match *state {
                 State::Locked => *state = State::Opening(ticket),
-                State::Opening(_) => return Err(AstraError::Busy),
+                State::Opening(_) | State::Cancelled(_) => return Err(AstraError::Busy),
                 State::Open(_) | State::Busy(_) => return Err(AstraError::AlreadyUnlocked),
             }
         }
         let result = open();
         let mut state = self.state();
         if !matches!(*state, State::Opening(current) if current == ticket) {
-            return result.and(Err(AstraError::Locked));
+            return match result {
+                Ok(session) => {
+                    if discard_on_cancel {
+                        session.store.discard();
+                    }
+                    Err(AstraError::Locked)
+                }
+                Err(error) => Err(error),
+            };
         }
         match result {
             Ok(session) => {
@@ -635,7 +685,7 @@ impl AstraStore {
                 Ok(())
             }
             Err(error) => {
-                *state = State::Locked;
+                self.settle(&mut state);
                 Err(error)
             }
         }
@@ -646,8 +696,8 @@ impl AstraStore {
         protection: NewProtection,
         install: impl FnOnce(&mut VaultStore, &RecoveryKey) -> Result<(), VaultError>,
     ) -> Result<(), AstraError> {
-        self.open_with(|| {
-            let (mut store, protection) = match protection {
+        self.open_with(true, || {
+            let (store, protection) = match protection {
                 NewProtection::Device { key } => {
                     let platform = PlatformKey::new(&key);
                     let store = VaultStore::create(&self.path, Protection::Device(&platform))
@@ -666,21 +716,15 @@ impl AstraStore {
                     (store, None)
                 }
             };
-            let installed = RecoveryKey::generate()
-                .map_err(VaultError::from)
-                .and_then(|recovery_key| install(&mut store, &recovery_key).map(|()| recovery_key));
-            match installed {
-                Ok(recovery_key) => {
-                    let mut session = Session::new(store, protection);
-                    session.new_recovery_key = Some(recovery_key);
-                    Ok(session)
-                }
-                Err(error) => {
-                    drop(store);
-                    remove_store_files(&self.path);
-                    Err(error.into())
-                }
+            let mut created = NewStore(Some(store));
+            let recovery_key = RecoveryKey::generate()?;
+            if let Some(store) = created.0.as_mut() {
+                install(store, &recovery_key)?;
             }
+            let store = created.0.take().ok_or(AstraError::Internal)?;
+            let mut session = Session::new(store, protection);
+            session.new_recovery_key = Some(recovery_key);
+            Ok(session)
         })
     }
 
@@ -740,20 +784,13 @@ fn with_credential<T>(
 }
 
 fn reauthenticate(session: &Session, credential: Credential) -> Result<(), AstraError> {
-    if matches!(credential, Credential::Device { .. })
-        && !session.protection.is_some_and(ProtectionLevel::is_hardware)
+    if let Credential::Device { key } = &credential
+        && (!session.protection.is_some_and(ProtectionLevel::is_hardware)
+            || !PlatformKey::new(key).protection_level().is_hardware())
     {
         return Err(AstraError::CredentialTooWeak);
     }
     with_credential(credential, |unlock| session.store.reauthenticate(unlock)).map(|_| ())
-}
-
-fn remove_store_files(path: &Path) {
-    for suffix in ["", "-journal", "-wal", "-shm"] {
-        let mut file = path.as_os_str().to_owned();
-        file.push(suffix);
-        let _ = std::fs::remove_file(file);
-    }
 }
 
 fn device_error(platform: &PlatformKey<'_>, error: VaultError) -> AstraError {
@@ -840,6 +877,16 @@ fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
+struct NewStore(Option<VaultStore>);
+
+impl Drop for NewStore {
+    fn drop(&mut self) {
+        if let Some(store) = self.0.take() {
+            store.discard();
+        }
+    }
+}
+
 struct Release<'a> {
     store: &'a AstraStore,
     ticket: u64,
@@ -848,8 +895,12 @@ struct Release<'a> {
 impl Drop for Release<'_> {
     fn drop(&mut self) {
         let mut state = self.store.state();
-        if matches!(*state, State::Busy(ticket) | State::Opening(ticket) if ticket == self.ticket) {
-            self.store.close(&mut state);
+        if matches!(
+            *state,
+            State::Busy(ticket) | State::Opening(ticket) | State::Cancelled(ticket)
+                if ticket == self.ticket
+        ) {
+            self.store.settle(&mut state);
         }
     }
 }
@@ -904,6 +955,41 @@ mod tests {
         assert!(panicked.is_err());
         assert!(store.is_locked());
         assert_eq!(store.vaults().err(), Some(AstraError::Locked));
+        assert!(!path.exists());
+        store.create(password()).unwrap();
+        assert!(!store.is_locked());
+        assert!(store.vaults().is_ok());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    fn password() -> NewProtection {
+        NewProtection::Password {
+            password: b"correct horse battery".to_vec().into(),
+            profile: PasswordProfile::Constrained,
+        }
+    }
+
+    #[test]
+    fn a_panic_under_the_session_lock_fails_closed() {
+        let directory = std::env::temp_dir().join(format!(
+            "astra-ffi-unit-{}",
+            HEXLOWER.encode(&astra_crypto::random_bytes::<8>().unwrap())
+        ));
+        let store = AstraStore::new(
+            directory
+                .join("vault.sqlite")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        store.create(password()).unwrap();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            store.with(|_| -> Result<(), AstraError> { panic!("injected") })
+        }));
+        assert!(panicked.is_err());
+        assert!(store.is_locked());
+        assert_eq!(store.vaults().err(), Some(AstraError::Locked));
+        assert!(!store.state.is_poisoned());
+        assert!(store.is_locked());
         store
             .unlock(Credential::Password {
                 password: b"correct horse battery".to_vec().into(),
