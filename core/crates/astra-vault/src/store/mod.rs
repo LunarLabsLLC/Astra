@@ -284,6 +284,14 @@ impl VaultStore {
     }
 
     pub fn unlock(path: &Path, unlock: Unlock<'_>) -> Result<Self, VaultError> {
+        Self::unlock_with(path, unlock, Self::upgrade_identity)
+    }
+
+    fn unlock_with(
+        path: &Path,
+        unlock: Unlock<'_>,
+        upgrade: impl FnOnce(&mut Self, &Sealer<'_>, bool) -> Result<(), VaultError>,
+    ) -> Result<Self, VaultError> {
         let (connection, version) = db::open(path)?;
         let required = |name| db::slot(&connection, name)?.ok_or(VaultError::NotFound);
         let store = store_from_cbor(&required(STORE_SLOT)?)?;
@@ -304,6 +312,7 @@ impl VaultStore {
             Unlock::Password(_) => (None, Some(Fallback::Password)),
         };
         let opened = open_user_key(&connection, store, unlock)?;
+        let password_sealed = device_key.is_none() && opened.password_identity.is_some();
         let sealer = match (device_key, opened.password_identity) {
             (Some(device_key), _) => Some(Sealer::Device(device_key)),
             (None, Some(identity_key)) => Some(Sealer::Password(identity_key)),
@@ -327,7 +336,10 @@ impl VaultStore {
                 .unwrap_or(true)
             && (opened.legacy_slot || vault_store.needs_identity_upgrade())
         {
-            let _ = vault_store.upgrade_identity(&sealer, opened.legacy_slot);
+            let _ = upgrade(&mut vault_store, &sealer, opened.legacy_slot);
+        }
+        if password_sealed && vault_store.needs_device_enrolment() {
+            vault_store.read_only = Some(VaultError::NotEnrolled);
         }
         Ok(vault_store)
     }
@@ -2675,6 +2687,30 @@ mod tests {
         store
             .rename_vault(store.personal_vault(), "Written")
             .unwrap();
+    }
+
+    #[test]
+    fn a_failed_identity_upgrade_leaves_a_password_store_read_only_and_unchanged() {
+        let fixture = fixture();
+        copy_fixture(&fixture, "v2-password.sqlite");
+        let before = std::fs::read(&fixture.path).unwrap();
+        let mut store = VaultStore::unlock_with(
+            &fixture.path,
+            Unlock::Password(FIXTURE_PASSWORD),
+            |_, _, _| Err(VaultError::Storage),
+        )
+        .unwrap();
+        assert!(store.needs_device_enrolment());
+        assert_eq!(
+            store.create_vault("Work").err(),
+            Some(VaultError::NotEnrolled)
+        );
+        drop(store);
+        assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
+        let mut store =
+            VaultStore::unlock(&fixture.path, Unlock::Password(FIXTURE_PASSWORD)).unwrap();
+        assert_one_enrolled_device(&store);
+        store.create_vault("Work").unwrap();
     }
 
     #[test]
