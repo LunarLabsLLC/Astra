@@ -648,7 +648,7 @@ impl VaultStore {
     fn reauthenticated(&self, unlock: Unlock<'_>) -> Result<Opened, VaultError> {
         let device = matches!(unlock, Unlock::Device(_));
         let opened = open_user_key(&self.connection, self.store, unlock)?;
-        if opened.user_key.recovery_id() != self.user_key.recovery_id() {
+        if opened.user_key.user_key_id() != self.user_key.user_key_id() {
             return Err(VaultError::Crypto(CryptoError::Decrypt));
         }
         if device
@@ -2376,7 +2376,7 @@ fn device_slot(
 ) -> Result<Change, VaultError> {
     let slot = device::seal_keys(device_key, device, store, user_key, signer, encryption)?;
     let round_trips = device::open_keys(device_key, device, store, &slot).is_ok_and(|opened| {
-        opened.user_key.recovery_id() == user_key.recovery_id()
+        opened.user_key.user_key_id() == user_key.user_key_id()
             && opened.signer.verifying_key() == signer.verifying_key()
             && opened
                 .encryption

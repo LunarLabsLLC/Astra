@@ -8,6 +8,7 @@ use crate::CryptoError;
 
 pub const KEY_LEN: usize = 32;
 pub const RECOVERY_ID_LABEL: &str = "astra/v1/recovery-id";
+pub const USER_KEY_ID_LABEL: &str = "astra/v1/user-key-id";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Purpose {
@@ -121,6 +122,12 @@ impl SymmetricKey {
         RecoveryId(bytes)
     }
 
+    pub fn user_key_id(&self) -> [u8; KEY_LEN] {
+        let mut bytes = [0u8; KEY_LEN];
+        self.expand(USER_KEY_ID_LABEL, &mut bytes);
+        bytes
+    }
+
     fn expand(&self, label: &str, output: &mut [u8; KEY_LEN]) {
         Hkdf::<Sha256>::new(None, self.0.as_slice())
             .expand(label.as_bytes(), output)
@@ -216,7 +223,7 @@ mod tests {
         .unwrap();
         let root =
             SymmetricKey::from_bytes(hex::decode(&vectors.ikm_hex).unwrap().try_into().unwrap());
-        assert_eq!(vectors.cases.len(), Purpose::ALL.len() + 1);
+        assert_eq!(vectors.cases.len(), Purpose::ALL.len() + 2);
         for case in &vectors.cases {
             let output = match Purpose::ALL
                 .into_iter()
@@ -227,6 +234,7 @@ mod tests {
                     assert_eq!(subkey.purpose(), purpose);
                     *subkey.expose()
                 }
+                None if case.label == USER_KEY_ID_LABEL => root.user_key_id(),
                 None => {
                     assert_eq!(case.label, RECOVERY_ID_LABEL);
                     *root.recovery_id().as_bytes()
