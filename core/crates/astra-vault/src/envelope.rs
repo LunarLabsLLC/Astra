@@ -1,16 +1,11 @@
 use astra_crypto::{CryptoError, NONCE_LEN, Nonce, Plaintext, Purpose, SubKey, Suite, TAG_LEN};
-use ciborium::Value;
+use serde::{Deserialize, Serialize};
+use serde_bytes::ByteBuf;
 
 pub const FORMAT_VERSION: u64 = 1;
 pub const ID_LEN: usize = 16;
 pub const MAX_ENVELOPE_LEN: usize = 1024 * 1024;
 pub const AAD_LABEL: &[u8] = b"astra/v1/record";
-
-const KEY_V: &str = "v";
-const KEY_SUITE: &str = "suite";
-const KEY_KID: &str = "kid";
-const KEY_NONCE: &str = "nonce";
-const KEY_CT: &str = "ct";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct KeyId(pub [u8; ID_LEN]);
@@ -108,41 +103,33 @@ impl Envelope {
     }
 
     pub fn to_cbor(&self) -> Vec<u8> {
-        encode(&Value::Map(vec![
-            entry(KEY_V, Value::Integer(FORMAT_VERSION.into())),
-            entry(KEY_CT, Value::Bytes(self.ciphertext.clone())),
-            entry(KEY_KID, Value::Bytes(self.kid.0.to_vec())),
-            entry(KEY_NONCE, Value::Bytes(self.nonce.as_bytes().to_vec())),
-            entry(KEY_SUITE, Value::Integer(self.suite.id().into())),
-        ]))
+        encode(&WireEnvelope {
+            v: FORMAT_VERSION,
+            ct: &self.ciphertext,
+            kid: &self.kid.0,
+            nonce: self.nonce.as_bytes(),
+            suite: self.suite.id(),
+        })
     }
 
     pub fn from_cbor(bytes: &[u8]) -> Result<Self, EnvelopeError> {
         if bytes.len() > MAX_ENVELOPE_LEN {
             return Err(EnvelopeError::TooLarge);
         }
-        let value: Value = ciborium::from_reader(bytes).map_err(|_| EnvelopeError::Malformed)?;
-        let Value::Map(entries) = value else {
-            return Err(EnvelopeError::Malformed);
-        };
-        let field = |name: &str| {
-            entries
-                .iter()
-                .find(|(key, _)| key.as_text() == Some(name))
-                .map(|(_, value)| value)
-        };
-        if unsigned(field(KEY_V))? != FORMAT_VERSION {
+        let decoded: DecodedEnvelope =
+            ciborium::from_reader(bytes).map_err(|_| EnvelopeError::Malformed)?;
+        if decoded.v.ok_or(EnvelopeError::Malformed)? != FORMAT_VERSION {
             return Err(EnvelopeError::UnsupportedVersion);
         }
-        let suite =
-            Suite::from_id(unsigned(field(KEY_SUITE))?).ok_or(EnvelopeError::UnsupportedSuite)?;
-        let kid = KeyId(fixed(field(KEY_KID))?);
-        let nonce = Nonce::from_bytes(fixed::<NONCE_LEN>(field(KEY_NONCE))?);
-        let ciphertext = field(KEY_CT)
-            .and_then(Value::as_bytes)
+        let suite = Suite::from_id(decoded.suite.ok_or(EnvelopeError::Malformed)?)
+            .ok_or(EnvelopeError::UnsupportedSuite)?;
+        let kid = KeyId(fixed(decoded.kid)?);
+        let nonce = Nonce::from_bytes(fixed::<NONCE_LEN>(decoded.nonce)?);
+        let ciphertext = decoded
+            .ct
+            .map(ByteBuf::into_vec)
             .filter(|ct| ct.len() >= TAG_LEN)
-            .ok_or(EnvelopeError::Malformed)?
-            .clone();
+            .ok_or(EnvelopeError::Malformed)?;
         let envelope = Self {
             suite,
             kid,
@@ -165,11 +152,11 @@ fn require_record_key(key: &SubKey) -> Result<(), EnvelopeError> {
 }
 
 fn aad(suite: Suite, kid: &KeyId, context: &RecordContext) -> Vec<u8> {
-    let header = encode(&Value::Map(vec![
-        entry(KEY_V, Value::Integer(FORMAT_VERSION.into())),
-        entry(KEY_KID, Value::Bytes(kid.0.to_vec())),
-        entry(KEY_SUITE, Value::Integer(suite.id().into())),
-    ]));
+    let header = encode(&WireHeader {
+        v: FORMAT_VERSION,
+        kid: &kid.0,
+        suite: suite.id(),
+    });
     let mut aad = Vec::with_capacity(AAD_LABEL.len() + 2 * ID_LEN + 8 + header.len());
     aad.extend_from_slice(AAD_LABEL);
     aad.extend_from_slice(&context.vault_id.0);
@@ -179,26 +166,43 @@ fn aad(suite: Suite, kid: &KeyId, context: &RecordContext) -> Vec<u8> {
     aad
 }
 
-fn entry(key: &str, value: Value) -> (Value, Value) {
-    (Value::Text(key.to_owned()), value)
+#[derive(Serialize)]
+struct WireEnvelope<'a> {
+    v: u64,
+    #[serde(with = "serde_bytes")]
+    ct: &'a [u8],
+    #[serde(with = "serde_bytes")]
+    kid: &'a [u8],
+    #[serde(with = "serde_bytes")]
+    nonce: &'a [u8],
+    suite: u64,
 }
 
-fn encode(value: &Value) -> Vec<u8> {
+#[derive(Serialize)]
+struct WireHeader<'a> {
+    v: u64,
+    #[serde(with = "serde_bytes")]
+    kid: &'a [u8],
+    suite: u64,
+}
+
+#[derive(Deserialize)]
+struct DecodedEnvelope {
+    v: Option<u64>,
+    suite: Option<u64>,
+    kid: Option<ByteBuf>,
+    nonce: Option<ByteBuf>,
+    ct: Option<ByteBuf>,
+}
+
+fn encode(value: &impl Serialize) -> Vec<u8> {
     let mut bytes = Vec::new();
     ciborium::into_writer(value, &mut bytes).expect("writing CBOR into a Vec cannot fail");
     bytes
 }
 
-fn unsigned(value: Option<&Value>) -> Result<u64, EnvelopeError> {
+fn fixed<const N: usize>(value: Option<ByteBuf>) -> Result<[u8; N], EnvelopeError> {
     value
-        .and_then(Value::as_integer)
-        .and_then(|integer| u64::try_from(integer).ok())
-        .ok_or(EnvelopeError::Malformed)
-}
-
-fn fixed<const N: usize>(value: Option<&Value>) -> Result<[u8; N], EnvelopeError> {
-    value
-        .and_then(Value::as_bytes)
         .and_then(|bytes| <[u8; N]>::try_from(bytes.as_slice()).ok())
         .ok_or(EnvelopeError::Malformed)
 }
@@ -336,6 +340,23 @@ mod tests {
                 case.name
             );
         }
+    }
+
+    #[test]
+    fn a_large_unknown_field_is_skipped_and_rejected() {
+        let vectors = vectors();
+        let valid = hex::decode(&vectors.envelope_hex).unwrap();
+        let count = MAX_ENVELOPE_LEN - valid.len() - 16;
+        let mut bytes = vec![0xa6];
+        bytes.extend_from_slice(&valid[1..]);
+        bytes.extend_from_slice(&[0x62, b'z', b'z', 0x9a]);
+        bytes.extend_from_slice(&u32::try_from(count).unwrap().to_be_bytes());
+        bytes.resize(bytes.len() + count, 0x00);
+        assert!(bytes.len() <= MAX_ENVELOPE_LEN);
+        assert_eq!(
+            Envelope::from_cbor(&bytes).err(),
+            Some(EnvelopeError::NonCanonical)
+        );
     }
 
     #[test]
