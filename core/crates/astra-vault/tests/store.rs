@@ -1256,3 +1256,28 @@ fn the_recovery_key_display_state_follows_the_current_key() {
     assert!(VaultStore::unlock(&path, Unlock::RecoveryKey(&second)).is_err());
     VaultStore::unlock(&path, Unlock::RecoveryKey(&third)).unwrap();
 }
+
+#[test]
+fn a_legacy_raw_blob_device_slot_is_rejected() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    drop(VaultStore::create(&path, Protection::Device(&device_key)).unwrap());
+    let versioned = slot(&path, "device");
+    let value: ciborium::Value = ciborium::from_reader(versioned.as_slice()).unwrap();
+    let raw_blob = value
+        .as_map()
+        .unwrap()
+        .iter()
+        .find(|(key, _)| key.as_text() == Some("blob"))
+        .and_then(|(_, blob)| blob.as_bytes())
+        .unwrap()
+        .clone();
+    put_slot(&path, "device", &raw_blob);
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Malformed)
+    );
+    put_slot(&path, "device", &versioned);
+    VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+}

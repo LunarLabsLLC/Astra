@@ -43,8 +43,28 @@ CREATE TABLE records (
 ) STRICT;
 ";
 
-pub(crate) fn create(path: &Path) -> Result<Connection, VaultError> {
+pub(crate) struct NewFile<'a> {
+    path: &'a Path,
+    keep: bool,
+}
+
+impl NewFile<'_> {
+    pub(crate) fn keep(mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for NewFile<'_> {
+    fn drop(&mut self) {
+        if !self.keep {
+            remove(self.path);
+        }
+    }
+}
+
+pub(crate) fn create(path: &Path) -> Result<(Connection, NewFile<'_>), VaultError> {
     create_private_file(path)?;
+    let file = NewFile { path, keep: false };
     let connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -52,7 +72,15 @@ pub(crate) fn create(path: &Path) -> Result<Connection, VaultError> {
     configure(&connection)?;
     connection.execute_batch(SCHEMA)?;
     connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    Ok(connection)
+    Ok((connection, file))
+}
+
+pub(crate) fn remove(path: &Path) {
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let _ = std::fs::remove_file(file);
+    }
 }
 
 fn create_private_file(path: &Path) -> Result<(), VaultError> {
@@ -367,7 +395,9 @@ mod tests {
         ));
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("vault.sqlite");
-        for connection in [create(&path).unwrap(), open(&path).unwrap()] {
+        let (created, file) = create(&path).unwrap();
+        file.keep();
+        for connection in [created, open(&path).unwrap()] {
             let secure_delete: i64 = connection
                 .pragma_query_value(None, "secure_delete", |row| row.get(0))
                 .unwrap();

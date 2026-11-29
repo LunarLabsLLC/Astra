@@ -116,6 +116,14 @@ pub struct VaultStore {
 
 impl VaultStore {
     pub fn create(path: &Path, protection: Protection<'_>) -> Result<Self, VaultError> {
+        Self::create_with(path, protection, Self::apply)
+    }
+
+    fn create_with(
+        path: &Path,
+        protection: Protection<'_>,
+        apply: impl FnOnce(&mut Self, Vec<Change>) -> Result<(), VaultError>,
+    ) -> Result<Self, VaultError> {
         if path.exists() {
             return Err(VaultError::AlreadyExists);
         }
@@ -140,7 +148,7 @@ impl VaultStore {
                 (None, profile)
             }
         };
-        let connection = db::create(path)?;
+        let (connection, file) = db::create(path)?;
         let mut vault_store = Self {
             connection,
             user_key,
@@ -159,8 +167,17 @@ impl VaultStore {
             personal,
             Vault::new(VaultKind::Personal, PERSONAL_NAME.to_owned(), 0)?,
         ));
-        vault_store.apply(changes)?;
+        apply(&mut vault_store, changes)?;
+        file.keep();
         Ok(vault_store)
+    }
+
+    pub fn discard(self) {
+        let path = self.connection.path().map(std::path::PathBuf::from);
+        drop(self);
+        if let Some(path) = path.filter(|path| !path.as_os_str().is_empty()) {
+            db::remove(&path);
+        }
     }
 
     pub fn unlock_methods(path: &Path) -> Result<UnlockMethods, VaultError> {
@@ -1416,6 +1433,42 @@ mod tests {
         ));
         let path = directory.join("vault.sqlite");
         Fixture { directory, path }
+    }
+
+    fn password() -> Protection<'static> {
+        Protection::Password(b"correct horse battery", Argon2Profile::Constrained)
+    }
+
+    #[test]
+    fn a_create_that_fails_after_the_file_exists_removes_it() {
+        let fixture = fixture();
+        assert_eq!(
+            VaultStore::create_with(&fixture.path, password(), |_, _| Err(VaultError::Storage))
+                .err(),
+            Some(VaultError::Storage)
+        );
+        assert!(!fixture.path.exists());
+        let panicked = std::panic::catch_unwind(|| {
+            VaultStore::create_with(&fixture.path, password(), |_, _| panic!("injected"))
+        });
+        assert!(panicked.is_err());
+        assert!(!fixture.path.exists());
+        VaultStore::create(&fixture.path, password()).unwrap();
+        assert!(fixture.path.exists());
+        assert_eq!(
+            VaultStore::create(&fixture.path, password()).err(),
+            Some(VaultError::AlreadyExists)
+        );
+        assert!(fixture.path.exists());
+    }
+
+    #[test]
+    fn discarding_a_new_store_removes_its_files() {
+        let fixture = fixture();
+        let store = VaultStore::create(&fixture.path, password()).unwrap();
+        store.discard();
+        assert!(!fixture.path.exists());
+        VaultStore::create(&fixture.path, password()).unwrap();
     }
 
     #[test]
