@@ -9,8 +9,9 @@ license = "LicenseRef-Proprietary"
 cargo-fuzz = true
 
 [dependencies]
+astra-crypto = { version = "0.0.0", path = "../crates/astra-crypto" }
 astra-otp = { version = "0.0.0", path = "../crates/astra-otp" }
-astra-vault = { version = "0.0.0", path = "../crates/astra-vault" }
+astra-vault = { version = "0.0.0", path = "../crates/astra-vault", features = ["fuzzing"] }
 libfuzzer-sys = "0.4.13"
 
 [workspace]
@@ -26,6 +27,34 @@ bench = false
 [[bin]]
 name = "envelope_decode"
 path = "fuzz_targets/envelope_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "backup_decode"
+path = "fuzz_targets/backup_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest_decode"
+path = "fuzz_targets/manifest_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "contents_decode"
+path = "fuzz_targets/contents_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recovery_key_parse"
+path = "fuzz_targets/recovery_key_parse.rs"
 test = false
 doc = false
 bench = false

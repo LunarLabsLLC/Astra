@@ -17,6 +17,25 @@ pub enum Argon2Profile {
 }
 
 impl Argon2Profile {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Constrained => "constrained",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "standard" => Some(Self::Standard),
+            "constrained" => Some(Self::Constrained),
+            _ => None,
+        }
+    }
+
+    pub const fn is_weaker_than(self, other: Self) -> bool {
+        matches!((self, other), (Self::Constrained, Self::Standard))
+    }
+
     pub const fn memory_kib(self) -> u32 {
         match self {
             Self::Standard => 64 * 1024,
@@ -187,11 +206,8 @@ mod tests {
         let cases = vectors().profiles;
         assert_eq!(cases.len(), 2);
         for case in cases {
-            let profile = match case.profile.as_str() {
-                "standard" => Argon2Profile::Standard,
-                "constrained" => Argon2Profile::Constrained,
-                other => panic!("unknown profile {other}"),
-            };
+            let profile = Argon2Profile::from_name(&case.profile).unwrap();
+            assert_eq!(profile.name(), case.profile);
             assert_eq!(profile.memory_kib(), case.memory_kib);
             assert_eq!(profile.iterations(), case.iterations);
             assert_eq!(profile.parallelism(), case.parallelism);

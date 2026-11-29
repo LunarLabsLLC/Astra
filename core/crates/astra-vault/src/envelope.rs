@@ -2,19 +2,31 @@ use astra_crypto::{CryptoError, NONCE_LEN, Nonce, Plaintext, Purpose, SubKey, Su
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 
+use crate::cbor::encode;
+
 pub const FORMAT_VERSION: u64 = 1;
 pub const ID_LEN: usize = 16;
 pub const MAX_ENVELOPE_LEN: usize = 1024 * 1024;
 pub const AAD_LABEL: &[u8] = b"astra/v1/record";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct KeyId(pub [u8; ID_LEN]);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct VaultId(pub [u8; ID_LEN]);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ItemId(pub [u8; ID_LEN]);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DeviceId(pub [u8; ID_LEN]);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StoreId(pub [u8; ID_LEN]);
+
+pub(crate) fn random_id() -> Result<[u8; ID_LEN], CryptoError> {
+    astra_crypto::random_bytes()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordContext {
@@ -193,12 +205,6 @@ struct DecodedEnvelope {
     kid: Option<ByteBuf>,
     nonce: Option<ByteBuf>,
     ct: Option<ByteBuf>,
-}
-
-fn encode(value: &impl Serialize) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    ciborium::into_writer(value, &mut bytes).expect("writing CBOR into a Vec cannot fail");
-    bytes
 }
 
 fn fixed<const N: usize>(value: Option<ByteBuf>) -> Result<[u8; N], EnvelopeError> {

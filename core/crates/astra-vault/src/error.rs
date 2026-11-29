@@ -1,0 +1,55 @@
+use astra_crypto::CryptoError;
+
+use crate::EnvelopeError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum VaultError {
+    #[error("the data exceeds the size limit")]
+    TooLarge,
+    #[error("the data is not valid CBOR or misses a field")]
+    Malformed,
+    #[error("the data is not in deterministic CBOR encoding")]
+    NonCanonical,
+    #[error("unsupported format version")]
+    UnsupportedVersion,
+    #[error("unsupported cryptographic suite, made by a newer version of Astra")]
+    UnsupportedSuite,
+    #[error("a field holds a value outside the accepted range")]
+    InvalidField,
+    #[error("the manifest lowers the minimum suite or the Argon2id profile")]
+    Downgrade,
+    #[error("the manifest counter went backwards for a known device")]
+    Rollback,
+    #[error("the manifest was signed by an unknown device")]
+    UnknownSigner,
+    #[error("no vault, folder or entry has this id")]
+    NotFound,
+    #[error("the Personal vault cannot be deleted")]
+    PersonalVault,
+    #[error("organisation vaults are not supported here")]
+    OrganisationVault,
+    #[error("a folder inside a folder cannot hold another folder")]
+    FolderDepth,
+    #[error("the entry is in Trash")]
+    Trashed,
+    #[error("the entry is not in Trash")]
+    NotTrashed,
+    #[error("no Recovery Key was created for this vault store")]
+    NoRecoveryKey,
+    #[error("a vault store already exists at this path")]
+    AlreadyExists,
+    #[error("the vault storage failed")]
+    Storage,
+    #[error("another session changed the vault store; unlock it again")]
+    Stale,
+    #[error(transparent)]
+    Envelope(#[from] EnvelopeError),
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+}
+
+impl From<rusqlite::Error> for VaultError {
+    fn from(_: rusqlite::Error) -> Self {
+        Self::Storage
+    }
+}

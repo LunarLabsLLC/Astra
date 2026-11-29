@@ -1,11 +1,34 @@
+#[cfg(feature = "hpke-libsodium")]
+compile_error!(
+    "the libsodium sealing backend is not implemented; ADR 0002 keeps it as a gated fallback"
+);
+
+#[cfg(not(any(feature = "hpke-rustcrypto", feature = "hpke-libsodium")))]
+compile_error!("select a sealing backend: enable the hpke-rustcrypto feature");
+
 mod aead;
+mod asymmetric;
 mod error;
 mod key;
+mod keywrap;
 mod password;
+mod recovery;
 mod suite;
 
 pub use aead::{NONCE_LEN, Nonce, Plaintext, TAG_LEN, decrypt, encrypt};
+pub use asymmetric::{
+    ENCAPPED_KEY_LEN, PUBLIC_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SIGNATURE_LEN, SealedKey, SealingKey,
+    SealingPublicKey, Signature, SigningKey, VerifyingKey, seal_key,
+};
 pub use error::CryptoError;
-pub use key::{KEY_LEN, Purpose, RECOVERY_ID_LABEL, RecoveryId, SubKey, SymmetricKey};
+pub use key::{
+    KEY_LEN, Purpose, RECOVERY_ID_LABEL, RecoveryId, SubKey, SymmetricKey, random_bytes,
+};
+pub use keywrap::{
+    DeviceWrappingKey, WRAPPED_KEY_LEN, unwrap_key, unwrap_with_device, wrap_key, wrap_with_device,
+};
 pub use password::{Argon2Profile, SALT_LEN, derive_password_key};
+pub use recovery::{
+    RK_CHECK_LABEL, RK_CHECK_LEN, RK_GROUP_LEN, RK_SYMBOLS, RecoveryKey, RecoveryKeyError,
+};
 pub use suite::Suite;

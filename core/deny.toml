@@ -13,6 +13,10 @@ confidence-threshold = 0.93
 crate = "libfuzzer-sys"
 allow = ["NCSA"]
 
+[[licenses.exceptions]]
+crate = "foldhash@0.2.0"
+allow = ["Zlib"]
+
 [licenses.private]
 ignore = true
 

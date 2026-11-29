@@ -1,0 +1,384 @@
+use std::path::Path;
+
+use astra_crypto::{Argon2Profile, Purpose, SymmetricKey};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+
+use crate::{
+    DeviceId, Envelope, ID_LEN, ItemId, KeyId, ManifestHistory, RecordContext, SignedManifest,
+    VaultError, VaultId, WrapContext, WrappedKey,
+};
+
+pub(crate) const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE slots (
+    name TEXT PRIMARY KEY,
+    data BLOB NOT NULL
+) STRICT;
+CREATE TABLE vaults (
+    vault_id BLOB PRIMARY KEY,
+    wrapped_key BLOB NOT NULL,
+    manifest BLOB NOT NULL
+) STRICT;
+CREATE TABLE manifest_floors (
+    vault_id BLOB PRIMARY KEY,
+    min_suite INTEGER NOT NULL,
+    argon2 TEXT NOT NULL,
+    device_id BLOB NOT NULL
+) STRICT;
+CREATE TABLE manifest_counters (
+    vault_id BLOB NOT NULL,
+    device_id BLOB NOT NULL,
+    counter INTEGER NOT NULL,
+    body BLOB NOT NULL,
+    PRIMARY KEY (vault_id, device_id)
+) STRICT;
+CREATE TABLE records (
+    vault_id BLOB NOT NULL,
+    item_id BLOB NOT NULL,
+    version INTEGER NOT NULL,
+    wrapped_key BLOB NOT NULL,
+    envelope BLOB NOT NULL,
+    PRIMARY KEY (vault_id, item_id)
+) STRICT;
+";
+
+pub(crate) fn create(path: &Path) -> Result<Connection, VaultError> {
+    create_private_file(path)?;
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    configure(&connection)?;
+    connection.execute_batch(SCHEMA)?;
+    connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(connection)
+}
+
+fn create_private_file(path: &Path) -> Result<(), VaultError> {
+    let mut directory = std::fs::DirBuilder::new();
+    let mut file = std::fs::OpenOptions::new();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        directory.mode(0o700);
+        file.mode(0o600);
+    }
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        directory
+            .recursive(true)
+            .create(parent)
+            .map_err(|_| VaultError::Storage)?;
+    }
+    file.open(path)
+        .map(drop)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => VaultError::AlreadyExists,
+            _ => VaultError::Storage,
+        })
+}
+
+pub(crate) fn open(path: &Path) -> Result<Connection, VaultError> {
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    configure(&connection)?;
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version != SCHEMA_VERSION {
+        return Err(VaultError::UnsupportedVersion);
+    }
+    Ok(connection)
+}
+
+fn configure(connection: &Connection) -> Result<(), VaultError> {
+    connection.pragma_update(None, "secure_delete", "ON")?;
+    connection.pragma_update(None, "trusted_schema", "OFF")?;
+    let secure_delete: i64 =
+        connection.pragma_query_value(None, "secure_delete", |row| row.get(0))?;
+    if secure_delete != 1 {
+        return Err(VaultError::Storage);
+    }
+    Ok(())
+}
+
+pub(crate) fn slot(connection: &Connection, name: &str) -> Result<Option<Vec<u8>>, VaultError> {
+    Ok(connection
+        .query_row("SELECT data FROM slots WHERE name = ?1", [name], |row| {
+            row.get(0)
+        })
+        .optional()?)
+}
+
+pub(crate) fn put_slot(connection: &Connection, name: &str, data: &[u8]) -> Result<(), VaultError> {
+    connection.execute(
+        "INSERT INTO slots (name, data) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET data = excluded.data",
+        params![name, data],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn put_vault(
+    connection: &Connection,
+    vault: VaultId,
+    wrapped_key: &WrappedKey,
+    manifest: &SignedManifest,
+    history: &ManifestHistory,
+) -> Result<(), VaultError> {
+    connection.execute(
+        "INSERT INTO vaults (vault_id, wrapped_key, manifest) VALUES (?1, ?2, ?3)
+         ON CONFLICT (vault_id) DO UPDATE SET wrapped_key = excluded.wrapped_key, manifest = excluded.manifest",
+        params![vault.0, wrapped_key.to_cbor(), manifest.to_cbor()],
+    )?;
+    connection.execute(
+        "INSERT INTO manifest_floors (vault_id, min_suite, argon2, device_id) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (vault_id) DO UPDATE SET min_suite = excluded.min_suite, argon2 = excluded.argon2,
+         device_id = excluded.device_id",
+        params![
+            vault.0,
+            to_sql(history.min_suite())?,
+            history.argon2().name(),
+            history.latest().ok_or(VaultError::InvalidField)?.0
+        ],
+    )?;
+    connection.execute(
+        "DELETE FROM manifest_counters WHERE vault_id = ?1",
+        [vault.0],
+    )?;
+    for (device, (counter, body)) in history.devices() {
+        connection.execute(
+            "INSERT INTO manifest_counters (vault_id, device_id, counter, body) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (vault_id, device_id) DO UPDATE SET counter = excluded.counter, body = excluded.body",
+            params![vault.0, device.0, to_sql(*counter)?, body],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn delete_vault(connection: &Connection, vault: VaultId) -> Result<(), VaultError> {
+    for table in ["records", "manifest_counters", "manifest_floors", "vaults"] {
+        connection.execute(
+            &format!("DELETE FROM {table} WHERE vault_id = ?1"),
+            [vault.0],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) struct VaultRow {
+    pub(crate) vault: VaultId,
+    pub(crate) wrapped_key: WrappedKey,
+    pub(crate) manifest: SignedManifest,
+    pub(crate) history: ManifestHistory,
+}
+
+pub(crate) fn vaults(connection: &Connection) -> Result<Vec<VaultRow>, VaultError> {
+    let mut statement = connection.prepare(
+        "SELECT v.vault_id, v.wrapped_key, v.manifest, f.min_suite, f.argon2, f.device_id
+         FROM vaults v JOIN manifest_floors f ON f.vault_id = v.vault_id ORDER BY v.vault_id",
+    )?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Vec<u8>>(5)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut counters = connection
+        .prepare("SELECT device_id, counter, body FROM manifest_counters WHERE vault_id = ?1")?;
+    rows.into_iter()
+        .map(
+            |(vault, wrapped_key, manifest, min_suite, argon2, latest)| {
+                let vault = VaultId(id(&vault)?);
+                let mut history = ManifestHistory::new(
+                    from_sql(min_suite)?,
+                    Argon2Profile::from_name(&argon2).ok_or(VaultError::InvalidField)?,
+                );
+                history.restore_latest(DeviceId(id(&latest)?));
+                for counter in counters.query_map([vault.0], |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                    ))
+                })? {
+                    let (device, counter, body) = counter?;
+                    history.restore_counter(DeviceId(id(&device)?), from_sql(counter)?, body);
+                }
+                Ok(VaultRow {
+                    vault,
+                    wrapped_key: WrappedKey::from_cbor(&wrapped_key)?,
+                    manifest: SignedManifest::from_cbor(&manifest)?,
+                    history,
+                })
+            },
+        )
+        .collect()
+}
+
+pub(crate) struct RecordRow {
+    pub(crate) vault: VaultId,
+    pub(crate) item: ItemId,
+    pub(crate) version: u64,
+    pub(crate) wrapped_key: WrappedKey,
+    pub(crate) envelope: Envelope,
+}
+
+pub(crate) fn records(connection: &Connection) -> Result<Vec<RecordRow>, VaultError> {
+    let mut statement = connection.prepare(
+        "SELECT vault_id, item_id, version, wrapped_key, envelope FROM records ORDER BY vault_id, item_id",
+    )?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, Vec<u8>>(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(vault, item, version, wrapped_key, envelope)| {
+            Ok(RecordRow {
+                vault: VaultId(id(&vault)?),
+                item: ItemId(id(&item)?),
+                version: from_sql(version)?,
+                wrapped_key: WrappedKey::from_cbor(&wrapped_key)?,
+                envelope: Envelope::from_cbor(&envelope)?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) struct RecordKeys<'a> {
+    pub(crate) vault_key: &'a SymmetricKey,
+    pub(crate) item_key: &'a SymmetricKey,
+    pub(crate) kid: KeyId,
+}
+
+pub(crate) fn put_record(
+    connection: &Connection,
+    context: &RecordContext,
+    keys: &RecordKeys,
+    plaintext: &[u8],
+) -> Result<(), VaultError> {
+    let envelope = Envelope::seal(
+        &keys.item_key.derive(Purpose::Item),
+        keys.kid,
+        context,
+        plaintext,
+    )?;
+    let wrapped_key = WrappedKey::wrap(
+        &keys.vault_key.derive(Purpose::KeyWrap),
+        &WrapContext::ItemKey {
+            vault: context.vault_id,
+            item: context.item_id,
+            kid: keys.kid,
+        },
+        keys.item_key,
+    )?;
+    connection.execute(
+        "INSERT INTO records (vault_id, item_id, version, wrapped_key, envelope) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (vault_id, item_id) DO UPDATE SET version = excluded.version,
+         wrapped_key = excluded.wrapped_key, envelope = excluded.envelope",
+        params![
+            context.vault_id.0,
+            context.item_id.0,
+            to_sql(context.item_version)?,
+            wrapped_key.to_cbor(),
+            envelope.to_cbor()
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn delete_record(
+    connection: &Connection,
+    vault: VaultId,
+    item: ItemId,
+) -> Result<(), VaultError> {
+    connection.execute(
+        "DELETE FROM records WHERE vault_id = ?1 AND item_id = ?2",
+        params![vault.0, item.0],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn open_record(
+    row: &RecordRow,
+    vault_key: &SymmetricKey,
+    min_suite: u64,
+) -> Result<(SymmetricKey, astra_crypto::Plaintext), VaultError> {
+    if row.envelope.suite().id() < min_suite {
+        return Err(VaultError::Downgrade);
+    }
+    let kid = *row.envelope.kid();
+    let item_key = row.wrapped_key.unwrap(
+        &vault_key.derive(Purpose::KeyWrap),
+        &WrapContext::ItemKey {
+            vault: row.vault,
+            item: row.item,
+            kid,
+        },
+    )?;
+    let plaintext = row.envelope.open(
+        &item_key.derive(Purpose::Item),
+        &RecordContext {
+            vault_id: row.vault,
+            item_id: row.item,
+            item_version: row.version,
+        },
+    )?;
+    Ok((item_key, plaintext))
+}
+
+fn id(bytes: &[u8]) -> Result<[u8; ID_LEN], VaultError> {
+    bytes.try_into().map_err(|_| VaultError::InvalidField)
+}
+
+fn to_sql(value: u64) -> Result<i64, VaultError> {
+    i64::try_from(value).map_err(|_| VaultError::InvalidField)
+}
+
+fn from_sql(value: i64) -> Result<u64, VaultError> {
+    u64::try_from(value).map_err(|_| VaultError::InvalidField)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_connection_turns_secure_delete_on_and_checks_the_schema_version() {
+        let directory = std::env::temp_dir().join(format!(
+            "astra-db-{}",
+            hex::encode(astra_crypto::random_bytes::<8>().unwrap())
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("vault.sqlite");
+        for connection in [create(&path).unwrap(), open(&path).unwrap()] {
+            let secure_delete: i64 = connection
+                .pragma_query_value(None, "secure_delete", |row| row.get(0))
+                .unwrap();
+            assert_eq!(secure_delete, 1);
+        }
+        assert_eq!(create(&path).err(), Some(VaultError::AlreadyExists));
+        open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", 2)
+            .unwrap();
+        assert_eq!(open(&path).err(), Some(VaultError::UnsupportedVersion));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+}

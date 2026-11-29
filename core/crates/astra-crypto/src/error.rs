@@ -10,4 +10,10 @@ pub enum CryptoError {
     Decrypt,
     #[error("password key derivation failed")]
     PasswordKdf,
+    #[error("the device wrapping key refused the operation")]
+    DeviceKey,
+    #[error("the public key is invalid")]
+    InvalidPublicKey,
+    #[error("the signature does not verify")]
+    Signature,
 }

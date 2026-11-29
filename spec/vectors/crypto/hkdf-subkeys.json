@@ -30,6 +30,10 @@
     {
       "label": "astra/v1/recovery-seal",
       "okm_hex": "7257572eefa7a5b7a9d154b2c3427dd6bea405aab584c4c812100723aaa9c188"
+    },
+    {
+      "label": "astra/v1/key-wrap",
+      "okm_hex": "3d90c6213a19afe6d61e9d64e2f58e679ac40ad9f59250747d4e845658441b0f"
     }
   ]
 }

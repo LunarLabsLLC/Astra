@@ -16,16 +16,18 @@ pub enum Purpose {
     SecretPortal,
     RecoverySign,
     RecoverySeal,
+    KeyWrap,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Item,
         Self::VaultManifest,
         Self::Backup,
         Self::SecretPortal,
         Self::RecoverySign,
         Self::RecoverySeal,
+        Self::KeyWrap,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -36,13 +38,14 @@ impl Purpose {
             Self::SecretPortal => "astra/v1/secret-portal",
             Self::RecoverySign => "astra/v1/recovery-sign",
             Self::RecoverySeal => "astra/v1/recovery-seal",
+            Self::KeyWrap => "astra/v1/key-wrap",
         }
     }
 
     pub const fn is_encryption(self) -> bool {
         matches!(
             self,
-            Self::Item | Self::VaultManifest | Self::Backup | Self::SecretPortal
+            Self::Item | Self::VaultManifest | Self::Backup | Self::SecretPortal | Self::KeyWrap
         )
     }
 }
@@ -73,6 +76,19 @@ impl SymmetricKey {
         Self::from_bytes([0u8; KEY_LEN])
     }
 
+    pub(crate) fn from_slice(bytes: &[u8]) -> Result<Self, CryptoError> {
+        if bytes.len() != KEY_LEN {
+            return Err(CryptoError::Decrypt);
+        }
+        let mut key = Self::zeroed();
+        key.expose_mut().copy_from_slice(bytes);
+        Ok(key)
+    }
+
+    pub(crate) fn expose(&self) -> &[u8; KEY_LEN] {
+        &self.0
+    }
+
     pub(crate) fn expose_mut(&mut self) -> &mut [u8; KEY_LEN] {
         &mut self.0
     }
@@ -101,9 +117,19 @@ pub struct SubKey {
     purpose: Purpose,
 }
 
+pub fn random_bytes<const N: usize>() -> Result<[u8; N], CryptoError> {
+    <[u8; N]>::try_generate().map_err(|_| CryptoError::Random)
+}
+
 impl SubKey {
     pub fn purpose(&self) -> Purpose {
         self.purpose
+    }
+
+    pub(crate) fn to_key(&self) -> SymmetricKey {
+        let mut key = SymmetricKey::zeroed();
+        key.expose_mut().copy_from_slice(self.bytes.as_slice());
+        key
     }
 
     pub(crate) fn expose(&self) -> &[u8; KEY_LEN] {
