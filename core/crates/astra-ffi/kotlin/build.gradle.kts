@@ -24,6 +24,7 @@ val buildNative = tasks.register<Exec>("buildNative") {
 val generateBindings = tasks.register<Exec>("generateBindings") {
     dependsOn(buildNative)
     workingDir = core.asFile
+    inputs.file(nativeLibrary)
     outputs.dir(bindings)
     commandLine(
         nativeDir.file("uniffi-bindgen").asFile.path,
@@ -40,6 +41,7 @@ kotlin.sourceSets.named("test") {
 }
 
 tasks.test {
+    inputs.file(nativeLibrary)
     useJUnitPlatform()
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     systemProperty("jna.library.path", nativeDir.asFile.path)

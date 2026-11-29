@@ -1,12 +1,36 @@
 use std::sync::Arc;
 
-use crate::DeviceKey;
+use zeroize::Zeroizing;
+
+use crate::{AstraError, DeviceKey};
+
+pub struct SecretBytes(Zeroizing<Vec<u8>>);
+
+impl SecretBytes {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub(crate) fn text(&self) -> Result<&str, AstraError> {
+        std::str::from_utf8(&self.0).map_err(|_| AstraError::InvalidInput)
+    }
+}
+
+impl From<Vec<u8>> for SecretBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+}
+
+uniffi::custom_type!(SecretBytes, Vec<u8>, {
+    lower: |secret| secret.0.to_vec(),
+});
 
 #[derive(uniffi::Enum)]
 pub enum Credential {
     Device { key: Arc<dyn DeviceKey> },
-    RecoveryKey { recovery_key: Vec<u8> },
-    Password { password: Vec<u8> },
+    RecoveryKey { recovery_key: SecretBytes },
+    Password { password: SecretBytes },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -21,7 +45,7 @@ pub enum NewProtection {
         key: Arc<dyn DeviceKey>,
     },
     Password {
-        password: Vec<u8>,
+        password: SecretBytes,
         profile: PasswordProfile,
     },
 }
@@ -112,14 +136,14 @@ pub enum EntryChange {
 #[derive(uniffi::Enum)]
 pub enum BackupProtection {
     RecoveryKey,
-    Password { password: Vec<u8> },
-    RecoveryKeyAndPassword { password: Vec<u8> },
+    Password { password: SecretBytes },
+    RecoveryKeyAndPassword { password: SecretBytes },
 }
 
 #[derive(uniffi::Enum)]
 pub enum BackupCredential {
-    RecoveryKey { recovery_key: Vec<u8> },
-    Password { password: Vec<u8> },
+    RecoveryKey { recovery_key: SecretBytes },
+    Password { password: SecretBytes },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]

@@ -16,7 +16,7 @@ use crate::{
     AddResult, AstraError, BackupCredential, BackupInfo, BackupProtection, Credential, CurrentCode,
     DeviceKey, EntryChange, EntryKind, EntryView, FolderView, ManualEntry, NewProtection,
     OtpAlgorithm, PasswordProfile, ProtectionLevel, RecoveryKeyDisplay, RestoreSummary,
-    UnlockMethods, VaultView,
+    SecretBytes, UnlockMethods, VaultView,
 };
 
 struct Session {
@@ -66,13 +66,14 @@ impl AstraStore {
                 (store, Some(platform.protection_level()))
             }
             NewProtection::Password { password, profile } => {
-                let password = Zeroizing::new(password);
                 let profile = match profile {
                     PasswordProfile::Standard => Argon2Profile::Standard,
                     PasswordProfile::Constrained => Argon2Profile::Constrained,
                 };
-                let store =
-                    VaultStore::create(&self.path, Protection::Password(&password, profile))?;
+                let store = VaultStore::create(
+                    &self.path,
+                    Protection::Password(password.bytes(), profile),
+                )?;
                 (store, None)
             }
         };
@@ -305,10 +306,10 @@ impl AstraStore {
     pub fn add_from_uri(
         &self,
         vault_id: String,
-        uri: Vec<u8>,
+        uri: SecretBytes,
         allow_seed_swap: bool,
     ) -> Result<AddResult, AstraError> {
-        let otp = OtpUri::parse(&secret_text(uri)?)?;
+        let otp = OtpUri::parse(uri.text()?)?;
         self.add(&vault_id, otp, allow_seed_swap)
     }
 
@@ -316,10 +317,10 @@ impl AstraStore {
         &self,
         vault_id: String,
         entry: ManualEntry,
-        secret_base32: Vec<u8>,
+        secret_base32: SecretBytes,
         allow_seed_swap: bool,
     ) -> Result<AddResult, AstraError> {
-        let text = secret_text(secret_base32)?;
+        let text = secret_base32.text()?;
         let mut compact = Zeroizing::new(String::with_capacity(text.len()));
         compact.extend(text.chars().filter(|symbol| !symbol.is_whitespace()));
         let kind = match entry.kind {
@@ -464,16 +465,12 @@ impl AstraStore {
                 BackupProtection::RecoveryKey => session
                     .store
                     .create_backup(astra_vault::BackupProtection::RecoveryKey)?,
-                BackupProtection::Password { password } => {
-                    let password = Zeroizing::new(password);
-                    session
-                        .store
-                        .create_backup(astra_vault::BackupProtection::Password(&password))?
-                }
+                BackupProtection::Password { password } => session
+                    .store
+                    .create_backup(astra_vault::BackupProtection::Password(password.bytes()))?,
                 BackupProtection::RecoveryKeyAndPassword { password } => {
-                    let password = Zeroizing::new(password);
                     session.store.create_backup(
-                        astra_vault::BackupProtection::RecoveryKeyAndPassword(&password),
+                        astra_vault::BackupProtection::RecoveryKeyAndPassword(password.bytes()),
                     )?
                 }
             })
@@ -488,11 +485,10 @@ impl AstraStore {
         let backup = BackupFile::from_bytes(&file)?;
         let contents = match credential {
             BackupCredential::RecoveryKey { recovery_key } => {
-                backup.open(BackupUnlock::RecoveryKey(&recovery(recovery_key)?))?
+                backup.open(BackupUnlock::RecoveryKey(&recovery(&recovery_key)?))?
             }
             BackupCredential::Password { password } => {
-                let password = Zeroizing::new(password);
-                backup.open(BackupUnlock::Password(&password))?
+                backup.open(BackupUnlock::Password(password.bytes()))?
             }
         };
         self.with(|session| {
@@ -574,12 +570,9 @@ fn with_credential<T>(
             Ok((value, Some(platform.protection_level())))
         }
         Credential::RecoveryKey { recovery_key } => {
-            Ok((run(Unlock::RecoveryKey(&recovery(recovery_key)?))?, None))
+            Ok((run(Unlock::RecoveryKey(&recovery(&recovery_key)?))?, None))
         }
-        Credential::Password { password } => {
-            let password = Zeroizing::new(password);
-            Ok((run(Unlock::Password(&password))?, None))
-        }
+        Credential::Password { password } => Ok((run(Unlock::Password(password.bytes()))?, None)),
     }
 }
 
@@ -594,17 +587,8 @@ fn device_error(platform: &PlatformKey<'_>, error: VaultError) -> AstraError {
     }
 }
 
-fn recovery(text: Vec<u8>) -> Result<RecoveryKey, AstraError> {
-    Ok(RecoveryKey::parse(&secret_text(text)?)?)
-}
-
-fn secret_text(bytes: Vec<u8>) -> Result<Zeroizing<String>, AstraError> {
-    String::from_utf8(bytes)
-        .map(Zeroizing::new)
-        .map_err(|error| {
-            drop(Zeroizing::new(error.into_bytes()));
-            AstraError::InvalidInput
-        })
+fn recovery(text: &SecretBytes) -> Result<RecoveryKey, AstraError> {
+    Ok(RecoveryKey::parse(text.text()?)?)
 }
 
 fn display(recovery_key: RecoveryKey) -> Result<RecoveryKeyDisplay, AstraError> {

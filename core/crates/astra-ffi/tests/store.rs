@@ -5,7 +5,7 @@ use astra_crypto::{NONCE_LEN, Nonce, Purpose, SubKey, SymmetricKey};
 use astra_ffi::{
     AddResult, AstraError, AstraStore, BackupCredential, BackupProtection, Credential, DeviceKey,
     DeviceKeyError, EntryChange, EntryKind, ManualEntry, NewProtection, OtpAlgorithm,
-    PasswordProfile, ProtectionLevel, inspect_backup,
+    PasswordProfile, ProtectionLevel, SecretBytes, inspect_backup,
 };
 use data_encoding::BASE32_NOPAD;
 
@@ -84,12 +84,13 @@ fn seed_base32() -> String {
     BASE32_NOPAD.encode(SEED)
 }
 
-fn uri(issuer: &str, account: &str) -> Vec<u8> {
+fn uri(issuer: &str, account: &str) -> SecretBytes {
     format!(
         "otpauth://totp/{issuer}:{account}?secret={}&issuer={issuer}",
         seed_base32()
     )
     .into_bytes()
+    .into()
 }
 
 fn device(key: &Arc<TestKey>) -> Credential {
@@ -156,7 +157,7 @@ fn create_add_code_lock_and_unlock_end_to_end() {
     store.lock();
     store
         .unlock(Credential::RecoveryKey {
-            recovery_key: recovery_key.grouped.clone().into_bytes(),
+            recovery_key: recovery_key.grouped.clone().into_bytes().into(),
         })
         .unwrap();
     assert_eq!(store.device_protection().unwrap(), None);
@@ -191,7 +192,7 @@ fn protection_is_only_what_the_platform_reported() {
     let store = directory.store("password.sqlite");
     store
         .create(NewProtection::Password {
-            password: b"correct horse battery".to_vec(),
+            password: b"correct horse battery".to_vec().into(),
             profile: PasswordProfile::Constrained,
         })
         .unwrap();
@@ -199,7 +200,7 @@ fn protection_is_only_what_the_platform_reported() {
     store.lock();
     store
         .unlock(Credential::Password {
-            password: b"correct horse battery".to_vec(),
+            password: b"correct horse battery".to_vec().into(),
         })
         .unwrap();
     assert_eq!(store.device_protection().unwrap(), None);
@@ -262,7 +263,7 @@ fn display_models_and_codes_never_carry_the_seed() {
                     algorithm: OtpAlgorithm::Sha256,
                     digits: 8,
                 },
-                seed_base32().to_lowercase().into_bytes(),
+                seed_base32().to_lowercase().into_bytes().into(),
                 true,
             )
             .unwrap(),
@@ -326,14 +327,14 @@ fn export_requires_a_verified_credential() {
         |credential| store.export_entry_uri_confirmed(personal.clone(), entry.clone(), credential);
     assert_eq!(
         export(Credential::Password {
-            password: b"guess".to_vec()
+            password: b"guess".to_vec().into()
         })
         .err(),
         Some(AstraError::NotFound)
     );
     assert!(export(device(&TestKey::new(Ok(ProtectionLevel::Software)))).is_err());
     let exported = export(Credential::RecoveryKey {
-        recovery_key: recovery_key.grouped.into_bytes(),
+        recovery_key: recovery_key.grouped.into_bytes().into(),
     })
     .unwrap();
     assert!(exported.contains(&seed_base32()));
@@ -349,7 +350,7 @@ fn replacing_the_recovery_key_needs_reauthentication_and_retires_the_old_one() {
     assert!(
         store
             .replace_recovery_key(Credential::RecoveryKey {
-                recovery_key: b"not a key".to_vec()
+                recovery_key: b"not a key".to_vec().into()
             })
             .is_err()
     );
@@ -359,7 +360,7 @@ fn replacing_the_recovery_key_needs_reauthentication_and_retires_the_old_one() {
     assert_eq!(
         store
             .unlock(Credential::RecoveryKey {
-                recovery_key: first.grouped.into_bytes()
+                recovery_key: first.grouped.into_bytes().into()
             })
             .err(),
         Some(AstraError::WrongCredential)
@@ -369,14 +370,14 @@ fn replacing_the_recovery_key_needs_reauthentication_and_retires_the_old_one() {
     assert_eq!(
         store
             .unlock(Credential::RecoveryKey {
-                recovery_key: mistyped
+                recovery_key: mistyped.into()
             })
             .err(),
         Some(AstraError::RecoveryKeyMistyped)
     );
     store
         .unlock(Credential::RecoveryKey {
-            recovery_key: second.grouped.into_bytes(),
+            recovery_key: second.grouped.into_bytes().into(),
         })
         .unwrap();
 }
@@ -486,7 +487,7 @@ fn backups_restore_into_a_new_store() {
     );
     let backup = store
         .create_backup(BackupProtection::RecoveryKeyAndPassword {
-            password: b"backup password".to_vec(),
+            password: b"backup password".to_vec().into(),
         })
         .unwrap();
     let info = inspect_backup(backup.clone()).unwrap();
@@ -502,7 +503,7 @@ fn backups_restore_into_a_new_store() {
             .restore_backup(
                 backup.clone(),
                 BackupCredential::Password {
-                    password: b"wrong".to_vec()
+                    password: b"wrong".to_vec().into()
                 }
             )
             .err(),
@@ -512,7 +513,7 @@ fn backups_restore_into_a_new_store() {
         .restore_backup(
             backup.clone(),
             BackupCredential::RecoveryKey {
-                recovery_key: recovery_key.grouped.into_bytes(),
+                recovery_key: recovery_key.grouped.into_bytes().into(),
             },
         )
         .unwrap();
@@ -521,7 +522,7 @@ fn backups_restore_into_a_new_store() {
         .restore_backup(
             backup,
             BackupCredential::Password {
-                password: b"backup password".to_vec(),
+                password: b"backup password".to_vec().into(),
             },
         )
         .unwrap();
