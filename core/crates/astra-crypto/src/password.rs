@@ -54,11 +54,22 @@ pub fn derive_password_key(
         Some(KEY_LEN),
     )
     .map_err(|_| CryptoError::PasswordKdf)?;
+    let mut blocks = allocate_blocks(params.block_count())?;
     let mut key = SymmetricKey::zeroed();
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(password, salt, key.expose_mut())
+        .hash_password_into_with_memory(password, salt, key.expose_mut(), blocks.as_mut_slice())
         .map_err(|_| CryptoError::PasswordKdf)?;
     Ok(key)
+}
+
+#[cfg(feature = "argon2-rustcrypto")]
+fn allocate_blocks(count: usize) -> Result<zeroize::Zeroizing<Vec<argon2::Block>>, CryptoError> {
+    let mut blocks = zeroize::Zeroizing::new(Vec::new());
+    blocks
+        .try_reserve_exact(count)
+        .map_err(|_| CryptoError::PasswordKdf)?;
+    blocks.resize(count, argon2::Block::new());
+    Ok(blocks)
 }
 
 #[cfg(all(test, feature = "argon2-rustcrypto"))]
@@ -129,6 +140,46 @@ mod tests {
             )
             .unwrap();
         assert_eq!(hex::encode(tag), vector.tag_hex);
+    }
+
+    #[test]
+    fn block_allocation_failure_is_a_kdf_error() {
+        assert_eq!(
+            allocate_blocks(usize::MAX).err(),
+            Some(CryptoError::PasswordKdf)
+        );
+    }
+
+    #[test]
+    fn blocks_are_allocated_exactly_and_wiped_by_zeroize() {
+        use zeroize::Zeroize;
+        let params = argon2::Params::new(
+            Argon2Profile::Constrained.memory_kib(),
+            Argon2Profile::Constrained.iterations(),
+            Argon2Profile::Constrained.parallelism(),
+            Some(KEY_LEN),
+        )
+        .unwrap();
+        let mut blocks = allocate_blocks(params.block_count()).unwrap();
+        assert_eq!(blocks.len(), params.block_count());
+        assert_eq!(blocks.capacity(), params.block_count());
+        let mut key = [0u8; KEY_LEN];
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+            .hash_password_into_with_memory(
+                b"password",
+                &[0u8; SALT_LEN],
+                &mut key,
+                blocks.as_mut_slice(),
+            )
+            .unwrap();
+        let is_filled = |blocks: &[argon2::Block]| {
+            blocks
+                .iter()
+                .any(|block| block.as_ref().iter().any(|word| *word != 0))
+        };
+        assert!(is_filled(&blocks));
+        blocks.iter_mut().for_each(Zeroize::zeroize);
+        assert!(!is_filled(&blocks));
     }
 
     #[test]
