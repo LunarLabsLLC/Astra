@@ -133,7 +133,10 @@ class EndToEndTest {
         store.unlock(Credential.RecoveryKey(grouped.toByteArray()))
         assertEquals(null, store.deviceProtection())
         assertTrue(store.needsDeviceEnrolment())
-        store.enrolDevice(DeviceKey.Wrapping(key))
+        assertFailsWith<AstraException.CredentialTooWeak> {
+            store.enrolDevice(DeviceKey.Wrapping(key), null)
+        }
+        store.enrolDevice(DeviceKey.Wrapping(key), Credential.RecoveryKey(grouped.toByteArray()))
         assertEquals(Pair(1, 1), key.takeCalls())
         assertEquals(ProtectionLevel.SOFTWARE, store.deviceProtection())
         store.lock()

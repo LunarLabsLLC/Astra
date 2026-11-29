@@ -129,13 +129,30 @@ impl AstraStore {
         self.with(|session| Ok(session.protection))
     }
 
-    pub fn enrol_device(&self, key: DeviceKey) -> Result<(), AstraError> {
+    pub fn enrol_device(
+        &self,
+        key: DeviceKey,
+        credential: Option<Credential>,
+    ) -> Result<(), AstraError> {
         self.with_released_write(|session| {
             let platform = PlatformKey::new(&key);
-            session
-                .store
-                .set_device_key(&platform)
-                .map_err(|error| device_error(&platform, error))?;
+            let enrolled = match credential {
+                Some(credential) => {
+                    require_hardware(session, &credential)?;
+                    with_credential(credential, |unlock| {
+                        session.store.set_device_key(&platform, Some(unlock))
+                    })
+                    .map(|_| ())
+                }
+                None => session
+                    .store
+                    .set_device_key(&platform, None)
+                    .map_err(AstraError::from),
+            };
+            enrolled.map_err(|error| match platform.failure() {
+                Some(reason) => AstraError::DeviceKey { reason },
+                None => error,
+            })?;
             session.protection = Some(platform.protection_level());
             Ok(())
         })

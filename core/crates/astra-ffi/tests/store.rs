@@ -189,7 +189,22 @@ fn create_add_code_lock_and_unlock_end_to_end() {
         .unwrap();
     assert_eq!(store.device_protection().unwrap(), None);
     assert!(store.needs_device_enrolment().unwrap());
-    store.enrol_device(wrapping(&key)).unwrap();
+    assert_eq!(
+        store.enrol_device(wrapping(&key), None).err(),
+        Some(AstraError::CredentialTooWeak)
+    );
+    assert_eq!(
+        store.enrol_device(wrapping(&key), Some(device(&key))).err(),
+        Some(AstraError::CredentialTooWeak)
+    );
+    store
+        .enrol_device(
+            wrapping(&key),
+            Some(Credential::RecoveryKey {
+                recovery_key: recovery_key.grouped().into_bytes().into(),
+            }),
+        )
+        .unwrap();
     assert_eq!(
         store.device_protection().unwrap(),
         Some(ProtectionLevel::Software)
@@ -990,7 +1005,14 @@ fn every_device_unlock_is_one_platform_call_for_both_key_kinds() {
             recovery_key: recovery_key.grouped().into_bytes().into(),
         })
         .unwrap();
-    wrapped.enrol_device(wrapping(&key)).unwrap();
+    wrapped
+        .enrol_device(
+            wrapping(&key),
+            Some(Credential::RecoveryKey {
+                recovery_key: recovery_key.grouped().into_bytes().into(),
+            }),
+        )
+        .unwrap();
     assert_eq!(key.calls(), (1, 1));
 
     let agreed = directory.store("agreed.sqlite");
@@ -1127,14 +1149,17 @@ fn a_device_key_that_does_not_round_trip_is_never_enrolled() {
         .unwrap();
     assert!(
         store
-            .enrol_device(DeviceKey::Wrapping {
-                key: unwrap_fails.clone()
-            })
+            .enrol_device(
+                DeviceKey::Wrapping {
+                    key: unwrap_fails.clone()
+                },
+                None
+            )
             .is_err()
     );
     assert!(
         store
-            .enrol_device(DeviceKey::Agreement { key: mismatched })
+            .enrol_device(DeviceKey::Agreement { key: mismatched }, None)
             .is_err()
     );
     assert!(!store.unlock_methods().unwrap().device_key);
@@ -1305,9 +1330,16 @@ fn locking_during_a_platform_callback_wins() {
     });
     enrolling.store.set(store.clone()).ok().unwrap();
     store
-        .enrol_device(DeviceKey::Wrapping {
-            key: enrolling.clone(),
-        })
+        .enrol_device(
+            DeviceKey::Wrapping {
+                key: enrolling.clone(),
+            },
+            Some(Credential::Device {
+                key: DeviceKey::Wrapping {
+                    key: key.inner.clone(),
+                },
+            }),
+        )
         .unwrap();
     assert!(!enrolling.seen.lock().unwrap().is_empty());
     assert!(store.is_locked());

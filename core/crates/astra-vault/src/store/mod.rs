@@ -458,7 +458,18 @@ impl VaultStore {
         self.device
     }
 
-    pub fn set_device_key(&mut self, device_key: &dyn DeviceWrappingKey) -> Result<(), VaultError> {
+    pub fn set_device_key(
+        &mut self,
+        device_key: &dyn DeviceWrappingKey,
+        credential: Option<Unlock<'_>>,
+    ) -> Result<(), VaultError> {
+        match credential {
+            Some(credential) => self.reauthenticate(credential)?,
+            None if db::slot(&self.connection, DEVICE_SLOT)?.is_some() => {
+                return Err(VaultError::CredentialRequired);
+            }
+            None => {}
+        }
         let device = DeviceId(crate::envelope::random_id()?);
         let signer = SigningKey::generate()?;
         let slots = device_slots(device_key, self.store, device, &signer, &self.user_key)?;

@@ -94,7 +94,19 @@ fn a_device_key_can_be_enrolled_after_recovery() {
     drop(store);
     let new_key = MemoryDeviceKey::new();
     let mut store = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
-    store.set_device_key(&new_key).unwrap();
+    assert_eq!(
+        store.set_device_key(&new_key, None).err(),
+        Some(VaultError::CredentialRequired)
+    );
+    assert_eq!(
+        store
+            .set_device_key(&new_key, Some(Unlock::Device(&new_key)))
+            .err(),
+        Some(VaultError::Crypto(astra_crypto::CryptoError::Decrypt))
+    );
+    store
+        .set_device_key(&new_key, Some(Unlock::RecoveryKey(&recovery_key)))
+        .unwrap();
     drop(store);
     assert!(VaultStore::unlock(&path, Unlock::Device(&new_key)).is_ok());
     assert!(VaultStore::unlock(&path, Unlock::Device(&lost_key)).is_err());
@@ -842,7 +854,9 @@ fn a_fallback_unlock_keeps_device_unlock_until_re_enrolment() {
 
     let second_key = MemoryDeviceKey::new();
     let mut fallback = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
-    fallback.set_device_key(&second_key).unwrap();
+    fallback
+        .set_device_key(&second_key, Some(Unlock::RecoveryKey(&recovery_key)))
+        .unwrap();
     assert!(!fallback.needs_device_enrolment());
     let replaced = fallback.device_id();
     assert_ne!(replaced, enrolled);
@@ -1128,7 +1142,9 @@ fn a_damaged_identity_still_allows_recovery_and_reports_enrolment() {
     }
     let mut store = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
     let fresh_key = MemoryDeviceKey::new();
-    store.set_device_key(&fresh_key).unwrap();
+    store
+        .set_device_key(&fresh_key, Some(Unlock::RecoveryKey(&recovery_key)))
+        .unwrap();
     drop(store);
     assert!(
         !VaultStore::unlock(&path, Unlock::Device(&fresh_key))
@@ -1239,7 +1255,7 @@ fn a_device_key_that_does_not_round_trip_is_never_enrolled() {
     .unwrap();
     let before = all_slots(&path);
     assert_eq!(
-        store.set_device_key(&broken).err(),
+        store.set_device_key(&broken, None).err(),
         Some(VaultError::Crypto(astra_crypto::CryptoError::DeviceKey))
     );
     assert_eq!(all_slots(&path), before);
