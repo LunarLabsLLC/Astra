@@ -130,3 +130,85 @@ fn any_object_or_definition_the_core_did_not_create_is_refused() {
         );
     }
 }
+
+#[test]
+fn a_decoy_index_planted_through_writable_schema_is_refused() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let plantings = [
+        "PRAGMA writable_schema = ON;
+         UPDATE sqlite_schema SET rootpage = CASE name
+             WHEN 'sqlite_autoindex_slots_1'
+                 THEN (SELECT rootpage FROM sqlite_schema WHERE name = 'sqlite_autoindex_vaults_1')
+             ELSE (SELECT rootpage FROM sqlite_schema WHERE name = 'sqlite_autoindex_slots_1') END
+         WHERE name IN ('sqlite_autoindex_slots_1', 'sqlite_autoindex_vaults_1');",
+        "CREATE TABLE shadow (name TEXT PRIMARY KEY, data BLOB) STRICT;
+         INSERT INTO shadow (rowid, name, data)
+             SELECT rowid, CASE name WHEN 'recovery' THEN 'chain' WHEN 'chain' THEN 'recovery'
+                 ELSE name END, x'' FROM slots;
+         PRAGMA writable_schema = ON;
+         UPDATE sqlite_schema
+             SET rootpage = (SELECT rootpage FROM sqlite_schema WHERE name = 'sqlite_autoindex_shadow_1')
+             WHERE name = 'sqlite_autoindex_slots_1';
+         DELETE FROM sqlite_schema WHERE tbl_name = 'shadow';",
+    ];
+    for (index, planting) in plantings.iter().enumerate() {
+        let path = directory.path(&format!("vault-{index}.sqlite"));
+        let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+        store.create_recovery_key().unwrap();
+        drop(store);
+        plant(&path, planting);
+        assert_eq!(
+            VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+            Some(VaultError::Tampered),
+            "{planting}"
+        );
+    }
+}
+
+#[test]
+fn a_journal_mode_planted_in_the_file_is_refused() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    drop(VaultStore::create(&path, Protection::Device(&device_key)).unwrap());
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let mode: String = connection
+        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    drop(connection);
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Tampered)
+    );
+    assert_eq!(
+        VaultStore::unlock_methods(&path).err(),
+        Some(VaultError::Tampered)
+    );
+}
+
+#[test]
+fn a_record_removed_behind_a_session_fails_its_delete_instead_of_passing() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let personal = store.personal_vault();
+    let item = added(
+        store
+            .add_entry(
+                personal,
+                otp("GitHub", "luna", b"a seed removed by hand"),
+                false,
+            )
+            .unwrap(),
+    );
+    store.trash_entry(personal, item).unwrap();
+    plant(&path, "DELETE FROM records");
+    assert_eq!(
+        store.delete_forever(personal, item).err(),
+        Some(VaultError::Tampered)
+    );
+    assert!(store.entry(personal, item).is_ok());
+}
