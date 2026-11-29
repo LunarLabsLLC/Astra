@@ -49,7 +49,7 @@ impl Secret {
         Self::from_zeroizing(bytes)
     }
 
-    pub(crate) fn expose(&self) -> &[u8] {
+    pub fn expose(&self) -> &[u8] {
         &self.0
     }
 

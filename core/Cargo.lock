@@ -68,13 +68,18 @@ name = "astra-vault"
 version = "0.0.0"
 dependencies = [
  "astra-crypto",
+ "astra-otp",
  "ciborium",
+ "data-encoding",
  "hex",
+ "proptest",
  "rusqlite",
  "serde",
  "serde_bytes",
  "serde_json",
+ "static_assertions",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,0 +1,577 @@
+mod support;
+
+use astra_crypto::Argon2Profile;
+use astra_vault::{
+    AddOutcome, EntryEdit, Protection, Unlock, UnlockMethods, VaultError, VaultStore,
+};
+use support::{MemoryDeviceKey, TempDir, otp};
+
+const SECRET: &[u8] = b"12345678901234567890";
+
+fn added(outcome: AddOutcome) -> astra_vault::ItemId {
+    match outcome {
+        AddOutcome::Added(id) => id,
+        other => panic!("not added: {other:?}"),
+    }
+}
+
+#[test]
+fn each_unlock_method_opens_the_store_on_its_own() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let personal = store.personal_vault();
+    let item = added(
+        store
+            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .unwrap(),
+    );
+    let recovery_key = store.create_recovery_key().unwrap();
+    store
+        .set_master_password(b"correct horse battery", Argon2Profile::Constrained)
+        .unwrap();
+    let code = store.entry(personal, item).unwrap().code(59).unwrap();
+    drop(store);
+    assert_eq!(
+        VaultStore::unlock_methods(&path).unwrap(),
+        UnlockMethods {
+            device: true,
+            recovery_key: true,
+            password: true
+        }
+    );
+    for unlock in [
+        Unlock::Device(&device_key),
+        Unlock::RecoveryKey(&recovery_key),
+        Unlock::Password(b"correct horse battery"),
+    ] {
+        let store = VaultStore::unlock(&path, unlock).unwrap();
+        assert_eq!(store.personal_vault(), personal);
+        assert_eq!(store.entry(personal, item).unwrap().code(59).unwrap(), code);
+    }
+    assert!(VaultStore::unlock(&path, Unlock::Password(b"wrong")).is_err());
+    assert!(VaultStore::unlock(&path, Unlock::Device(&MemoryDeviceKey::new())).is_err());
+    let other_key = astra_crypto::RecoveryKey::generate().unwrap();
+    assert!(VaultStore::unlock(&path, Unlock::RecoveryKey(&other_key)).is_err());
+}
+
+#[test]
+fn a_store_without_a_keystore_unlocks_with_the_master_password_only() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    drop(
+        VaultStore::create(
+            &path,
+            Protection::Password(b"long master password", Argon2Profile::Constrained),
+        )
+        .unwrap(),
+    );
+    let methods = VaultStore::unlock_methods(&path).unwrap();
+    assert!(methods.password && !methods.device && !methods.recovery_key);
+    assert!(VaultStore::unlock(&path, Unlock::Password(b"long master password")).is_ok());
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&MemoryDeviceKey::new())).err(),
+        Some(VaultError::NotFound)
+    );
+    assert_eq!(
+        VaultStore::create(
+            &path,
+            Protection::Password(b"x", Argon2Profile::Constrained)
+        )
+        .err(),
+        Some(VaultError::AlreadyExists)
+    );
+}
+
+#[test]
+fn a_device_key_can_be_enrolled_after_recovery() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let lost_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&lost_key)).unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    drop(store);
+    let new_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+    store.set_device_key(&new_key).unwrap();
+    drop(store);
+    assert!(VaultStore::unlock(&path, Unlock::Device(&new_key)).is_ok());
+    assert!(VaultStore::unlock(&path, Unlock::Device(&lost_key)).is_err());
+}
+
+#[test]
+fn a_weaker_master_password_profile_is_refused() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    store
+        .set_master_password(b"standard password", Argon2Profile::Standard)
+        .unwrap();
+    assert_eq!(
+        store
+            .set_master_password(b"constrained password", Argon2Profile::Constrained)
+            .err(),
+        Some(VaultError::Downgrade)
+    );
+    drop(store);
+    assert!(VaultStore::unlock(&path, Unlock::Password(b"standard password")).is_ok());
+}
+
+#[test]
+fn vaults_folders_favourites_and_order_survive_a_restart() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let personal = store.personal_vault();
+    let client = store.create_vault("Calder Works").unwrap();
+    store.reorder_vault(client, 0).unwrap();
+    let clients = store.create_folder(personal, "Clients", None).unwrap();
+    let nested = store
+        .create_folder(personal, "Calder", Some(clients))
+        .unwrap();
+    assert_eq!(
+        store
+            .create_folder(personal, "Too deep", Some(nested))
+            .err(),
+        Some(VaultError::FolderDepth)
+    );
+    let other = store.create_folder(personal, "Other", None).unwrap();
+    store.reorder_folder(personal, other, 0).unwrap();
+    let first = added(
+        store
+            .add_entry(personal, otp("GitHub", "personal", SECRET), false)
+            .unwrap(),
+    );
+    let second = added(
+        store
+            .add_entry(
+                personal,
+                otp("GitHub", "work", b"another secret seed"),
+                false,
+            )
+            .unwrap(),
+    );
+    let third = added(
+        store
+            .add_entry(
+                client,
+                otp("Fastmail", "billing", b"third secret seed!"),
+                false,
+            )
+            .unwrap(),
+    );
+    store.reorder_entry(personal, second, 0).unwrap();
+    store
+        .edit_entry(personal, second, EntryEdit::Folder(Some(nested)))
+        .unwrap();
+    store
+        .edit_entry(
+            personal,
+            second,
+            EntryEdit::Name(Some("Work GitHub".to_owned())),
+        )
+        .unwrap();
+    store
+        .edit_entry(personal, first, EntryEdit::Tags(vec!["home".to_owned()]))
+        .unwrap();
+    store.set_favourite(personal, first, true).unwrap();
+    store.set_favourite(client, third, true).unwrap();
+    store.reorder_favourite(client, third, 0).unwrap();
+    assert_eq!(
+        store
+            .edit_entry(
+                personal,
+                first,
+                EntryEdit::Folder(Some(astra_vault::ItemId([0; 16])))
+            )
+            .err(),
+        Some(VaultError::NotFound)
+    );
+    drop(store);
+
+    let store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    let vaults: Vec<_> = store
+        .vaults()
+        .into_iter()
+        .map(|(id, vault)| (id, vault.name().to_owned()))
+        .collect();
+    assert_eq!(
+        vaults,
+        [
+            (client, "Calder Works".to_owned()),
+            (personal, "Personal".to_owned())
+        ]
+    );
+    let folders = store.folders(personal).unwrap();
+    let top: Vec<_> = folders
+        .iter()
+        .filter(|(_, folder)| folder.parent().is_none())
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(top, [other, clients]);
+    let children: Vec<_> = folders
+        .iter()
+        .filter(|(_, folder)| folder.parent() == Some(clients))
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(children, [nested]);
+    let entries: Vec<_> = store
+        .entries(personal)
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(entries, [second, first]);
+    assert_eq!(store.entry_folder(personal, second).unwrap(), Some(nested));
+    assert_eq!(
+        store.entry(personal, second).unwrap().name(),
+        Some("Work GitHub")
+    );
+    assert_eq!(store.entry(personal, first).unwrap().tags(), ["home"]);
+    assert_eq!(store.favourites(), [(client, third), (personal, first)]);
+}
+
+#[test]
+fn trash_restores_and_deletes_forever() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let personal = store.personal_vault();
+    let item = added(
+        store
+            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .unwrap(),
+    );
+    let kept = added(
+        store
+            .add_entry(personal, otp("GitLab", "luna", SECRET), false)
+            .unwrap(),
+    );
+    assert_eq!(
+        store.delete_forever(personal, item).err(),
+        Some(VaultError::NotTrashed)
+    );
+    store.trash_entry(personal, item).unwrap();
+    assert_eq!(store.trash(), [(personal, item)]);
+    assert_eq!(store.entries(personal).unwrap().len(), 1);
+    assert_eq!(
+        store.entry(personal, item).unwrap().code(59).err(),
+        Some(VaultError::Trashed)
+    );
+    assert_eq!(
+        store
+            .edit_entry(personal, item, EntryEdit::Name(Some("x".to_owned())))
+            .err(),
+        Some(VaultError::Trashed)
+    );
+    assert_eq!(
+        store.trash_entry(personal, item).err(),
+        Some(VaultError::Trashed)
+    );
+    assert!(store.search("github").is_empty());
+    store.restore_entry(personal, item).unwrap();
+    assert!(store.trash().is_empty());
+    assert_eq!(
+        store.restore_entry(personal, item).err(),
+        Some(VaultError::NotTrashed)
+    );
+    store.trash_entry(personal, item).unwrap();
+    drop(store);
+
+    let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    assert_eq!(store.trash(), [(personal, item)]);
+    store.delete_forever(personal, item).unwrap();
+    drop(store);
+    let store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    assert_eq!(
+        store.entry(personal, item).err(),
+        Some(VaultError::NotFound)
+    );
+    assert!(store.trash().is_empty());
+    assert!(store.entry(personal, kept).is_ok());
+}
+
+#[test]
+fn duplicates_are_skipped_and_seed_swaps_need_an_explicit_choice() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(
+        &directory.path("vault.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    let personal = store.personal_vault();
+    let first = added(
+        store
+            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .unwrap(),
+    );
+    assert_eq!(
+        store
+            .add_entry(personal, otp("github", "LUNA", SECRET), false)
+            .unwrap(),
+        AddOutcome::Duplicate(first)
+    );
+    assert_eq!(
+        store
+            .add_entry(personal, otp("GitHub", "luna", b"a different seed"), false)
+            .unwrap(),
+        AddOutcome::PossibleSeedSwap(vec![first])
+    );
+    assert_eq!(store.entries(personal).unwrap().len(), 1);
+    let swapped = added(
+        store
+            .add_entry(personal, otp("GitHub", "luna", b"a different seed"), true)
+            .unwrap(),
+    );
+    assert_eq!(
+        store
+            .possible_seed_swaps(personal)
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .len(),
+        2
+    );
+    store
+        .edit_entry(personal, swapped, EntryEdit::Account("luna-old".to_owned()))
+        .unwrap();
+    assert!(store.possible_seed_swaps(personal).unwrap().is_empty());
+    for account in ["work", "bot"] {
+        added(
+            store
+                .add_entry(personal, otp("GitHub", account, SECRET), false)
+                .unwrap(),
+        );
+    }
+    assert_eq!(store.entries(personal).unwrap().len(), 4);
+    assert!(store.possible_seed_swaps(personal).unwrap().is_empty());
+    assert_eq!(store.search("github").len(), 4);
+}
+
+#[test]
+fn deleting_folders_and_vaults_keeps_their_entries() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(
+        &directory.path("vault.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    let personal = store.personal_vault();
+    assert_eq!(
+        store.delete_vault(personal, false).err(),
+        Some(VaultError::PersonalVault)
+    );
+    let folder = store.create_folder(personal, "Work", None).unwrap();
+    let child = store
+        .create_folder(personal, "Clients", Some(folder))
+        .unwrap();
+    let item = added(
+        store
+            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .unwrap(),
+    );
+    store
+        .edit_entry(personal, item, EntryEdit::Folder(Some(folder)))
+        .unwrap();
+    store.delete_folder(personal, folder).unwrap();
+    assert_eq!(store.entry_folder(personal, item).unwrap(), None);
+    assert_eq!(store.folders(personal).unwrap()[0].1.parent(), None);
+    assert_eq!(store.folders(personal).unwrap()[0].0, child);
+
+    let client = store.create_vault("Calder Works").unwrap();
+    let kept = added(
+        store
+            .add_entry(client, otp("Fastmail", "billing", SECRET), false)
+            .unwrap(),
+    );
+    let trashed = added(
+        store
+            .add_entry(client, otp("Linear", "billing", SECRET), false)
+            .unwrap(),
+    );
+    store.trash_entry(client, trashed).unwrap();
+    store.delete_vault(client, false).unwrap();
+    assert!(store.vault(client).is_none());
+    assert!(store.entry(personal, kept).unwrap().trashed().is_none());
+    assert!(store.entry(personal, trashed).unwrap().trashed().is_some());
+
+    let other = store.create_vault("Old client").unwrap();
+    let moved = added(
+        store
+            .add_entry(other, otp("Slack", "old", SECRET), false)
+            .unwrap(),
+    );
+    store.delete_vault(other, true).unwrap();
+    assert!(store.entry(personal, moved).unwrap().trashed().is_some());
+
+    let target = store.create_vault("Target").unwrap();
+    store.move_entry_to_vault(personal, item, target).unwrap();
+    assert_eq!(
+        store.entry(personal, item).err(),
+        Some(VaultError::NotFound)
+    );
+    assert_eq!(store.entry(target, item).unwrap().account(), "luna");
+}
+
+#[test]
+fn storage_holds_no_plaintext_and_only_opaque_columns() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let vault = store.create_vault("MarkerVaultName").unwrap();
+    let folder = store
+        .create_folder(vault, "MarkerFolderName", None)
+        .unwrap();
+    let secret = b"MarkerSecretSeed0123";
+    let item = added(
+        store
+            .add_entry(
+                vault,
+                otp("MarkerIssuer", "marker-account@example.com", secret),
+                false,
+            )
+            .unwrap(),
+    );
+    store
+        .edit_entry(vault, item, EntryEdit::Folder(Some(folder)))
+        .unwrap();
+    store
+        .edit_entry(
+            vault,
+            item,
+            EntryEdit::Name(Some("MarkerCustomName".to_owned())),
+        )
+        .unwrap();
+    store
+        .edit_entry(vault, item, EntryEdit::Tags(vec!["MarkerTag".to_owned()]))
+        .unwrap();
+    store.trash_entry(vault, item).unwrap();
+    store.restore_entry(vault, item).unwrap();
+    store.create_recovery_key().unwrap();
+    drop(store);
+
+    let bytes = std::fs::read(&path).unwrap();
+    let base32 = data_encoding::BASE32_NOPAD.encode(secret);
+    for marker in [
+        "MarkerVaultName",
+        "MarkerFolderName",
+        "MarkerIssuer",
+        "marker-account",
+        "MarkerCustomName",
+        "MarkerTag",
+        "MarkerSecretSeed",
+        "Personal",
+        base32.as_str(),
+    ] {
+        assert!(
+            !bytes
+                .windows(marker.len())
+                .any(|window| window == marker.as_bytes()),
+            "{marker} found in the vault file"
+        );
+    }
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let mut columns: Vec<String> = connection
+        .prepare(
+            "SELECT m.name || '.' || p.name || ':' || p.type FROM sqlite_master m, pragma_table_info(m.name) p
+             WHERE m.type = 'table' ORDER BY m.name, p.cid",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    columns.sort();
+    assert_eq!(
+        columns,
+        [
+            "manifest_counters.body:BLOB",
+            "manifest_counters.counter:INTEGER",
+            "manifest_counters.device_id:BLOB",
+            "manifest_counters.vault_id:BLOB",
+            "manifest_floors.argon2:TEXT",
+            "manifest_floors.min_suite:INTEGER",
+            "manifest_floors.vault_id:BLOB",
+            "records.envelope:BLOB",
+            "records.item_id:BLOB",
+            "records.vault_id:BLOB",
+            "records.version:INTEGER",
+            "records.wrapped_key:BLOB",
+            "slots.data:BLOB",
+            "slots.name:TEXT",
+            "vaults.manifest:BLOB",
+            "vaults.vault_id:BLOB",
+            "vaults.wrapped_key:BLOB",
+        ]
+    );
+    let slots: Vec<String> = connection
+        .prepare("SELECT name FROM slots ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(slots, ["device", "identity", "recovery", "recovery-public"]);
+}
+
+#[test]
+fn a_rolled_back_manifest_or_floor_is_refused() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let vault = store.create_vault("Calder Works").unwrap();
+    drop(store);
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let read = |connection: &rusqlite::Connection| -> Vec<u8> {
+        connection
+            .query_row(
+                "SELECT manifest FROM vaults WHERE vault_id = ?1",
+                [vault.0],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let old = read(&connection);
+    drop(connection);
+    let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    store.rename_vault(vault, "Calder Works Ltd").unwrap();
+    drop(store);
+
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let current = read(&connection);
+    connection
+        .execute(
+            "UPDATE vaults SET manifest = ?1 WHERE vault_id = ?2",
+            rusqlite::params![old, vault.0],
+        )
+        .unwrap();
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Rollback)
+    );
+    connection
+        .execute(
+            "UPDATE vaults SET manifest = ?1 WHERE vault_id = ?2",
+            rusqlite::params![current, vault.0],
+        )
+        .unwrap();
+    assert!(VaultStore::unlock(&path, Unlock::Device(&device_key)).is_ok());
+    connection
+        .execute(
+            "UPDATE manifest_floors SET min_suite = 2 WHERE vault_id = ?1",
+            [vault.0],
+        )
+        .unwrap();
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Downgrade)
+    );
+}

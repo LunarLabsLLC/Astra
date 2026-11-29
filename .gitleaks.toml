@@ -20,3 +20,9 @@ description = "hex keys in published test vectors, derived from fixed public tes
 paths = ['''^spec/vectors/(crypto|vault)/[a-z0-9-]+\.json$''']
 regexes = ['''^[0-9a-f]{32,128}$''']
 condition = "AND"
+
+[[allowlists]]
+description = "Recovery Key encodings in published test vectors, derived from fixed public test bytes and never used outside tests; owner engineering, no ticket, review by 2027-05-28"
+paths = ['''^spec/vectors/(crypto|vault)/[a-z0-9-]+\.json$''']
+regexes = ['''^([0-9A-HJKMNP-TV-Z]{4}-){13}[0-9A-HJKMNP-TV-Z]{4}$''']
+condition = "AND"

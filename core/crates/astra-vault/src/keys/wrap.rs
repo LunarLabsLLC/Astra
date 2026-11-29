@@ -1,0 +1,342 @@
+use astra_crypto::{
+    Argon2Profile, KEY_LEN, NONCE_LEN, Nonce, Purpose, SALT_LEN, SubKey, Suite, SymmetricKey,
+    WRAPPED_KEY_LEN,
+};
+use serde::{Deserialize, Serialize};
+use serde_bytes::ByteArray;
+
+use crate::cbor::{decode_canonical, encode};
+use crate::{DeviceId, FORMAT_VERSION, ID_LEN, ItemId, KeyId, VaultError, VaultId};
+
+pub const WRAP_LABEL: &str = "astra/v1/key-wrap";
+const MAX_WRAPPED_KEY_LEN: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrapContext {
+    UserKeyByDevice,
+    UserKeyByRecovery,
+    UserKeyByPassword {
+        salt: [u8; SALT_LEN],
+        profile: Argon2Profile,
+    },
+    BackupKeyByPassword {
+        salt: [u8; SALT_LEN],
+        profile: Argon2Profile,
+    },
+    VaultKey {
+        vault: VaultId,
+    },
+    ItemKey {
+        vault: VaultId,
+        item: ItemId,
+        kid: KeyId,
+    },
+    DeviceSigningKey {
+        device: DeviceId,
+    },
+    RecoveryPublicKey,
+}
+
+impl WrapContext {
+    pub fn aad(&self) -> Vec<u8> {
+        let mut aad = WrapAad {
+            v: FORMAT_VERSION,
+            kid: None,
+            item: None,
+            kind: "",
+            salt: None,
+            label: WRAP_LABEL,
+            suite: Suite::One.id(),
+            vault: None,
+            argon2: None,
+            device: None,
+        };
+        match *self {
+            Self::UserKeyByDevice => aad.kind = "user-key-device",
+            Self::UserKeyByRecovery => aad.kind = "user-key-recovery",
+            Self::UserKeyByPassword { salt, profile } => {
+                aad.kind = "user-key-password";
+                aad.salt = Some(ByteArray::new(salt));
+                aad.argon2 = Some(profile.name());
+            }
+            Self::BackupKeyByPassword { salt, profile } => {
+                aad.kind = "backup-key-password";
+                aad.salt = Some(ByteArray::new(salt));
+                aad.argon2 = Some(profile.name());
+            }
+            Self::VaultKey { vault } => {
+                aad.kind = "vault-key";
+                aad.vault = Some(ByteArray::new(vault.0));
+            }
+            Self::ItemKey { vault, item, kid } => {
+                aad.kind = "item-key";
+                aad.vault = Some(ByteArray::new(vault.0));
+                aad.item = Some(ByteArray::new(item.0));
+                aad.kid = Some(ByteArray::new(kid.0));
+            }
+            Self::DeviceSigningKey { device } => {
+                aad.kind = "device-signing-key";
+                aad.device = Some(ByteArray::new(device.0));
+            }
+            Self::RecoveryPublicKey => aad.kind = "recovery-public-key",
+        }
+        encode(&aad)
+    }
+}
+
+#[derive(Serialize)]
+struct WrapAad {
+    v: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kid: Option<ByteArray<ID_LEN>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    item: Option<ByteArray<ID_LEN>>,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    salt: Option<ByteArray<SALT_LEN>>,
+    label: &'static str,
+    suite: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vault: Option<ByteArray<ID_LEN>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    argon2: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device: Option<ByteArray<ID_LEN>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WrappedKey {
+    nonce: Nonce,
+    ciphertext: [u8; WRAPPED_KEY_LEN],
+}
+
+impl WrappedKey {
+    pub fn wrap(
+        wrapping: &SubKey,
+        context: &WrapContext,
+        key: &SymmetricKey,
+    ) -> Result<Self, VaultError> {
+        Self::wrap_with_nonce(wrapping, context, Nonce::generate()?, key)
+    }
+
+    pub(crate) fn wrap_with_nonce(
+        wrapping: &SubKey,
+        context: &WrapContext,
+        nonce: Nonce,
+        key: &SymmetricKey,
+    ) -> Result<Self, VaultError> {
+        let ciphertext = astra_crypto::wrap_key(wrapping, &nonce, &context.aad(), key)?;
+        Ok(Self { nonce, ciphertext })
+    }
+
+    pub fn unwrap(
+        &self,
+        wrapping: &SubKey,
+        context: &WrapContext,
+    ) -> Result<SymmetricKey, VaultError> {
+        Ok(astra_crypto::unwrap_key(
+            wrapping,
+            &self.nonce,
+            &context.aad(),
+            &self.ciphertext,
+        )?)
+    }
+
+    pub fn seal_bytes(
+        wrapping: &SubKey,
+        context: &WrapContext,
+        bytes: &[u8; KEY_LEN],
+    ) -> Result<Self, VaultError> {
+        let nonce = Nonce::generate()?;
+        let ciphertext =
+            astra_crypto::encrypt(require_key_wrap(wrapping)?, &nonce, &context.aad(), bytes)?
+                .try_into()
+                .map_err(|_| VaultError::InvalidField)?;
+        Ok(Self { nonce, ciphertext })
+    }
+
+    pub fn open_bytes(
+        &self,
+        wrapping: &SubKey,
+        context: &WrapContext,
+    ) -> Result<[u8; KEY_LEN], VaultError> {
+        let plaintext = astra_crypto::decrypt(
+            require_key_wrap(wrapping)?,
+            &self.nonce,
+            &context.aad(),
+            &self.ciphertext,
+        )?;
+        plaintext
+            .as_bytes()
+            .try_into()
+            .map_err(|_| VaultError::InvalidField)
+    }
+
+    pub fn to_cbor(&self) -> Vec<u8> {
+        encode(&WireWrappedKey {
+            v: FORMAT_VERSION,
+            ct: ByteArray::new(self.ciphertext),
+            nonce: ByteArray::new(*self.nonce.as_bytes()),
+            suite: Suite::One.id(),
+        })
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
+        let wire: WireWrappedKey = decode_canonical(bytes, MAX_WRAPPED_KEY_LEN)?;
+        if wire.v != FORMAT_VERSION {
+            return Err(VaultError::UnsupportedVersion);
+        }
+        Suite::from_id(wire.suite).ok_or(VaultError::UnsupportedSuite)?;
+        Ok(Self {
+            nonce: Nonce::from_bytes(wire.nonce.into_array()),
+            ciphertext: wire.ct.into_array(),
+        })
+    }
+}
+
+fn require_key_wrap(key: &SubKey) -> Result<&SubKey, VaultError> {
+    if key.purpose() == Purpose::KeyWrap {
+        Ok(key)
+    } else {
+        Err(VaultError::Crypto(astra_crypto::CryptoError::WrongPurpose))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireWrappedKey {
+    v: u64,
+    ct: ByteArray<WRAPPED_KEY_LEN>,
+    nonce: ByteArray<NONCE_LEN>,
+    suite: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(serde::Deserialize)]
+    struct Vectors {
+        wrapping_key_hex: String,
+        key_hex: String,
+        nonce_hex: String,
+        cases: Vec<Case>,
+        decode_failures: Vec<Failure>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Case {
+        context: String,
+        vault_id_hex: Option<String>,
+        item_id_hex: Option<String>,
+        kid_hex: Option<String>,
+        device_id_hex: Option<String>,
+        salt_hex: Option<String>,
+        argon2: Option<String>,
+        aad_hex: String,
+        wrapped_hex: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Failure {
+        name: String,
+        wrapped_hex: String,
+        error: String,
+    }
+
+    fn array<const N: usize>(text: &Option<String>) -> [u8; N] {
+        hex::decode(text.as_ref().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap()
+    }
+
+    fn context(case: &Case) -> WrapContext {
+        let profile = || Argon2Profile::from_name(case.argon2.as_deref().unwrap()).unwrap();
+        match case.context.as_str() {
+            "user-key-device" => WrapContext::UserKeyByDevice,
+            "user-key-recovery" => WrapContext::UserKeyByRecovery,
+            "user-key-password" => WrapContext::UserKeyByPassword {
+                salt: array(&case.salt_hex),
+                profile: profile(),
+            },
+            "backup-key-password" => WrapContext::BackupKeyByPassword {
+                salt: array(&case.salt_hex),
+                profile: profile(),
+            },
+            "vault-key" => WrapContext::VaultKey {
+                vault: VaultId(array(&case.vault_id_hex)),
+            },
+            "item-key" => WrapContext::ItemKey {
+                vault: VaultId(array(&case.vault_id_hex)),
+                item: ItemId(array(&case.item_id_hex)),
+                kid: KeyId(array(&case.kid_hex)),
+            },
+            "device-signing-key" => WrapContext::DeviceSigningKey {
+                device: DeviceId(array(&case.device_id_hex)),
+            },
+            "recovery-public-key" => WrapContext::RecoveryPublicKey,
+            other => panic!("unknown context {other}"),
+        }
+    }
+
+    fn vectors() -> Vectors {
+        serde_json::from_str(include_str!(
+            "../../../../../spec/vectors/vault/key-wrap.json"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn wrapped_keys_match_the_shared_vectors() {
+        let vectors = vectors();
+        let wrapping = SymmetricKey::from_bytes(array(&Some(vectors.wrapping_key_hex.clone())))
+            .derive(Purpose::KeyWrap);
+        let key: [u8; 32] = array(&Some(vectors.key_hex.clone()));
+        let nonce = Nonce::from_bytes(array(&Some(vectors.nonce_hex.clone())));
+        assert_eq!(vectors.cases.len(), 8);
+        let mut aads = std::collections::HashSet::new();
+        for case in &vectors.cases {
+            let context = context(case);
+            assert_eq!(hex::encode(context.aad()), case.aad_hex, "{}", case.context);
+            assert!(aads.insert(case.aad_hex.clone()));
+            let wrapped = WrappedKey::wrap_with_nonce(
+                &wrapping,
+                &context,
+                nonce,
+                &SymmetricKey::from_bytes(key),
+            )
+            .unwrap();
+            assert_eq!(
+                hex::encode(wrapped.to_cbor()),
+                case.wrapped_hex,
+                "{}",
+                case.context
+            );
+            let decoded = WrappedKey::from_cbor(&hex::decode(&case.wrapped_hex).unwrap()).unwrap();
+            assert_eq!(decoded, wrapped);
+            let unwrapped = decoded.unwrap(&wrapping, &context).unwrap();
+            let rewrapped =
+                WrappedKey::wrap_with_nonce(&wrapping, &context, nonce, &unwrapped).unwrap();
+            assert_eq!(rewrapped, wrapped);
+            for other in vectors
+                .cases
+                .iter()
+                .filter(|other| other.context != case.context)
+            {
+                assert!(decoded.unwrap(&wrapping, &self::context(other)).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_wrapped_keys_are_rejected() {
+        let vectors = vectors();
+        assert!(!vectors.decode_failures.is_empty());
+        for case in &vectors.decode_failures {
+            let error = WrappedKey::from_cbor(&hex::decode(&case.wrapped_hex).unwrap())
+                .err()
+                .unwrap_or_else(|| panic!("accepted {}", case.name));
+            assert_eq!(crate::tests::error_name(error), case.error, "{}", case.name);
+        }
+    }
+}
