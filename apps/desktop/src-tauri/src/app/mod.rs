@@ -58,6 +58,8 @@ pub struct Desktop {
     locks: AtomicU64,
     settings: Mutex<Settings>,
     activity: Mutex<Instant>,
+    #[cfg(test)]
+    recovery_fault: std::sync::atomic::AtomicBool,
 }
 
 type Outcome<T> = Result<T, UiError>;
@@ -81,6 +83,8 @@ impl Desktop {
             creating: Mutex::new(()),
             locks: AtomicU64::new(0),
             activity: Mutex::new(Instant::now()),
+            #[cfg(test)]
+            recovery_fault: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -113,6 +117,7 @@ impl Desktop {
             },
             password: methods.is_some_and(|methods| methods.password),
             recovery_key: methods.is_some_and(|methods| methods.recovery_key),
+            recovery_key_saved: methods.is_some_and(|methods| methods.recovery_key_saved),
             protection,
             recovery_pending,
         })
@@ -136,7 +141,7 @@ impl Desktop {
         if let Some(parent) = self.vault_path.parent() {
             std::fs::create_dir_all(parent).map_err(|_| UiError::Storage)?;
         }
-        let (mut store, protection) = if self.keystore.available() {
+        let (mut store, protection, binding) = if self.keystore.available() {
             let binding = new_binding()?;
             let key = self
                 .keystore
@@ -162,19 +167,33 @@ impl Desktop {
                 self.keystore.remove(&binding);
                 return Err(error);
             }
-            (store, Protection::DesktopKeyring)
+            (store, Protection::DesktopKeyring, Some(binding))
         } else {
             let password = password.ok_or(UiError::PasswordRequired)?;
             let store = VaultStore::create(
                 &self.vault_path,
                 Lock::Password(password.as_bytes(), PROFILE),
             )?;
-            (store, Protection::PasswordOnly)
+            (store, Protection::PasswordOnly, None)
         };
-        let recovery_key = RecoveryKey::generate().map_err(|_| UiError::Internal)?;
-        store.install_pending_recovery_key(&recovery_key)?;
-        drop(recovery_key);
+        if let Err(error) = self.make_recovery_key(&mut store) {
+            store.discard();
+            if let Some(binding) = binding {
+                self.keystore.remove(&binding);
+                let _ = std::fs::remove_file(&self.binding_path);
+            }
+            return Err(error);
+        }
         self.install(store, protection, epoch)
+    }
+
+    fn make_recovery_key(&self, store: &mut VaultStore) -> Outcome<()> {
+        #[cfg(test)]
+        if self.recovery_fault.load(Ordering::SeqCst) {
+            return Err(UiError::Internal);
+        }
+        let recovery_key = RecoveryKey::generate().map_err(|_| UiError::Internal)?;
+        Ok(store.install_pending_recovery_key(&recovery_key)?)
     }
 
     pub fn take_recovery_key(&self) -> Outcome<Option<Vec<String>>> {
@@ -328,12 +347,18 @@ impl Desktop {
         let Ok(key) = self.keystore.create(&binding) else {
             return Protection::PasswordOnly;
         };
+        let previous = self.binding();
         let enrolled = store
             .set_device_key(&key, Some(credential))
             .map_err(UiError::from)
             .and_then(|()| self.write_binding(&binding));
         match enrolled {
-            Ok(()) => Protection::DesktopKeyring,
+            Ok(()) => {
+                if let Some(previous) = previous.filter(|previous| *previous != binding) {
+                    self.keystore.remove(&previous);
+                }
+                Protection::DesktopKeyring
+            }
             Err(_) => {
                 self.keystore.remove(&binding);
                 Protection::PasswordOnly
@@ -359,8 +384,9 @@ impl Desktop {
 
     pub fn lock(&self) -> bool {
         self.locks.fetch_add(1, Ordering::SeqCst);
+        let was_open = self.session().take().is_some();
         self.clipboard.clear_owned();
-        self.session().take().is_some()
+        was_open
     }
 
     pub fn copy_quick_search_command(&self) {
@@ -522,8 +548,7 @@ impl Desktop {
         let clear_after = self.settings().clear_after;
         let key = (vault_id(&entry.vault)?, item_id(&entry.id)?);
         self.with(|session| {
-            session.store.advance_counter(key.0, key.1)?;
-            let code = Zeroizing::new(session.store.entry(key.0, key.1)?.code(unix_now())?);
+            let code = session.store.next_counter_code(key.0, key.1)?;
             session.shown.insert(key, code.clone());
             self.clipboard.copy_secret(code, clear_after);
             Ok(clear_after)

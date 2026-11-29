@@ -69,10 +69,17 @@ struct RecordingClipboard {
     cleared: Mutex<Vec<String>>,
     owned_clears: AtomicU64,
     text: Mutex<Vec<String>>,
+    events: Mutex<Vec<&'static str>>,
+    copy_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
 impl Clipboard for Arc<RecordingClipboard> {
     fn copy_secret(&self, text: Zeroizing<String>, clear_after: u32) {
+        if let Some((started, go)) = self.copy_gate.lock().unwrap().take() {
+            started.send(()).unwrap();
+            go.recv().unwrap();
+        }
+        self.events.lock().unwrap().push("copy");
         self.copied
             .lock()
             .unwrap()
@@ -84,6 +91,7 @@ impl Clipboard for Arc<RecordingClipboard> {
     }
 
     fn clear_owned(&self) {
+        self.events.lock().unwrap().push("clear");
         self.owned_clears.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -786,4 +794,137 @@ fn folders_filter_rows_take_new_accounts_and_count_in_the_library() {
         }),
         Err(UiError::NotFound)
     );
+}
+
+#[test]
+fn a_lock_clears_the_clipboard_only_after_an_in_flight_copy() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    let pair = added_ref(&add(&fixture.desktop, SECRET, "GitHub", "mira"));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    *fixture.clipboard.copy_gate.lock().unwrap() = Some((started_tx, go_rx));
+    let desktop = fixture.desktop.clone();
+    let copying = std::thread::spawn(move || desktop.copy_code(&entry(&pair)));
+    started_rx.recv().unwrap();
+    let desktop = fixture.desktop.clone();
+    let locking = std::thread::spawn(move || desktop.lock());
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    go_tx.send(()).unwrap();
+    copying.join().unwrap().unwrap();
+    assert!(locking.join().unwrap());
+    let events = fixture.clipboard.events.lock().unwrap().clone();
+    assert_eq!(events[events.len() - 2..], ["copy", "clear"]);
+}
+
+#[test]
+fn a_counter_code_follows_rfc_4226_from_the_stored_counter() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    let pair = added_ref(
+        &fixture
+            .desktop
+            .add_account(NewAccount {
+                setup: "otpauth://hotp/Bank:mira?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0&issuer=Bank".to_owned(),
+                issuer: Some("Bank".to_owned()),
+                account: "mira".to_owned(),
+                vault: personal(&fixture.desktop),
+                folder: None,
+                second_account: false,
+            })
+            .unwrap(),
+    );
+    fixture.desktop.next_code(&entry(&pair)).unwrap();
+    fixture.desktop.copy_code(&entry(&pair)).unwrap();
+    fixture.desktop.next_code(&entry(&pair)).unwrap();
+    let copied: Vec<String> = fixture
+        .clipboard
+        .copied
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(text, _)| text.clone())
+        .collect();
+    assert_eq!(copied, ["755224", "755224", "287082"]);
+}
+
+#[test]
+fn a_skipped_recovery_key_is_not_reported_as_saved() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    assert!(!fixture.desktop.status().unwrap().recovery_key_saved);
+    fixture.desktop.finish_recovery_key(false).unwrap();
+    assert_eq!(
+        fixture.desktop.finish_recovery_key(true),
+        Err(UiError::NotFound)
+    );
+    fixture.desktop.lock();
+    let status = fixture.desktop.status().unwrap();
+    assert!(status.recovery_key && !status.recovery_key_saved);
+    let saved = fixture_with(Arc::new(MemoryKeystore {
+        present: true,
+        ..MemoryKeystore::default()
+    }));
+    saved.desktop.create_vault(None).unwrap();
+    saved.desktop.finish_recovery_key(true).unwrap();
+    saved.desktop.lock();
+    assert!(saved.desktop.status().unwrap().recovery_key_saved);
+}
+
+#[test]
+fn a_recovery_key_unlock_replaces_the_old_keyring_item() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    let groups = fixture.desktop.take_recovery_key().unwrap().unwrap();
+    fixture.desktop.finish_recovery_key(true).unwrap();
+    fixture.desktop.lock();
+    let before: Vec<String> = fixture
+        .keystore
+        .items
+        .lock()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    fixture
+        .desktop
+        .unlock_with_recovery_key(&groups.join("-"))
+        .unwrap();
+    let after: Vec<String> = fixture
+        .keystore
+        .items
+        .lock()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(after.len(), 1);
+    assert_ne!(before, after);
+    fixture.desktop.lock();
+    assert_eq!(
+        fixture.desktop.unlock(None).unwrap(),
+        Protection::DesktopKeyring
+    );
+}
+
+#[test]
+fn a_failed_recovery_key_leaves_no_vault_and_no_keyring_item() {
+    for keyring in [true, false] {
+        let fixture = fixture(keyring);
+        fixture.desktop.recovery_fault.store(true, Ordering::SeqCst);
+        assert_eq!(
+            fixture.desktop.create_vault(password()),
+            Err(UiError::Internal)
+        );
+        assert!(!fixture.desktop.status().unwrap().exists);
+        assert!(!fixture.desktop.is_unlocked());
+        assert_eq!(fixture.keystore.count(), 0);
+        assert!(!fixture._dir.path().join("data/vault.keyring").exists());
+        fixture
+            .desktop
+            .recovery_fault
+            .store(false, Ordering::SeqCst);
+        fixture.desktop.create_vault(password()).unwrap();
+        assert!(fixture.desktop.status().unwrap().recovery_pending);
+    }
 }

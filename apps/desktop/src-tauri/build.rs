@@ -35,6 +35,12 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
+    let e2e = std::env::var_os("CARGO_FEATURE_E2E").is_some();
+    let profile = std::env::var("PROFILE").unwrap_or_default();
+    let debug_assertions = std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some();
+    if e2e && (profile != "debug" || !debug_assertions) {
+        panic!("the e2e feature is for debug test builds only, not the {profile} profile");
+    }
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),

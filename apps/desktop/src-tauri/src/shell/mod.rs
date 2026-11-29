@@ -83,7 +83,7 @@ pub fn setup(app: &AppHandle, quick_first: bool) -> tauri::Result<()> {
             let shortcut = shortcut::listen(
                 move |keys| {
                     let shell = binder.state::<Shell>();
-                    shell.shortcut.store(true, Ordering::SeqCst);
+                    shell.shortcut.store(keys.is_some(), Ordering::SeqCst);
                     *shell
                         .shortcut_keys
                         .lock()
@@ -145,20 +145,45 @@ fn track_focus(window: &WebviewWindow, bit: u8) {
         }
         tauri::WindowEvent::CloseRequested { api, .. } if label == MAIN => {
             let shell = app.state::<Shell>();
-            if shell.tray.load(Ordering::SeqCst) {
+            let action = on_close(
+                shell.tray.load(Ordering::SeqCst),
+                shell.shortcut.load(Ordering::SeqCst),
+                desktop(&app).settings().close_notice_seen,
+            );
+            if action != OnClose::LockAndClose {
                 api.prevent_close();
-                hide_main(&app);
-            } else if shell.shortcut.load(Ordering::SeqCst) {
-                api.prevent_close();
-                if desktop(&app).settings().close_notice_seen {
-                    keep_running(&app);
-                } else {
+            }
+            match action {
+                OnClose::Hide => hide_main(&app),
+                OnClose::KeepRunning => keep_running(&app),
+                OnClose::Notice => {
                     let _ = app.emit_to(MAIN, "astra://closing", ());
+                }
+                OnClose::LockAndClose => {
+                    close_quick(&app);
+                    lock(&app);
                 }
             }
         }
         _ => {}
     });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnClose {
+    Hide,
+    KeepRunning,
+    Notice,
+    LockAndClose,
+}
+
+fn on_close(tray: bool, shortcut: bool, notice_seen: bool) -> OnClose {
+    match (tray, shortcut, notice_seen) {
+        (true, _, _) => OnClose::Hide,
+        (false, true, true) => OnClose::KeepRunning,
+        (false, true, false) => OnClose::Notice,
+        (false, false, _) => OnClose::LockAndClose,
+    }
 }
 
 fn hide_main(app: &AppHandle) {
@@ -263,4 +288,27 @@ fn autolock(app: AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OnClose, on_close};
+
+    #[test]
+    fn closing_the_main_window_without_a_tray_or_a_bound_shortcut_locks_and_closes() {
+        assert_eq!(on_close(false, false, false), OnClose::LockAndClose);
+        assert_eq!(on_close(false, false, true), OnClose::LockAndClose);
+    }
+
+    #[test]
+    fn closing_with_a_bound_shortcut_and_no_tray_keeps_running_after_the_notice() {
+        assert_eq!(on_close(false, true, false), OnClose::Notice);
+        assert_eq!(on_close(false, true, true), OnClose::KeepRunning);
+    }
+
+    #[test]
+    fn closing_with_a_tray_hides_the_window() {
+        assert_eq!(on_close(true, false, false), OnClose::Hide);
+        assert_eq!(on_close(true, true, true), OnClose::Hide);
+    }
 }

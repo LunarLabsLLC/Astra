@@ -15,6 +15,7 @@ pub struct Status {
     pub keyring: bool,
     pub password: bool,
     pub recovery_key: bool,
+    pub recovery_key_saved: bool,
     pub protection: Option<Protection>,
     pub recovery_pending: bool,
 }

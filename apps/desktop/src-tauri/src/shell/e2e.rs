@@ -1,4 +1,7 @@
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+static QUICK_MODE: Mutex<String> = Mutex::new(String::new());
 use std::time::{Duration, Instant};
 
 use tauri::ipc::CapabilityBuilder;
@@ -40,7 +43,13 @@ pub async fn e2e_report(app: AppHandle, step: String, detail: String) -> Result<
         "config" => {
             let mode = std::env::var("ASTRA_E2E_MODE").unwrap_or_default();
             let long = std::env::var("ASTRA_E2E_LONG").as_deref() == Ok("1");
-            return Ok(format!("{{\"mode\":\"{mode}\",\"long\":{long}}}"));
+            let quick = QUICK_MODE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            return Ok(format!(
+                "{{\"mode\":\"{mode}\",\"long\":{long},\"quick\":\"{quick}\"}}"
+            ));
+        }
+        "quickmode" => {
+            *QUICK_MODE.lock().unwrap_or_else(|e| e.into_inner()) = detail.clone();
         }
         "ack" => {
             let _ = std::fs::write(directory.join(format!("ack-{detail}")), b"");
