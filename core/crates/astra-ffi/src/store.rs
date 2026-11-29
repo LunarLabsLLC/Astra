@@ -383,8 +383,11 @@ impl AstraStore {
     pub fn next_code(&self, vault_id: String, entry_id: String) -> Result<CurrentCode, AstraError> {
         self.with(|session| {
             let (vault, item) = (vault(&vault_id)?, item(&entry_id)?);
-            session.store.advance_counter(vault, item)?;
-            current_code(session.store.entry(vault, item)?, unix_now())
+            let code = session.store.next_counter_code(vault, item)?;
+            Ok(CurrentCode {
+                code: code.as_str().to_owned(),
+                seconds_remaining: None,
+            })
         })
     }
 

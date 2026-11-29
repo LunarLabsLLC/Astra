@@ -1,0 +1,874 @@
+pub mod error;
+pub mod keystore;
+pub mod settings;
+pub mod view;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use astra_crypto::{Argon2Profile, RecoveryKey};
+use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Secret};
+use astra_vault::{
+    AddOutcome, Entry, EntryEdit, Existing, ID_LEN, ItemId, PasswordStrength, Protection as Lock,
+    Unlock, VaultError, VaultId, VaultKind, VaultStore,
+};
+use data_encoding::HEXLOWER;
+use zeroize::Zeroizing;
+
+pub use error::UiError;
+pub use keystore::{DeviceKey, Keystore, KeystoreError};
+pub use settings::{Settings, Theme};
+use view::{
+    AccountEdit, Addition, Code, EntryRef, EntryRow, Filter, FolderView, Library, NewAccount,
+    Place, Protection, SetupPreview, Status, VaultView,
+};
+
+pub trait Clipboard: Send + Sync {
+    fn copy_secret(&self, text: Zeroizing<String>, clear_after: u32);
+
+    fn clear_if_holds(&self, text: Zeroizing<String>);
+
+    fn clear_owned(&self);
+
+    fn copy_text(&self, text: &str);
+}
+
+pub const QUICK_SEARCH_COMMAND: &str = "astra-desktop --quick-search";
+
+struct Session {
+    store: VaultStore,
+    protection: Protection,
+    shown: BTreeMap<(VaultId, ItemId), Zeroizing<String>>,
+}
+
+pub struct Desktop {
+    vault_path: PathBuf,
+    binding_path: PathBuf,
+    settings_path: PathBuf,
+    keystore: Box<dyn Keystore>,
+    clipboard: Box<dyn Clipboard>,
+    session: Mutex<Option<Session>>,
+    creating: Mutex<()>,
+    locks: AtomicU64,
+    settings: Mutex<Settings>,
+    activity: Mutex<Instant>,
+    #[cfg(test)]
+    recovery_fault: std::sync::atomic::AtomicBool,
+}
+
+type Outcome<T> = Result<T, UiError>;
+
+impl Desktop {
+    pub fn new(
+        data_dir: PathBuf,
+        config_dir: PathBuf,
+        keystore: Box<dyn Keystore>,
+        clipboard: Box<dyn Clipboard>,
+    ) -> Self {
+        let settings_path = config_dir.join("settings.json");
+        Self {
+            vault_path: data_dir.join("vault.sqlite"),
+            binding_path: data_dir.join("vault.keyring"),
+            settings: Mutex::new(Settings::load(&settings_path)),
+            settings_path,
+            keystore,
+            clipboard,
+            session: Mutex::new(None),
+            creating: Mutex::new(()),
+            locks: AtomicU64::new(0),
+            activity: Mutex::new(Instant::now()),
+            #[cfg(test)]
+            recovery_fault: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    pub fn status(&self) -> Outcome<Status> {
+        let (unlocked, protection, recovery_pending) = {
+            let session = self.session();
+            (
+                session.is_some(),
+                session.as_ref().map(|session| session.protection),
+                session.as_ref().is_some_and(|session| {
+                    session
+                        .store
+                        .pending_recovery_key()
+                        .is_ok_and(|pending| pending.is_some())
+                }),
+            )
+        };
+        let exists = self.vault_path.exists();
+        let methods = if exists {
+            Some(VaultStore::unlock_methods(&self.vault_path)?)
+        } else {
+            None
+        };
+        Ok(Status {
+            exists,
+            unlocked,
+            keyring: match methods {
+                Some(methods) => methods.device,
+                None => self.keystore.available(),
+            },
+            password: methods.is_some_and(|methods| methods.password),
+            recovery_key: methods.is_some_and(|methods| methods.recovery_key),
+            recovery_key_saved: methods.is_some_and(|methods| methods.recovery_key_saved),
+            protection,
+            recovery_pending,
+        })
+    }
+
+    pub fn password_strength(password: &str) -> PasswordStrength {
+        astra_vault::password_strength(password.as_bytes())
+    }
+
+    pub fn create_vault(&self, password: Option<Zeroizing<String>>) -> Outcome<Protection> {
+        let _creating = self.creating.lock().unwrap_or_else(|e| e.into_inner());
+        let epoch = self.locks.load(Ordering::SeqCst);
+        if self.vault_path.exists() {
+            return Err(UiError::Exists);
+        }
+        if let Some(password) = &password
+            && Self::password_strength(password) == PasswordStrength::Weak
+        {
+            return Err(UiError::WeakPassword);
+        }
+        if let Some(parent) = self.vault_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|_| UiError::Storage)?;
+        }
+        let (mut store, protection, binding) = if self.keystore.available() {
+            let binding = new_binding()?;
+            let key = self
+                .keystore
+                .create(&binding)
+                .map_err(|_| UiError::Keyring)?;
+            let mut store = match VaultStore::create(&self.vault_path, Lock::Device(&key)) {
+                Ok(store) => store,
+                Err(VaultError::AlreadyExists) => return Err(UiError::Exists),
+                Err(error) => {
+                    self.keystore.remove(&binding);
+                    return Err(error.into());
+                }
+            };
+            let password_set = match &password {
+                Some(password) => store.set_master_password(password.as_bytes(), PROFILE),
+                None => Ok(()),
+            };
+            if let Err(error) = password_set
+                .map_err(UiError::from)
+                .and_then(|()| self.write_binding(&binding))
+            {
+                store.discard();
+                self.keystore.remove(&binding);
+                return Err(error);
+            }
+            (store, Protection::DesktopKeyring, Some(binding))
+        } else {
+            let password = password.ok_or(UiError::PasswordRequired)?;
+            let store = VaultStore::create(
+                &self.vault_path,
+                Lock::Password(password.as_bytes(), PROFILE),
+            )?;
+            (store, Protection::PasswordOnly, None)
+        };
+        if let Err(error) = self.make_recovery_key(&mut store) {
+            store.discard();
+            if let Some(binding) = binding {
+                self.keystore.remove(&binding);
+                let _ = std::fs::remove_file(&self.binding_path);
+            }
+            return Err(error);
+        }
+        self.install(store, protection, epoch)
+    }
+
+    fn make_recovery_key(&self, store: &mut VaultStore) -> Outcome<()> {
+        #[cfg(test)]
+        if self.recovery_fault.load(Ordering::SeqCst) {
+            return Err(UiError::Internal);
+        }
+        let recovery_key = RecoveryKey::generate().map_err(|_| UiError::Internal)?;
+        Ok(store.install_pending_recovery_key(&recovery_key)?)
+    }
+
+    pub fn take_recovery_key(&self) -> Outcome<Option<Vec<String>>> {
+        self.with(|session| {
+            Ok(session.store.pending_recovery_key()?.map(|recovery_key| {
+                recovery_key
+                    .encode()
+                    .split('-')
+                    .map(str::to_owned)
+                    .collect()
+            }))
+        })
+    }
+
+    pub fn copy_recovery_key(&self) -> Outcome<u32> {
+        let clear_after = self.settings().clear_after;
+        self.with(|session| {
+            let recovery_key = session
+                .store
+                .pending_recovery_key()?
+                .ok_or(UiError::NotFound)?;
+            self.clipboard
+                .copy_secret(recovery_key.encode(), clear_after);
+            Ok(clear_after)
+        })
+    }
+
+    pub fn finish_recovery_key(&self, saved: bool) -> Outcome<()> {
+        self.with(|session| {
+            if saved {
+                session.store.confirm_recovery_key()?;
+            } else {
+                session.store.discard_pending_recovery_key()?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn unlock(&self, password: Option<Zeroizing<String>>) -> Outcome<Protection> {
+        let epoch = self.locks.load(Ordering::SeqCst);
+        if !self.vault_path.exists() {
+            return Err(UiError::NoVault);
+        }
+        let methods = VaultStore::unlock_methods(&self.vault_path)?;
+        let device_key = if methods.device {
+            self.binding()
+                .ok_or(KeystoreError::Missing)
+                .and_then(|binding| self.keystore.load(&binding))
+        } else {
+            Err(KeystoreError::Missing)
+        };
+        let (store, protection) = match device_key {
+            Ok(key) => match VaultStore::unlock(&self.vault_path, Unlock::Device(&key)) {
+                Ok(store) => {
+                    if methods.password {
+                        let password = password.ok_or(UiError::PasswordRequired)?;
+                        store.reauthenticate(Unlock::Password(password.as_bytes()))?;
+                    }
+                    (store, Protection::DesktopKeyring)
+                }
+                Err(_) if methods.password => {
+                    let password = password.ok_or(UiError::PasswordRequired)?;
+                    let store = VaultStore::unlock(
+                        &self.vault_path,
+                        Unlock::Password(password.as_bytes()),
+                    )?;
+                    (store, Protection::PasswordOnly)
+                }
+                Err(error) => return Err(device_failure(error)),
+            },
+            Err(failure) if methods.password => {
+                let password = password.ok_or(UiError::PasswordRequired)?;
+                let mut store =
+                    VaultStore::unlock(&self.vault_path, Unlock::Password(password.as_bytes()))?;
+                let protection = if failure == KeystoreError::Missing && methods.device {
+                    self.enrol(&mut store, Unlock::Password(password.as_bytes()))
+                } else {
+                    Protection::PasswordOnly
+                };
+                (store, protection)
+            }
+            Err(KeystoreError::Missing) => return Err(UiError::KeyMissing),
+            Err(_) => return Err(UiError::Keyring),
+        };
+        self.install(store, protection, epoch)
+    }
+
+    pub fn unlock_with_recovery_key(&self, text: &str) -> Outcome<Protection> {
+        let epoch = self.locks.load(Ordering::SeqCst);
+        if !self.vault_path.exists() {
+            return Err(UiError::NoVault);
+        }
+        let recovery_key = recovery_key(text)?;
+        let mut store = VaultStore::unlock(&self.vault_path, Unlock::RecoveryKey(&recovery_key))
+            .map_err(wrong_recovery_key)?;
+        let protection = if VaultStore::unlock_methods(&self.vault_path)?.device {
+            self.enrol(&mut store, Unlock::RecoveryKey(&recovery_key))
+        } else {
+            Protection::PasswordOnly
+        };
+        self.install(store, protection, epoch)
+    }
+
+    pub fn set_master_password(
+        &self,
+        recovery_key_text: &str,
+        password: Zeroizing<String>,
+    ) -> Outcome<()> {
+        if Self::password_strength(&password) == PasswordStrength::Weak {
+            return Err(UiError::WeakPassword);
+        }
+        let recovery_key = recovery_key(recovery_key_text)?;
+        self.with(|session| {
+            session
+                .store
+                .reauthenticate(Unlock::RecoveryKey(&recovery_key))
+                .map_err(wrong_recovery_key)?;
+            Ok(session
+                .store
+                .set_master_password(password.as_bytes(), PROFILE)?)
+        })
+    }
+
+    fn install(
+        &self,
+        store: VaultStore,
+        protection: Protection,
+        epoch: u64,
+    ) -> Outcome<Protection> {
+        let mut session = self.session();
+        if self.locks.load(Ordering::SeqCst) != epoch {
+            return Err(UiError::Locked);
+        }
+        *session = Some(Session {
+            store,
+            protection,
+            shown: BTreeMap::new(),
+        });
+        drop(session);
+        self.touch();
+        Ok(protection)
+    }
+
+    fn enrol(&self, store: &mut VaultStore, credential: Unlock<'_>) -> Protection {
+        if !self.keystore.available() {
+            return Protection::PasswordOnly;
+        }
+        let Ok(binding) = new_binding() else {
+            return Protection::PasswordOnly;
+        };
+        let Ok(key) = self.keystore.create(&binding) else {
+            return Protection::PasswordOnly;
+        };
+        let previous = self.binding();
+        let enrolled = store
+            .set_device_key(&key, Some(credential))
+            .map_err(UiError::from)
+            .and_then(|()| self.write_binding(&binding));
+        match enrolled {
+            Ok(()) => {
+                if let Some(previous) = previous.filter(|previous| *previous != binding) {
+                    self.keystore.remove(&previous);
+                }
+                Protection::DesktopKeyring
+            }
+            Err(_) => {
+                self.keystore.remove(&binding);
+                Protection::PasswordOnly
+            }
+        }
+    }
+
+    fn binding(&self) -> Option<String> {
+        std::fs::read_to_string(&self.binding_path)
+            .ok()
+            .map(|text| text.trim().to_owned())
+            .filter(|binding| {
+                binding.len() == 2 * ID_LEN && HEXLOWER.decode(binding.as_bytes()).is_ok()
+            })
+    }
+
+    fn write_binding(&self, binding: &str) -> Outcome<()> {
+        let temporary = self.binding_path.with_extension("keyring.new");
+        std::fs::write(&temporary, binding)
+            .and_then(|()| std::fs::rename(&temporary, &self.binding_path))
+            .map_err(|_| UiError::Storage)
+    }
+
+    pub fn lock(&self) -> bool {
+        self.locks.fetch_add(1, Ordering::SeqCst);
+        let was_open = self.session().take().is_some();
+        self.clipboard.clear_owned();
+        was_open
+    }
+
+    pub fn copy_quick_search_command(&self) {
+        self.clipboard.copy_text(QUICK_SEARCH_COMMAND);
+    }
+
+    pub fn is_unlocked(&self) -> bool {
+        self.session().is_some()
+    }
+
+    pub fn touch(&self) {
+        *self.activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+
+    pub fn idle_seconds(&self) -> u64 {
+        self.activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .elapsed()
+            .as_secs()
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> Outcome<Settings> {
+        let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        let mut updated = settings.clone();
+        change(&mut updated);
+        if !settings::LOCK_AFTER_CHOICES.contains(&updated.lock_after) {
+            return Err(UiError::Internal);
+        }
+        updated
+            .save(&self.settings_path)
+            .map_err(|_| UiError::Storage)?;
+        *settings = updated.clone();
+        Ok(updated)
+    }
+
+    pub fn library(&self) -> Outcome<Library> {
+        self.with(|session| {
+            let store = &session.store;
+            let mut all = 0;
+            let mut vaults = Vec::new();
+            for (vault_id, vault) in store.vaults() {
+                let entries = store.entries(vault_id)?;
+                all += entries.len();
+                let folders = store
+                    .folders(vault_id)?
+                    .into_iter()
+                    .map(|(folder_id, folder)| FolderView {
+                        id: hex(&folder_id.0),
+                        name: folder.name().to_owned(),
+                        parent: folder.parent().map(|parent| hex(&parent.0)),
+                        count: entries
+                            .iter()
+                            .filter(|(_, entry)| entry.folder() == Some(folder_id))
+                            .count(),
+                    })
+                    .collect();
+                vaults.push(VaultView {
+                    id: hex(&vault_id.0),
+                    name: vault.name().to_owned(),
+                    personal: vault.kind() == VaultKind::Personal,
+                    count: entries.len(),
+                    folders,
+                });
+            }
+            Ok(Library {
+                vaults,
+                all,
+                favourites: store.favourites().len(),
+                trash: store.trash().len(),
+            })
+        })
+    }
+
+    pub fn entries(&self, filter: &Filter) -> Outcome<Vec<EntryRow>> {
+        self.with(|session| {
+            let store = &session.store;
+            let ids = match filter {
+                Filter::All => store
+                    .vaults()
+                    .into_iter()
+                    .map(|(vault, _)| listed(store, vault))
+                    .collect::<Outcome<Vec<_>>>()?
+                    .concat(),
+                Filter::Favourites => store.favourites(),
+                Filter::Trash => store.trash(),
+                Filter::Vault { vault } => listed(store, vault_id(vault)?)?,
+                Filter::Folder { vault, folder } => {
+                    let (vault, folder) = (vault_id(vault)?, item_id(folder)?);
+                    listed(store, vault)?
+                        .into_iter()
+                        .filter(|(vault, item)| {
+                            store.entry_folder(*vault, *item).ok().flatten() == Some(folder)
+                        })
+                        .collect()
+                }
+            };
+            rows(store, ids)
+        })
+    }
+
+    pub fn search(&self, query: &str) -> Outcome<Vec<EntryRow>> {
+        self.with(|session| rows(&session.store, session.store.search(query)))
+    }
+
+    pub fn codes(&self, refs: &[EntryRef]) -> Outcome<Vec<Option<Code>>> {
+        let now = unix_now();
+        self.with(|session| {
+            refs.iter()
+                .map(|entry| {
+                    let key = (vault_id(&entry.vault)?, item_id(&entry.id)?);
+                    let entry = session.store.entry(key.0, key.1)?;
+                    if entry.trashed().is_some() {
+                        return Ok(None);
+                    }
+                    Ok(match entry.kind() {
+                        OtpKind::Totp { period } => Some(Code {
+                            code: entry.code(now)?,
+                            remaining: astra_otp::seconds_remaining(now, period),
+                            period: period.seconds(),
+                        }),
+                        OtpKind::Hotp { .. } => session.shown.get(&key).map(|code| Code {
+                            code: code.as_str().to_owned(),
+                            remaining: 0,
+                            period: 0,
+                        }),
+                    })
+                })
+                .collect()
+        })
+    }
+
+    pub fn copy_code(&self, entry: &EntryRef) -> Outcome<u32> {
+        let clear_after = self.settings().clear_after;
+        let key = (vault_id(&entry.vault)?, item_id(&entry.id)?);
+        self.with(|session| {
+            let entry = session.store.entry(key.0, key.1)?;
+            let code = match entry.kind() {
+                OtpKind::Totp { .. } => Zeroizing::new(entry.code(unix_now())?),
+                OtpKind::Hotp { .. } => session
+                    .shown
+                    .get(&key)
+                    .cloned()
+                    .ok_or(UiError::CodeHidden)?,
+            };
+            self.clipboard.copy_secret(code, clear_after);
+            Ok(clear_after)
+        })
+    }
+
+    pub fn next_code(&self, entry: &EntryRef) -> Outcome<u32> {
+        let clear_after = self.settings().clear_after;
+        let key = (vault_id(&entry.vault)?, item_id(&entry.id)?);
+        self.with(|session| {
+            let code = session.store.next_counter_code(key.0, key.1)?;
+            session.shown.insert(key, code.clone());
+            self.clipboard.copy_secret(code, clear_after);
+            Ok(clear_after)
+        })
+    }
+
+    pub fn inspect_setup(setup: &str) -> Outcome<SetupPreview> {
+        let setup = setup.trim();
+        if setup.to_ascii_lowercase().starts_with("otpauth:") {
+            let otp = OtpUri::parse(setup)?;
+            return Ok(SetupPreview {
+                link: true,
+                issuer: otp.issuer().map(str::to_owned),
+                account: Some(otp.account().to_owned()),
+            });
+        }
+        Secret::from_base32(&compact_key(setup))?;
+        Ok(SetupPreview {
+            link: false,
+            issuer: None,
+            account: None,
+        })
+    }
+
+    pub fn add_account(&self, account: NewAccount) -> Outcome<Addition> {
+        let setup = Zeroizing::new(account.setup);
+        let otp = setup_otp(&setup, account.issuer, account.account)?;
+        let vault = vault_id(&account.vault)?;
+        let folder = account.folder.as_deref().map(item_id).transpose()?;
+        let added = self.with(|session| {
+            let store = &mut session.store;
+            if let Some(folder) = folder {
+                store
+                    .folders(vault)?
+                    .iter()
+                    .find(|(id, _)| *id == folder)
+                    .ok_or(UiError::NotFound)?;
+            }
+            Ok(match store.add_entry(vault, otp, account.second_account)? {
+                AddOutcome::Added(item) => {
+                    if folder.is_some() {
+                        store.edit_entry(vault, item, EntryEdit::Folder(folder))?;
+                    }
+                    Addition::Added {
+                        place: place(store, vault, item, false),
+                    }
+                }
+                AddOutcome::Duplicate(found) => Addition::Duplicate {
+                    existing: existing(store, vault, found),
+                },
+                AddOutcome::PossibleSeedSwap(found) => Addition::DifferentKey {
+                    existing: found
+                        .into_iter()
+                        .map(|found| existing(store, vault, found))
+                        .collect(),
+                },
+            })
+        })?;
+        if matches!(added, Addition::Added { .. }) {
+            self.clipboard.clear_if_holds(setup);
+        }
+        Ok(added)
+    }
+
+    pub fn edit_account(&self, entry: &EntryRef, edit: AccountEdit) -> Outcome<()> {
+        let (vault, item) = (vault_id(&entry.vault)?, item_id(&entry.id)?);
+        let folder = edit.folder.as_deref().map(item_id).transpose()?;
+        let account = edit.account.trim().to_owned();
+        if account.is_empty() {
+            return Err(UiError::InvalidAccount);
+        }
+        self.with(|session| {
+            let store = &mut session.store;
+            let current = store.entry(vault, item)?;
+            let changes = [
+                (current.issuer() != edit.issuer.as_deref())
+                    .then(|| EntryEdit::Issuer(trimmed(edit.issuer.clone()))),
+                (current.account() != account).then(|| EntryEdit::Account(account.clone())),
+                (current.name() != edit.name.as_deref())
+                    .then(|| EntryEdit::Name(trimmed(edit.name.clone()))),
+                (store.entry_folder(vault, item)? != folder).then_some(EntryEdit::Folder(folder)),
+            ];
+            for change in changes.into_iter().flatten() {
+                store
+                    .edit_entry(vault, item, change)
+                    .map_err(|error| match error {
+                        VaultError::InvalidField => UiError::InvalidAccount,
+                        other => other.into(),
+                    })?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn set_favourite(&self, entry: &EntryRef, favourite: bool) -> Outcome<()> {
+        let (vault, item) = (vault_id(&entry.vault)?, item_id(&entry.id)?);
+        self.with(|session| Ok(session.store.set_favourite(vault, item, favourite)?))
+    }
+
+    pub fn move_to_trash(&self, entry: &EntryRef) -> Outcome<()> {
+        let (vault, item) = (vault_id(&entry.vault)?, item_id(&entry.id)?);
+        self.with(|session| Ok(session.store.trash_entry(vault, item)?))
+    }
+
+    pub fn restore(&self, entry: &EntryRef) -> Outcome<()> {
+        let (vault, item) = (vault_id(&entry.vault)?, item_id(&entry.id)?);
+        self.with(|session| Ok(session.store.restore_entry(vault, item)?))
+    }
+
+    fn session(&self) -> MutexGuard<'_, Option<Session>> {
+        self.session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn with<T>(&self, run: impl FnOnce(&mut Session) -> Outcome<T>) -> Outcome<T> {
+        let mut guard = self.session();
+        let session = guard.as_mut().ok_or(UiError::Locked)?;
+        let result = run(session);
+        if matches!(result, Err(UiError::Stale)) {
+            *guard = None;
+        }
+        result
+    }
+}
+
+const PROFILE: Argon2Profile = Argon2Profile::Standard;
+
+fn new_binding() -> Outcome<String> {
+    astra_crypto::random_bytes::<ID_LEN>()
+        .map(|bytes| hex(&bytes))
+        .map_err(|_| UiError::Internal)
+}
+
+fn recovery_key(text: &str) -> Outcome<RecoveryKey> {
+    RecoveryKey::parse(text).map_err(|_| UiError::RecoveryKeyMistyped)
+}
+
+fn wrong_recovery_key(error: VaultError) -> UiError {
+    match UiError::from(error) {
+        UiError::WrongPassword => UiError::RecoveryKeyWrong,
+        other => other,
+    }
+}
+
+fn device_failure(error: VaultError) -> UiError {
+    match UiError::from(error) {
+        UiError::WrongPassword => UiError::KeyMissing,
+        other => other,
+    }
+}
+
+fn listed(store: &VaultStore, vault: VaultId) -> Outcome<Vec<(VaultId, ItemId)>> {
+    Ok(store
+        .entries(vault)?
+        .into_iter()
+        .map(|(item, _)| (vault, item))
+        .collect())
+}
+
+fn rows(store: &VaultStore, ids: Vec<(VaultId, ItemId)>) -> Outcome<Vec<EntryRow>> {
+    let mut swaps = std::collections::BTreeMap::new();
+    ids.into_iter()
+        .map(|(vault, item)| {
+            let entry = store.entry(vault, item)?;
+            if let std::collections::btree_map::Entry::Vacant(slot) = swaps.entry(vault) {
+                slot.insert(store.possible_seed_swaps(vault)?);
+            }
+            Ok(row(
+                store,
+                vault,
+                item,
+                entry,
+                swaps[&vault].contains(&item),
+            ))
+        })
+        .collect()
+}
+
+fn row(
+    store: &VaultStore,
+    vault: VaultId,
+    item: ItemId,
+    entry: &Entry,
+    different_key: bool,
+) -> EntryRow {
+    let folder = store.entry_folder(vault, item).ok().flatten();
+    EntryRow {
+        vault: hex(&vault.0),
+        id: hex(&item.0),
+        issuer: entry.issuer().map(str::to_owned),
+        account: entry.account().to_owned(),
+        name: entry.name().map(str::to_owned),
+        vault_name: vault_name(store, vault),
+        folder: folder.map(|folder| hex(&folder.0)),
+        folder_name: folder.and_then(|folder| folder_name(store, vault, folder)),
+        favourite: entry.favourite().is_some(),
+        period: match entry.kind() {
+            OtpKind::Totp { period } => Some(period.seconds()),
+            OtpKind::Hotp { .. } => None,
+        },
+        digits: entry.digits().get(),
+        algorithm: algorithm_name(entry.algorithm()),
+        trashed: entry.trashed().is_some(),
+        different_key: different_key && entry.trashed().is_none(),
+        added: entry.created(),
+    }
+}
+
+fn algorithm_name(algorithm: Algorithm) -> &'static str {
+    match algorithm {
+        Algorithm::Sha1 => "SHA-1",
+        Algorithm::Sha256 => "SHA-256",
+        Algorithm::Sha512 => "SHA-512",
+    }
+}
+
+fn vault_name(store: &VaultStore, vault: VaultId) -> String {
+    store
+        .vault(vault)
+        .map(|vault| vault.name().to_owned())
+        .unwrap_or_default()
+}
+
+fn folder_name(store: &VaultStore, vault: VaultId, folder: ItemId) -> Option<String> {
+    store
+        .folders(vault)
+        .ok()?
+        .into_iter()
+        .find(|(id, _)| *id == folder)
+        .map(|(_, folder)| folder.name().to_owned())
+}
+
+fn place(store: &VaultStore, vault: VaultId, item: ItemId, in_trash: bool) -> Place {
+    let folder = store
+        .entry_folder(vault, item)
+        .ok()
+        .flatten()
+        .and_then(|folder| folder_name(store, vault, folder));
+    let vault_text = vault_name(store, vault);
+    Place {
+        vault: hex(&vault.0),
+        id: hex(&item.0),
+        in_trash,
+        place: match folder {
+            Some(folder) => format!("{vault_text} › {folder}"),
+            None => vault_text,
+        },
+    }
+}
+
+fn existing(store: &VaultStore, vault: VaultId, found: Existing) -> Place {
+    place(store, vault, found.item, found.in_trash)
+}
+
+fn setup_otp(setup: &str, issuer: Option<String>, account: String) -> Outcome<OtpUri> {
+    let setup = setup.trim();
+    let account = account.trim().to_owned();
+    let issuer = trimmed(issuer);
+    if setup.to_ascii_lowercase().starts_with("otpauth:") {
+        let parsed = OtpUri::parse(setup)?;
+        let secret = Secret::from_bytes(parsed.secret().expose().to_vec())?;
+        return Ok(OtpUri::new(
+            parsed.kind(),
+            secret,
+            parsed.algorithm(),
+            parsed.digits(),
+            issuer,
+            account,
+        )?);
+    }
+    let secret = Secret::from_base32(&compact_key(setup))?;
+    Ok(OtpUri::new(
+        OtpKind::Totp {
+            period: astra_otp::Period::DEFAULT,
+        },
+        secret,
+        Algorithm::Sha1,
+        Digits::DEFAULT,
+        issuer,
+        account,
+    )?)
+}
+
+fn compact_key(setup: &str) -> Zeroizing<String> {
+    let mut compact = Zeroizing::new(String::with_capacity(setup.len()));
+    compact.extend(
+        setup
+            .chars()
+            .filter(|symbol| !symbol.is_whitespace() && *symbol != '-')
+            .map(|symbol| symbol.to_ascii_uppercase()),
+    );
+    compact
+}
+
+fn trimmed(text: Option<String>) -> Option<String> {
+    text.map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+fn vault_id(text: &str) -> Outcome<VaultId> {
+    id(text).map(VaultId)
+}
+
+fn item_id(text: &str) -> Outcome<ItemId> {
+    id(text).map(ItemId)
+}
+
+fn id(text: &str) -> Outcome<[u8; ID_LEN]> {
+    HEXLOWER
+        .decode(text.as_bytes())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(UiError::NotFound)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    HEXLOWER.encode(bytes)
+}

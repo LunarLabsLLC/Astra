@@ -1,0 +1,20 @@
+{
+  "identifier": "quick",
+  "windows": [
+    "quick"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-status",
+    "allow-unlock",
+    "allow-activity",
+    "allow-search",
+    "allow-codes",
+    "allow-copy-code",
+    "allow-settings",
+    "allow-open-main",
+    "allow-close-quick",
+    "allow-next-code"
+  ]
+}

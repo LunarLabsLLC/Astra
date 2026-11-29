@@ -1663,7 +1663,7 @@ fn a_second_handle_on_the_same_file_never_repeats_a_counter_code() {
             .next_code(personal.clone(), counter.clone())
             .unwrap()
             .code,
-        "287082"
+        "755224"
     );
     assert_eq!(
         second.next_code(personal.clone(), counter.clone()).err(),
@@ -1671,7 +1671,7 @@ fn a_second_handle_on_the_same_file_never_repeats_a_counter_code() {
     );
     assert!(second.is_locked());
     second.unlock(device(&key)).unwrap();
-    assert_eq!(second.next_code(personal, counter).unwrap().code, "359152");
+    assert_eq!(second.next_code(personal, counter).unwrap().code, "287082");
 }
 
 #[test]
@@ -1752,11 +1752,18 @@ fn counters_selections_and_trash_matches_cross_the_boundary() {
     let next = store.next_code(personal.clone(), counter.clone()).unwrap();
     assert_eq!(
         (next.code.as_str(), next.seconds_remaining),
-        ("287082", None)
+        ("755224", None)
+    );
+    assert_eq!(
+        store
+            .next_code(personal.clone(), counter.clone())
+            .unwrap()
+            .code,
+        "287082"
     );
     assert_eq!(
         store.entries(personal.clone()).unwrap()[0].kind,
-        EntryKind::Hotp { counter: 1 }
+        EntryKind::Hotp { counter: 2 }
     );
     let timed = added(
         store

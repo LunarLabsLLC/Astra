@@ -40,6 +40,10 @@ pre-commit:
       root: core/fuzz/
       glob: "*.rs"
       run: cargo fmt --all --check
+    - name: rustfmt-desktop
+      root: apps/desktop/src-tauri/
+      glob: "*.rs"
+      run: cargo fmt --all --check
 
 commit-msg:
   jobs:

@@ -1,0 +1,56 @@
+import { h, icon } from "./dom.js";
+
+export function passwordField(labelText, id) {
+  const input = h("input", { id, type: "password", autocomplete: "off", spellcheck: "false" });
+  const reveal = h("button", { class: "reveal", type: "button", "aria-label": "Show password", "aria-pressed": "false" }, icon("i-eye"));
+  reveal.addEventListener("click", () => {
+    const shown = input.type === "password";
+    input.type = shown ? "text" : "password";
+    reveal.setAttribute("aria-pressed", String(shown));
+    input.focus();
+  });
+  return {
+    input,
+    label: h("label", { class: "flabel", for: id, text: labelText }),
+    field: h("div", { class: "dfield" }, icon("i-lock"), input, reveal),
+  };
+}
+
+const LEVELS = { weak: [1, "Weak"], fair: [2, "Fair"], strong: [3, "Strong"], veryStrong: [4, "Very strong"] };
+
+export function strengthMeter() {
+  const bars = [0, 1, 2, 3].map(() => h("i"));
+  const word = h("span");
+  const node = h("div", { class: "meter", role: "status", hidden: true }, bars, word);
+  return {
+    node,
+    paint(strength) {
+      node.hidden = !strength;
+      if (!strength) return;
+      const [level, text] = LEVELS[strength];
+      bars.forEach((bar, index) => bar.classList.toggle("on", index < level));
+      word.textContent = text;
+    },
+  };
+}
+
+export const unlockErrors = {
+  words(code) {
+    if (code === "wrongPassword" || code === "passwordRequired") return "That isn't your master password. The vault is still locked.";
+    if (code === "damaged") return "This vault is damaged. The vault on this computer can't be read.";
+    if (code === "storage") return "Astra can't read the vault file on this computer.";
+    if (code === "recoveryKeyMistyped") return "That Recovery Key is mistyped. Check each group against your copy. The vault is still locked.";
+    if (code === "recoveryKeyWrong") return "That Recovery Key doesn't open this vault. The vault is still locked.";
+    if (code === "weakPassword") return "Too weak to protect your vault. Make it longer, or use a few unrelated words.";
+    return "Astra couldn't unlock the vault. It is still locked.";
+  },
+  keyMissing() {
+    return h("div", { class: "warnbox" }, icon("i-alert", false), h("span", {}, h("b", { text: "The key to this vault is missing" }), "This computer no longer has the key that opens your vault. Your accounts are still here, locked."));
+  },
+  keyring() {
+    return h("div", { class: "warnbox" }, icon("i-alert", false), h("span", {}, h("b", { text: "Astra couldn't reach this computer's keyring" }), "The keyring holds the key that opens your vault. Unlock the keyring, then try again. Your accounts are still here, locked."));
+  },
+  damaged() {
+    return h("div", { class: "warnbox" }, icon("i-alert", false), h("span", {}, h("b", { text: "This vault is damaged" }), "The vault on this computer can't be read."));
+  },
+};

@@ -35,6 +35,10 @@ impl RecoveryKey {
         Self(key)
     }
 
+    pub fn key(&self) -> &SymmetricKey {
+        &self.0
+    }
+
     pub fn encode(&self) -> Zeroizing<String> {
         let mut raw = Zeroizing::new([0u8; ENCODED_LEN]);
         raw[..KEY_LEN].copy_from_slice(self.0.expose());

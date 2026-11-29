@@ -38,6 +38,7 @@ fn each_unlock_method_opens_the_store_on_its_own() {
         UnlockMethods {
             device: true,
             recovery_key: true,
+            recovery_key_saved: false,
             password: true
         }
     );
@@ -1675,4 +1676,74 @@ fn a_store_is_never_created_where_other_users_can_write() {
     assert!(!path.exists());
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(VaultStore::create(&path, Protection::Device(&MemoryDeviceKey::new())).is_ok());
+}
+
+#[derive(serde::Deserialize)]
+struct HotpCase {
+    counter: u64,
+    hotp_6: String,
+}
+
+#[derive(serde::Deserialize)]
+struct HotpVectors {
+    cases: Vec<HotpCase>,
+}
+
+#[cfg(unix)]
+#[test]
+fn the_next_counter_code_is_for_the_stored_counter_and_saved_first() {
+    use std::os::unix::fs::PermissionsExt;
+    let vectors: HotpVectors = serde_json::from_str(include_str!(
+        "../../../../spec/vectors/otp/hotp-rfc4226.json"
+    ))
+    .unwrap();
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let personal = store.personal_vault();
+    let counter = added(store.add_entry(personal, hotp("luna", 0), false).unwrap());
+    for case in &vectors.cases[..5] {
+        assert_eq!(
+            store.entry(personal, counter).unwrap().kind(),
+            astra_otp::OtpKind::Hotp {
+                counter: case.counter
+            }
+        );
+        assert_eq!(
+            *store.next_counter_code(personal, counter).unwrap(),
+            case.hotp_6
+        );
+    }
+    drop(store);
+    let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    for case in &vectors.cases[5..] {
+        assert_eq!(
+            *store.next_counter_code(personal, counter).unwrap(),
+            case.hotp_6
+        );
+    }
+    let timed = added(
+        store
+            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .unwrap(),
+    );
+    assert_eq!(
+        store.next_counter_code(personal, timed).err(),
+        Some(VaultError::NotCounterBased)
+    );
+    drop(store);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    assert_eq!(
+        store.next_counter_code(personal, counter).err(),
+        Some(VaultError::Storage)
+    );
+    assert_eq!(
+        store.entry(personal, counter).unwrap().kind(),
+        astra_otp::OtpKind::Hotp {
+            counter: vectors.cases.len() as u64
+        }
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }

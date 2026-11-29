@@ -1,0 +1,40 @@
+{
+  "identifier": "main",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-status",
+    "allow-password-strength",
+    "allow-create-vault",
+    "allow-take-recovery-key",
+    "allow-copy-recovery-key",
+    "allow-finish-recovery-key",
+    "allow-unlock",
+    "allow-lock",
+    "allow-activity",
+    "allow-library",
+    "allow-entries",
+    "allow-search",
+    "allow-codes",
+    "allow-copy-code",
+    "allow-inspect-setup",
+    "allow-add-account",
+    "allow-edit-account",
+    "allow-set-favourite",
+    "allow-move-to-trash",
+    "allow-restore",
+    "allow-settings",
+    "allow-set-theme",
+    "allow-set-lock-after",
+    "allow-unlock-with-recovery-key",
+    "allow-set-master-password",
+    "allow-next-code",
+    "allow-quit",
+    "allow-keep-running",
+    "allow-shortcut",
+    "allow-copy-command"
+  ]
+}

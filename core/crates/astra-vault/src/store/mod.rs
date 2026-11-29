@@ -11,7 +11,7 @@ use astra_crypto::{
     Argon2Profile, CryptoError, DeviceWrappingKey, Purpose, RecoveryKey, SealingPublicKey,
     SigningKey, Suite, SymmetricKey, VerifyingKey, sha256,
 };
-use astra_otp::OtpUri;
+use astra_otp::{OtpKind, OtpUri};
 use rusqlite::Connection;
 
 use crate::commit::{Commit, CommitHeader, RecordChange, record_set_digest};
@@ -36,11 +36,13 @@ const STORE_SLOT: &str = "store";
 const ACCOUNT_SLOT: &str = "account";
 const RECOVERY_PUBLIC_SLOT: &str = "recovery-public";
 const RECOVERY_DISPLAYED_SLOT: &str = "recovery-displayed";
-const BOUND_SLOTS: [&str; 5] = [
+const RECOVERY_PENDING_SLOT: &str = "recovery-pending";
+const BOUND_SLOTS: [&str; 6] = [
     PASSWORD_SLOT,
     RECOVERY_SLOT,
     RECOVERY_PUBLIC_SLOT,
     RECOVERY_DISPLAYED_SLOT,
+    RECOVERY_PENDING_SLOT,
     IDENTITY_SLOT,
 ];
 const PERSONAL_NAME: &str = "Personal";
@@ -60,6 +62,7 @@ pub enum Unlock<'a> {
 pub struct UnlockMethods {
     pub device: bool,
     pub recovery_key: bool,
+    pub recovery_key_saved: bool,
     pub password: bool,
 }
 
@@ -94,6 +97,7 @@ pub(crate) struct VaultState {
 
 pub(crate) enum Change {
     Slot(&'static str, Vec<u8>),
+    DeleteSlot(&'static str),
     Registry(Vec<u8>),
     Vault(VaultId, Vault),
     DeleteVault(VaultId),
@@ -234,6 +238,8 @@ impl VaultStore {
         Ok(UnlockMethods {
             device: db::slot(&connection, DEVICE_SLOT)?.is_some(),
             recovery_key: db::slot(&connection, RECOVERY_SLOT)?.is_some(),
+            recovery_key_saved: db::slot(&connection, RECOVERY_SLOT)?.is_some()
+                && db::slot(&connection, RECOVERY_DISPLAYED_SLOT)?.is_some(),
             password: db::slot(&connection, PASSWORD_SLOT)?.is_some(),
         })
     }
@@ -687,6 +693,52 @@ impl VaultStore {
         recovery_key: &RecoveryKey,
         displayed: bool,
     ) -> Result<(), VaultError> {
+        self.install_recovery(recovery_key, displayed, false)
+    }
+
+    pub fn install_pending_recovery_key(
+        &mut self,
+        recovery_key: &RecoveryKey,
+    ) -> Result<(), VaultError> {
+        self.install_recovery(recovery_key, false, true)
+    }
+
+    pub fn pending_recovery_key(&self) -> Result<Option<RecoveryKey>, VaultError> {
+        let Some(slot) = db::slot(&self.connection, RECOVERY_PENDING_SLOT)? else {
+            return Ok(None);
+        };
+        let public = self.recovery_public.ok_or(VaultError::Tampered)?;
+        let recovery_key = RecoveryKey::from_key(WrappedKey::from_cbor(&slot)?.unwrap(
+            &self.user_key.derive(Purpose::KeyWrap),
+            &WrapContext::RecoveryKeyPending,
+        )?);
+        if recovery_key.sealing_key()?.public_key() != public {
+            return Err(VaultError::Tampered);
+        }
+        Ok(Some(recovery_key))
+    }
+
+    pub fn confirm_recovery_key(&mut self) -> Result<(), VaultError> {
+        let public = self.recovery_public.ok_or(VaultError::NoRecoveryKey)?;
+        if db::slot(&self.connection, RECOVERY_PENDING_SLOT)?.is_none() {
+            return Err(VaultError::NotFound);
+        }
+        let displayed = self.displayed_slot(&public)?;
+        self.apply(vec![displayed, Change::DeleteSlot(RECOVERY_PENDING_SLOT)])?;
+        self.recovery_displayed = true;
+        Ok(())
+    }
+
+    pub fn discard_pending_recovery_key(&mut self) -> Result<(), VaultError> {
+        self.apply(vec![Change::DeleteSlot(RECOVERY_PENDING_SLOT)])
+    }
+
+    fn install_recovery(
+        &mut self,
+        recovery_key: &RecoveryKey,
+        displayed: bool,
+        pending: bool,
+    ) -> Result<(), VaultError> {
         let public = recovery_key.sealing_key()?.public_key();
         let recovery_slot = WrappedKey::wrap(
             &recovery_key.wrapping_key(),
@@ -732,6 +784,16 @@ impl VaultStore {
         if displayed {
             changes.push(self.displayed_slot(&public)?);
         }
+        changes.push(if pending {
+            let sealed = WrappedKey::wrap(
+                &self.user_key.derive(Purpose::KeyWrap),
+                &WrapContext::RecoveryKeyPending,
+                recovery_key.key(),
+            )?;
+            Change::Slot(RECOVERY_PENDING_SLOT, sealed.to_cbor())
+        } else {
+            Change::DeleteSlot(RECOVERY_PENDING_SLOT)
+        });
         self.apply(changes)?;
         self.keyring = keyring;
         self.recovery_public = Some(public);
@@ -1076,6 +1138,20 @@ impl VaultStore {
 
     pub fn advance_counter(&mut self, vault: VaultId, item: ItemId) -> Result<(), VaultError> {
         self.update_entry(vault, item, Entry::advance_counter)
+    }
+
+    pub fn next_counter_code(
+        &mut self,
+        vault: VaultId,
+        item: ItemId,
+    ) -> Result<zeroize::Zeroizing<String>, VaultError> {
+        let entry = self.live_entry(vault, item)?;
+        let OtpKind::Hotp { .. } = entry.kind() else {
+            return Err(VaultError::NotCounterBased);
+        };
+        let code = zeroize::Zeroizing::new(entry.code(0)?);
+        self.advance_counter(vault, item)?;
+        Ok(code)
     }
 
     pub fn set_favourite(
@@ -1497,6 +1573,7 @@ impl VaultStore {
     ) -> Result<(), VaultError> {
         match change {
             Change::Slot(name, data) => db::put_slot(connection, name, data)?,
+            Change::DeleteSlot(name) => db::delete_slot(connection, name)?,
             Change::Registry(_) => {}
             Change::Vault(id, vault) => {
                 if !self.vaults.contains_key(id) && !staged.vault_keys.contains_key(id) {
@@ -1687,7 +1764,7 @@ impl VaultStore {
     fn absorb(&mut self, changes: Vec<Change>, mut staged: Staged) {
         for change in changes {
             match change {
-                Change::Slot(..) | Change::Registry(_) => {}
+                Change::Slot(..) | Change::DeleteSlot(_) | Change::Registry(_) => {}
                 Change::Vault(id, vault) => {
                     if let Some((key, _)) = staged.vault_keys.remove(&id)
                         && let Some(head) = staged.heads.get(&id)
