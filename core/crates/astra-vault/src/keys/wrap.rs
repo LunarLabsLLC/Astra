@@ -49,6 +49,7 @@ pub enum WrapContext {
     },
     RecoveryPublicKey,
     RecoveryKeyDisplayed,
+    RecoveryKeyPending,
     AccountState {
         store: StoreId,
         account: AccountId,
@@ -121,6 +122,7 @@ impl WrapContext {
             }
             Self::RecoveryPublicKey => aad.kind = "recovery-public-key",
             Self::RecoveryKeyDisplayed => aad.kind = "recovery-key-displayed",
+            Self::RecoveryKeyPending => aad.kind = "recovery-key-pending",
             Self::AccountState {
                 store,
                 account,
@@ -356,6 +358,7 @@ mod tests {
             },
             "recovery-public-key" => WrapContext::RecoveryPublicKey,
             "recovery-key-displayed" => WrapContext::RecoveryKeyDisplayed,
+            "recovery-key-pending" => WrapContext::RecoveryKeyPending,
             "account-state" => WrapContext::AccountState {
                 store: StoreId(array(&case.store_id_hex)),
                 account: AccountId(array(&case.account_id_hex)),
@@ -383,7 +386,7 @@ mod tests {
             .derive(Purpose::KeyWrap);
         let key: [u8; 32] = array(&Some(vectors.key_hex.clone()));
         let nonce = Nonce::from_bytes(array(&Some(vectors.nonce_hex.clone())));
-        assert_eq!(vectors.cases.len(), 13);
+        assert_eq!(vectors.cases.len(), 14);
         let mut aads = std::collections::HashSet::new();
         for case in &vectors.cases {
             let context = context(case);

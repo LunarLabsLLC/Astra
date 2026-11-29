@@ -578,3 +578,79 @@ fn repeated_password_unlocks_keep_the_active_device_set_bounded() {
             .needs_device_enrolment()
     );
 }
+
+#[test]
+fn a_pending_recovery_key_waits_in_the_store_and_cannot_come_back_after_confirming() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let recovery_key = RecoveryKey::generate().unwrap();
+    store.install_pending_recovery_key(&recovery_key).unwrap();
+    assert!(!store.recovery_key_displayed());
+    drop(store);
+    let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    let pending = store.pending_recovery_key().unwrap().unwrap();
+    assert_eq!(*pending.encode(), *recovery_key.encode());
+    let held = slot(&path, "recovery-pending").unwrap();
+    store.confirm_recovery_key().unwrap();
+    assert!(store.recovery_key_displayed());
+    assert!(store.pending_recovery_key().unwrap().is_none());
+    assert_eq!(slot(&path, "recovery-pending"), None);
+    drop(store);
+    put_slot(&path, "recovery-pending", Some(&held));
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Tampered)
+    );
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).err(),
+        Some(VaultError::Tampered)
+    );
+    put_slot(&path, "recovery-pending", None);
+    let store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    assert!(store.recovery_key_displayed());
+}
+
+#[test]
+fn a_discarded_or_replaced_pending_recovery_key_leaves_no_slot() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    store
+        .install_pending_recovery_key(&RecoveryKey::generate().unwrap())
+        .unwrap();
+    store.discard_pending_recovery_key().unwrap();
+    assert_eq!(slot(&path, "recovery-pending"), None);
+    assert!(!store.recovery_key_displayed());
+    store
+        .install_pending_recovery_key(&RecoveryKey::generate().unwrap())
+        .unwrap();
+    store.create_recovery_key().unwrap();
+    assert_eq!(slot(&path, "recovery-pending"), None);
+    assert!(store.pending_recovery_key().unwrap().is_none());
+    drop(store);
+    assert!(VaultStore::unlock(&path, Unlock::Device(&device_key)).is_ok());
+}
+
+#[test]
+fn a_pending_slot_from_another_key_is_refused() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    store
+        .install_pending_recovery_key(&RecoveryKey::generate().unwrap())
+        .unwrap();
+    let stale = slot(&path, "recovery-pending").unwrap();
+    store
+        .install_pending_recovery_key(&RecoveryKey::generate().unwrap())
+        .unwrap();
+    drop(store);
+    put_slot(&path, "recovery-pending", Some(&stale));
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Tampered)
+    );
+}

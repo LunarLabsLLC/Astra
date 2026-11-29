@@ -273,6 +273,11 @@ pub(crate) fn put_slot(connection: &Connection, name: &str, data: &[u8]) -> Resu
     )?)
 }
 
+pub(crate) fn delete_slot(connection: &Connection, name: &str) -> Result<(), VaultError> {
+    connection.execute("DELETE FROM slots WHERE name = ?1", [name])?;
+    Ok(())
+}
+
 pub(crate) fn delete_vault(
     connection: &Connection,
     vault: VaultId,
