@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 use crate::cbor::{SecretBytes, decode_canonical, encode, encode_secret};
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::store::{Change, next_position, unix_now};
+use crate::store::{Change, after_last, next_position, unix_now};
 use crate::{
     Entry, FORMAT_VERSION, Folder, ID_LEN, ItemId, Match, PasswordSlot, PasswordTarget,
     RestoreReport, Vault, VaultError, VaultId, VaultKind, VaultStore, classify,
@@ -168,7 +168,7 @@ impl BackupContents {
         &self.vaults
     }
 
-    pub fn to_cbor(&self) -> Zeroizing<Vec<u8>> {
+    pub(crate) fn to_cbor(&self) -> Zeroizing<Vec<u8>> {
         let mut capacity = 64;
         let item = |id: &ItemId, record: Zeroizing<Vec<u8>>, capacity: &mut usize| {
             *capacity += record.len() + ID_LEN + 16;
@@ -327,7 +327,29 @@ impl VaultStore {
             Some((_, vault)) => next_position(vault.order())?,
             None => 0,
         };
-        for backup in &contents.vaults {
+        let mut favourites: Vec<(u64, usize, ItemId)> = contents
+            .vaults
+            .iter()
+            .enumerate()
+            .flat_map(|(index, vault)| {
+                vault.entries.iter().filter_map(move |(id, entry)| {
+                    entry.favourite().map(|position| (position, index, *id))
+                })
+            })
+            .collect();
+        favourites.sort();
+        let mut next_favourite = after_last(
+            self.vaults
+                .values()
+                .flat_map(|state| state.entries.values())
+                .filter_map(|sealed| sealed.value.favourite()),
+        )?;
+        let mut favourite_positions = BTreeMap::new();
+        for (_, index, id) in favourites {
+            favourite_positions.insert((index, id), next_favourite);
+            next_favourite = next_position(next_favourite)?;
+        }
+        for (index, backup) in contents.vaults.iter().enumerate() {
             let target = if backup.id == contents.personal {
                 self.personal_vault()
             } else {
@@ -370,6 +392,8 @@ impl VaultStore {
                     restored.push((*id, folder));
                 }
             }
+            restored.sort_by_key(|(id, folder)| (folder.order(), *id));
+            let mut next_sibling: BTreeMap<Option<ItemId>, u64> = BTreeMap::new();
             for (id, folder) in restored {
                 if let Some(parent) = folder.parent() {
                     match parents.get(&parent) {
@@ -379,13 +403,29 @@ impl VaultStore {
                         Some(None) => {}
                     }
                 }
-                changes.push(Change::Folder(target, id, folder.clone()));
+                let position = match next_sibling.get(&folder.parent()) {
+                    Some(position) => *position,
+                    None => after_last(
+                        existing
+                            .into_iter()
+                            .flat_map(|state| state.folders.values())
+                            .filter(|sealed| sealed.value.parent() == folder.parent())
+                            .map(|sealed| sealed.value.order()),
+                    )?,
+                };
+                next_sibling.insert(folder.parent(), next_position(position)?);
+                let mut folder = folder.clone();
+                folder.set_order(position);
+                changes.push(Change::Folder(target, id, folder));
                 report.folders_created += 1;
             }
             let mut present: Vec<&Entry> = existing
                 .map(|state| state.entries.values().map(|sealed| &sealed.value).collect())
                 .unwrap_or_default();
-            for (id, entry) in &backup.entries {
+            let mut next_order = self.next_entry_order(target)?;
+            let mut entries: Vec<_> = backup.entries.iter().collect();
+            entries.sort_by_key(|(id, entry)| (entry.order(), *id));
+            for (id, entry) in entries {
                 if !taken.insert(*id) {
                     report.duplicates += 1;
                     continue;
@@ -403,7 +443,11 @@ impl VaultStore {
                     Match::Duplicate => report.duplicates += 1,
                     Match::PossibleSeedSwap => report.seed_swaps += 1,
                     Match::Distinct => {
-                        changes.push(Change::Entry(target, *id, Box::new(entry.duplicate()?)));
+                        let mut restored = entry.duplicate()?;
+                        restored.set_order(next_order);
+                        next_order = next_position(next_order)?;
+                        restored.set_favourite(favourite_positions.get(&(index, *id)).copied());
+                        changes.push(Change::Entry(target, *id, Box::new(restored)));
                         present.push(entry);
                         report.added += 1;
                     }
@@ -1007,50 +1051,63 @@ mod review_regressions {
     }
 
     #[test]
-    fn maximal_positions_are_refused_instead_of_overflowing() {
+    fn restored_positions_are_renumbered_so_maximal_values_never_get_in() {
         let mut fixture = fixture();
         let personal = fixture.store.personal_vault();
-        let mut entry = Entry::new(otp("max", b"abcdefghijabcdefghij"), 1);
-        entry.set_order(u64::MAX);
-        entry.set_favourite(Some(u64::MAX));
+        let existing = added(
+            fixture
+                .store
+                .add_entry(personal, otp("existing", b"xxxxxxxxxxxxxxxxxxxx"), false)
+                .unwrap(),
+        );
+        let mut maximal = Entry::new(otp("max", b"abcdefghijabcdefghij"), 1);
+        maximal.set_order(u64::MAX);
+        maximal.set_favourite(Some(u64::MAX));
+        let mut second = Entry::new(otp("second", b"bcdefghijabcdefghija"), 1);
+        second.set_order(u64::MAX - 1);
         let mut top = folder("Max", None);
         top.set_order(u64::MAX);
+        let (max_id, second_id) = (ItemId([7; ID_LEN]), ItemId([8; ID_LEN]));
         fixture
             .store
             .restore_backup(&personal_backup(
                 vec![(ItemId([2; ID_LEN]), top)],
-                vec![(ItemId([7; ID_LEN]), entry)],
+                vec![(max_id, maximal), (second_id, second)],
             ))
             .unwrap();
+        let order: Vec<_> = fixture
+            .store
+            .entries(personal)
+            .unwrap()
+            .into_iter()
+            .map(|(id, entry)| (id, entry.order()))
+            .collect();
+        assert_eq!(order, [(existing, 0), (second_id, 1), (max_id, 2)]);
         assert_eq!(
+            fixture.store.entry(personal, max_id).unwrap().favourite(),
+            Some(0)
+        );
+        assert_eq!(fixture.store.folders(personal).unwrap()[0].1.order(), 0);
+        let next = added(
             fixture
                 .store
                 .add_entry(personal, otp("next", b"zzzzzzzzzzzzzzzzzzzz"), false)
-                .err(),
-            Some(VaultError::InvalidField)
-        );
-        assert_eq!(
-            fixture.store.create_folder(personal, "Next", None).err(),
-            Some(VaultError::InvalidField)
-        );
-        let other = fixture.store.create_vault("Other").unwrap();
-        let item = added(
-            fixture
-                .store
-                .add_entry(other, otp("other", b"yyyyyyyyyyyyyyyyyyyy"), false)
                 .unwrap(),
         );
+        assert_eq!(fixture.store.entry(personal, next).unwrap().order(), 3);
+        fixture.store.create_folder(personal, "Next", None).unwrap();
+        fixture.store.set_favourite(personal, next, true).unwrap();
         assert_eq!(
-            fixture.store.set_favourite(other, item, true).err(),
+            fixture.store.entry(personal, next).unwrap().favourite(),
+            Some(1)
+        );
+        assert_eq!(
+            next_position(u64::MAX).err(),
             Some(VaultError::InvalidField)
         );
         assert_eq!(
-            fixture
-                .store
-                .move_entry_to_vault(other, item, personal)
-                .err(),
+            after_last([3, u64::MAX].into_iter()).err(),
             Some(VaultError::InvalidField)
         );
-        assert_eq!(fixture.store.entries(personal).unwrap().len(), 1);
     }
 }
