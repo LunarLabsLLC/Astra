@@ -35,6 +35,15 @@
     "allow-quit",
     "allow-keep-running",
     "allow-shortcut",
-    "allow-copy-command"
+    "allow-copy-command",
+    "allow-replace-master-password",
+    "allow-delete-forever",
+    "allow-move-entry",
+    "allow-reorder",
+    "allow-create-folder",
+    "allow-rename-folder",
+    "allow-delete-folder",
+    "allow-version",
+    "allow-end-replacement"
   ]
 }

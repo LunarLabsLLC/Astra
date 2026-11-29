@@ -127,6 +127,9 @@ async function search() {
   board.start();
 }
 
+window.addEventListener("contextmenu", (event) => {
+  if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
+});
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     event.preventDefault();

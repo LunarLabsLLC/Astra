@@ -23,6 +23,8 @@ pub enum UiError {
     InvalidKey,
     NotSetupLink,
     InvalidAccount,
+    InvalidName,
+    CredentialRequired,
     NotFound,
     Trashed,
     Internal,

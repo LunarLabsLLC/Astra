@@ -1,12 +1,15 @@
 import { h, icon, kbd, mark, replace } from "./dom.js";
 import { applyTheme, invoke, listen, watchActivity } from "./ipc.js";
 import { Board, COPIED, codeNode, countdownNode, key, monogram, place, ref, rowNode, subtitle, title } from "./rows.js";
-import { passwordField, strengthMeter, unlockErrors } from "./forms.js";
+import { passwordField, recoveryKeyField, strengthMeter, unlockErrors } from "./forms.js";
 
 const root = document.getElementById("app");
 const announcer = document.getElementById("announce");
 const board = new Board();
 board.onCounter = () => paintDetail();
+board.actions = true;
+const LONG_DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric" });
+const AND = new Intl.ListFormat("en-GB", { type: "conjunction" });
 const LOCK_CHOICES = [
   [0, "Immediately", "As soon as you switch to another window"],
   [30, "30 seconds"],
@@ -29,10 +32,12 @@ const state = {
   notice: null,
   screen: null,
   shortcut: null,
+  version: null,
 };
 
 let main = null;
 let dialog = null;
+let menu = null;
 let toastTimer = null;
 
 function announce(text) {
@@ -48,6 +53,7 @@ function show(...children) {
   state.screen = null;
   board.stop();
   main = null;
+  closeMenu(false);
   closeDialog(false);
   replace(root, h("div", { class: "wbody" }, ...children));
 }
@@ -106,6 +112,13 @@ async function start() {
     if (place === "settings" && main) openSettings();
   });
   window.addEventListener("keydown", onKey);
+  window.addEventListener("focusin", () => paintHints());
+  window.addEventListener("contextmenu", (event) => {
+    if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
+  });
+  window.addEventListener("pointerdown", (event) => {
+    if (menu && !menu.node.contains(event.target)) closeMenu(false);
+  }, true);
   await route();
 }
 
@@ -203,7 +216,7 @@ function passwordStep() {
         h("h1", { class: "t1", text: "Add a master password?" }),
         h("p", { text: "It's optional. With one, Astra asks for it every time you unlock on this computer. Without one, anyone signed in to this computer account can open Astra." }),
         first.label, first.field, meter.node, weak, again.label, again.field, mismatch,
-        h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Nobody can reset it" }), "Not Astra, not Scala Studios. It doesn't bring back a lost vault either. The Recovery Key and backup files do that.")),
+        h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Nobody can reset it" }), "Not Astra, not Scala Studios. It doesn't bring back a lost vault either.")),
         submit,
       ),
     );
@@ -253,8 +266,9 @@ async function recoveryStep() {
       id: "skip-title",
       title: "Skip the Recovery Key?",
       sentences: [
-        "If you lose every device and have no Recovery Key and no backup file you can open, your vault is gone.",
-        "A master password doesn't bring it back from a server, and Scala Studios can't recover it.",
+        state.status.password
+          ? "If you forget your master password and have no Recovery Key, Astra can't open this vault. Scala Studios can't either."
+          : "If this computer loses its key and you have no Recovery Key, Astra can't open this vault. Scala Studios can't either.",
         "Without the key you can't set a master password later.",
       ],
       cancel: { label: "Skip anyway", run: (close) => { close(false); finish(false); } },
@@ -265,11 +279,11 @@ async function recoveryStep() {
     column(
       h("div", { class: "nbar" }, h("span", { class: "cap", text: "Step 2 of 2" }), skip),
       h("h1", { class: "t1", text: "Save your Recovery Key" }),
-      h("p", { text: "It opens your backup files, and this vault if this computer loses its key. Astra keeps a copy in this vault and shows it each time you unlock, until you confirm you've saved it or skip. Then Astra deletes its copy and can't show the key again." }),
+      h("p", { text: "It opens this vault if this computer loses its key. Astra keeps a copy in this vault and shows it each time you unlock, until you confirm you've saved it or skip. Then Astra deletes its copy and can't show the key again." }),
       keyNode,
       copy,
       copied,
-      h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "It doesn't replace a lost computer" }), "This vault lives only on this computer until you make a backup file. Until then the key has nothing else to open.")),
+      h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "It doesn't replace a lost computer" }), "This vault lives only on this computer. The key has nothing else to open.")),
       box,
       next,
     ),
@@ -301,7 +315,6 @@ function ready(kept) {
         fact("Protection on this computer", protectionLabel(state.protection)),
         fact("Unlock", status.password ? "Your master password" : "No master password"),
         fact("Recovery Key", kept ? "Saved today" : "Not saved"),
-        fact("Backup file", "None yet"),
       ),
       status.password
         ? null
@@ -367,6 +380,7 @@ function unlockScreen(error = null) {
       field?.field,
       message,
       submit,
+      field ? h("button", { class: "btn txt d", type: "button", onclick: (event) => openForgot(event.currentTarget) }, "Forgot your master password?") : null,
     ),
   );
   state.screen = "unlock";
@@ -375,33 +389,18 @@ function unlockScreen(error = null) {
 }
 
 function keyMissingScreen() {
-  if (!state.status.recoveryKeySaved) {
-    const quit = h("button", { class: "btn sec d start", type: "button", onclick: () => invoke("quit") }, "Quit Astra", kbd("Ctrl Q"));
-    show(
-      column(
-        mark(48),
-        h("h1", { class: "t1", text: "Vault locked" }),
-        unlockErrors.keyMissing(),
-        h("p", { class: "help", text: "Without your Recovery Key or a backup file, the vault can't be recovered. Scala Studios can't recover it either." }),
-        quit,
-      ),
-    );
-    state.screen = "unlock";
-    quit.focus();
-    return;
-  }
-  const input = h("input", { id: "recovery-key", type: "text", spellcheck: "false", autocomplete: "off", "aria-describedby": "recovery-help recovery-error" });
-  const field = h("div", { class: "dfield keyf" }, icon("i-key"), input);
+  const key = recoveryKeyField("recovery-key", "recovery-help recovery-error");
   const message = errorLine("recovery-error", "");
   const submit = h("button", { class: "btn pri d", type: "button" }, "Use your Recovery Key", kbd("Enter"));
+  const password = state.status.password ? h("button", { class: "btn sec d", type: "button", onclick: () => unlockScreen() }, "Use your master password") : null;
   let done = null;
   const run = async () => {
-    if (done || !input.value.trim()) return input.focus();
+    if (done || !key.input.value.trim()) return key.input.focus();
     done = busy(submit);
     state.screen = "unlocking";
     try {
-      state.protection = await invoke("unlock_with_recovery_key", { recoveryKey: input.value });
-      input.value = "";
+      state.protection = await invoke("unlock_with_recovery_key", { recoveryKey: key.input.value });
+      key.clear();
       await route();
     } catch (code) {
       done();
@@ -409,28 +408,38 @@ function keyMissingScreen() {
       state.screen = "unlock";
       if (code === "locked") return route();
       say(message, unlockErrors.words(code));
-      field.classList.add("bad");
-      input.setAttribute("aria-invalid", "true");
-      input.focus();
+      key.bad(true);
+      key.input.focus();
     }
   };
+  key.input.addEventListener("input", () => {
+    key.bad(false);
+    say(message, null);
+  });
   submit.addEventListener("click", run);
-  input.addEventListener("keydown", (event) => event.key === "Enter" && run());
+  key.input.addEventListener("keydown", (event) => event.key === "Enter" && run());
   show(
     column(
       mark(48),
       h("h1", { class: "t1", text: "Vault locked" }),
       unlockErrors.keyMissing(),
-      h("p", { class: "help", text: "Without your Recovery Key or a backup file, the vault can't be recovered. Scala Studios can't recover it either." }),
-      h("label", { class: "flabel", for: "recovery-key", text: "Recovery Key" }),
-      field,
+      key.label,
+      key.box,
+      key.field,
       message,
       h("span", { class: "help", id: "recovery-help", text: "Capitals, spaces and hyphens don't matter. Astra reads I and L as 1, and O as 0." }),
+      h("p", {
+        class: "help",
+        text: state.status.password
+          ? "Without your master password or your Recovery Key, Astra can't open this vault. Scala Studios can't either."
+          : "Without your Recovery Key, Astra can't open this vault. Scala Studios can't either.",
+      }),
       submit,
+      password,
     ),
   );
   state.screen = "unlock";
-  input.focus();
+  key.input.focus();
 }
 
 function keyringScreen() {
@@ -475,9 +484,9 @@ function sameFilter(a, b) {
   return a.kind === b.kind && a.vault === b.vault && a.folder === b.folder;
 }
 
-function navButton(label, iconName, count, filter, className = "nav") {
+function navButton(label, iconName, count, filter, className = "nav", items = null) {
   const on = state.view === "codes" && filter && sameFilter(state.filter, filter);
-  return h(
+  const node = h(
     "button",
     {
       class: on ? `${className} on` : className,
@@ -496,6 +505,39 @@ function navButton(label, iconName, count, filter, className = "nav") {
     h("span", { class: "l", text: label }),
     count === null ? null : h("small", { text: String(count) }),
   );
+  if (!items) return node;
+  const more = h("button", { class: "nmore", type: "button", "aria-label": `More actions for ${label}`, "aria-haspopup": "menu" }, icon("i-more"));
+  const open = (opener) => openMenu(opener, node, label, items());
+  node.openMenu = () => open(node);
+  more.openMenu = () => open(more);
+  more.addEventListener("click", () => open(more));
+  node.setAttribute("aria-describedby", "nav-actions");
+  node.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    open(node);
+  });
+  if (filter.kind === "folder") {
+    const vault = state.library.vaults.find((candidate) => candidate.id === filter.vault);
+    const folder = vault?.folders.find((candidate) => candidate.id === filter.folder);
+    node.folderKeys = more.folderKeys = {
+      F2: () => openFolderForm(vault, folder, null, document.activeElement),
+      Delete: () => confirmDeleteFolder(vault, folder, document.activeElement),
+    };
+  }
+  return h("div", { class: ["nrow", filter.kind === "folder" && "fold", on && "on"].filter(Boolean).join(" ") }, node, more);
+}
+
+function vaultMenu(vault) {
+  return [{ label: "New folder", run: (opener) => openFolderForm(vault, null, null, opener) }];
+}
+
+function folderMenu(vault, folder) {
+  return [
+    folder.parent ? null : { label: "New folder inside", run: (opener) => openFolderForm(vault, null, folder, opener) },
+    { label: "Rename", key: "F2", run: (opener) => openFolderForm(vault, folder, null, opener) },
+    "-",
+    { label: "Delete folder", key: "Delete", danger: true, run: (opener) => confirmDeleteFolder(vault, folder, opener) },
+  ].filter(Boolean);
 }
 
 function sidebar() {
@@ -504,18 +546,19 @@ function sidebar() {
   const vaults = library.vaults.flatMap((vault) => {
     const top = vault.folders.filter((folder) => !folder.parent);
     return [
-      navButton(vault.name, "i-person", vault.count, { kind: "vault", vault: vault.id }, "nav v"),
+      navButton(vault.name, "i-person", vault.count, { kind: "vault", vault: vault.id }, "nav v", () => vaultMenu(vault)),
       ...top.flatMap((folder) => [
-        navButton(folder.name, null, folder.count, { kind: "folder", vault: vault.id, folder: folder.id }, "nav f"),
+        navButton(folder.name, null, folder.count, { kind: "folder", vault: vault.id, folder: folder.id }, "nav f", () => folderMenu(vault, folder)),
         ...vault.folders
           .filter((child) => child.parent === folder.id)
-          .map((child) => navButton(child.name, null, child.count, { kind: "folder", vault: vault.id, folder: child.id }, "nav f2")),
+          .map((child) => navButton(child.name, null, child.count, { kind: "folder", vault: vault.id, folder: child.id }, "nav f2", () => folderMenu(vault, child))),
       ]),
     ];
   });
   return h(
     "nav",
     { class: "side", "aria-label": "Vaults", "data-pane": "side" },
+    h("span", { id: "nav-actions", hidden: true, text: "Actions available" }),
     navButton("All vaults", "i-all", library.all, { kind: "all" }),
     navButton("Favourites", "i-mark", library.favourites, { kind: "favourites" }),
     h("span", { class: "slabel", text: "Your vaults" }),
@@ -541,7 +584,18 @@ function hints(items) {
 }
 
 function listHints() {
-  if (state.filter.kind === "trash") {
+  if (menu) {
+    return [
+      [["↑", "↓"], "Move"],
+      [["Enter"], "Choose"],
+      [["Esc"], "Close the menu"],
+    ];
+  }
+  const focused = document.activeElement;
+  if (focused?.classList.contains("nav") && focused.closest(".side")) {
+    return [[["Enter"], "Open"], focused.openMenu ? [["Shift F10"], "Folder menu"] : null, [["Ctrl K"], "Search"]].filter(Boolean);
+  }
+  if (selectedRow()?.trashed || (state.filter.kind === "trash" && !selectedRow())) {
     return [
       [["↑", "↓"], "Move"],
       [["Enter"], "Restore"],
@@ -559,8 +613,8 @@ function listHints() {
   return [
     [["↑", "↓"], "Move"],
     [["Enter"], row && hidden(row) ? "Next code" : "Copy code"],
-    [["Ctrl K"], "Search"],
-    [["Ctrl N"], "Add account"],
+    [["Shift F10"], "Row menu"],
+    [["Ctrl /"], "All shortcuts"],
   ];
 }
 
@@ -580,6 +634,7 @@ async function codes(focus = "search") {
   }
   state.view = "codes";
   board.stop();
+  closeMenu(false);
   closeDialog(false);
   const search = h("input", {
     type: "text",
@@ -622,6 +677,9 @@ async function codes(focus = "search") {
     { class: "lpane", "aria-label": "Account list", "data-pane": "list" },
     h("label", { class: "dsearch" }, icon("i-search"), search, kbd("Ctrl K")),
     meta,
+    state.filter.kind === "trash"
+      ? h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Accounts in Trash make no codes" }), "Restore one to use it again. Astra never empties Trash by itself."))
+      : null,
     empty,
     list,
     state.filter.kind === "trash" ? null : add,
@@ -689,7 +747,12 @@ function paintList() {
       onSelect: (selected, node) => select(selected, node),
       onCopy: (selected) => primary(selected),
       onFocus: (node) => board.speak(row, node),
+      onMenu: row.trashed ? null : (selected, node) => {
+        select(selected, node);
+        rowMenu(selected, node);
+      },
     });
+    if (!row.trashed) parts.node.openMenu = () => rowMenu(row, parts.node);
     if (key(row) === state.selected) parts.node.classList.add("sel");
     board.track(row, parts);
     return parts.node;
@@ -728,6 +791,7 @@ function focusSelected() {
 }
 
 function onListKey(event) {
+  if (event.altKey) return;
   const rows = [...main.list.querySelectorAll(".drow")];
   const index = rows.findIndex((node) => node.classList.contains("sel"));
   const move = (to) => {
@@ -751,7 +815,7 @@ function onListKey(event) {
 }
 
 function formatAdded(seconds) {
-  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric" }).format(new Date(seconds * 1000));
+  return LONG_DAY.format(new Date(seconds * 1000));
 }
 
 function newCode(row) {
@@ -775,15 +839,18 @@ function paintDetail() {
   const countdown = countdownNode();
   const counter = !row.period;
   const actions = row.trashed
-    ? [h("button", { class: "btn pri d", type: "button", onclick: () => restore(row) }, "Restore", kbd("Enter"))]
+    ? [
+        h("button", { class: "btn pri d", type: "button", onclick: () => restore(row) }, "Restore", kbd("Enter")),
+        h("button", { class: "btn sec d", type: "button", onclick: (event) => confirmDeleteForever(row, event.currentTarget) }, "Delete forever"),
+      ]
     : [
         hidden(row)
           ? h("button", { class: "btn pri d", type: "button", onclick: () => primary(row) }, "Next code", kbd("Enter"))
           : h("button", { class: "btn pri d", type: "button", onclick: () => copy(row) }, "Copy code", kbd("Enter")),
-        counter && !hidden(row) ? h("button", { class: "btn sec d", type: "button", onclick: () => nextCode(row) }, "Next code") : null,
-        h("button", { class: "btn sec d", type: "button", onclick: (event) => openEdit(row, event.currentTarget) }, "Edit"),
-        h("button", { class: "btn sec d", type: "button", onclick: () => toggleFavourite(row) }, row.favourite ? "Remove from Favourites" : "Add to Favourites"),
-        h("button", { class: "btn sec d", type: "button", onclick: (event) => confirmTrash(row, event.currentTarget) }, "Move to Trash"),
+        counter && !hidden(row)
+          ? h("button", { class: "btn sec d", type: "button", onclick: () => nextCode(row) }, "Next code")
+          : h("button", { class: "btn sec d", type: "button", onclick: (event) => openEdit(row, event.currentTarget) }, "Edit"),
+        h("button", { class: "btn sec d more", type: "button", "aria-label": "More actions", "aria-haspopup": "menu", onclick: (event) => rowMenu(row, event.currentTarget) }, icon("i-more")),
       ];
   replace(
     main.detail,
@@ -801,9 +868,16 @@ function paintDetail() {
       h("div", {}, h("dt", { text: "Name" }), h("dd", { text: title(row) })),
       h("div", {}, h("dt", { text: "Account" }), h("dd", { text: row.account })),
       row.differentKey ? h("div", {}, h("dt", { text: "Marker" }), h("dd", { class: "flag" }, "Same account, different key")) : null,
-      h("div", {}, h("dt", { text: "Vault" }), h("dd", { text: row.vaultName })),
-      h("div", {}, h("dt", { text: "Folder" }), h("dd", { text: row.folderName ?? "No folder" })),
-      row.trashed ? null : h("div", {}, h("dt", { text: "New code" }), h("dd", { text: newCode(row) })),
+      row.trashed
+        ? [
+            h("div", {}, h("dt", { text: "Restores to" }), h("dd", { text: place(row) })),
+            h("div", {}, h("dt", { text: "Deleted" }), h("dd", { text: formatAdded(row.trashedAt) })),
+          ]
+        : [
+            h("div", {}, h("dt", { text: "Vault" }), h("dd", { text: row.vaultName })),
+            h("div", {}, h("dt", { text: "Folder" }), h("dd", { text: row.folderName ?? "No folder" })),
+            h("div", {}, h("dt", { text: "New code" }), h("dd", { text: newCode(row) })),
+          ],
       h("div", {}, h("dt", { text: "Added" }), h("dd", { text: formatAdded(row.added) })),
     ),
     h("span", { class: "grow" }),
@@ -875,8 +949,9 @@ async function restore(row) {
 
 function closeDialog(restoreFocus = true) {
   if (!dialog) return;
-  const { scrim, opener } = dialog;
+  const { scrim, opener, cleanup } = dialog;
   dialog = null;
+  cleanup?.();
   scrim.remove();
   for (const child of root.children) child.inert = false;
   if (restoreFocus && opener?.isConnected) opener.focus();
@@ -886,11 +961,11 @@ function closeDialog(restoreFocus = true) {
 function openDialog(opener, build) {
   closeDialog(false);
   const close = (restoreFocus = true) => closeDialog(restoreFocus);
-  const { node, focus } = build(close);
+  const { node, focus, cleanup } = build(close);
   const scrim = h("div", { class: "scrim" }, node);
   for (const child of root.children) child.inert = true;
   root.append(scrim);
-  dialog = { scrim, opener, close };
+  dialog = { scrim, opener, close, cleanup };
   (focus ?? node.querySelector("input, button"))?.focus();
 }
 
@@ -1142,6 +1217,513 @@ function openEdit(row, opener) {
   });
 }
 
+function closeMenu(restoreFocus = true) {
+  if (!menu) return;
+  const { node, opener } = menu;
+  menu = null;
+  node.remove();
+  if (restoreFocus && opener?.isConnected) opener.focus();
+  paintHints();
+}
+
+function openMenu(opener, anchor, label, items) {
+  closeMenu(false);
+  const buttons = [];
+  const node = h(
+    "div",
+    { class: "tmenu float", role: "menu", "aria-label": label },
+    items.map((item) => {
+      if (item === "-") return h("div", { class: "tsep", role: "separator" });
+      const classes = ["ti", item.danger && "dng", item.off && "off"].filter(Boolean).join(" ");
+      const button = h(
+        "button",
+        {
+          class: classes,
+          type: "button",
+          role: "menuitem",
+          tabindex: "-1",
+          "aria-disabled": item.off ? "true" : null,
+          onclick: () => {
+            if (item.off) return;
+            closeMenu(false);
+            item.run(opener);
+          },
+        },
+        item.label,
+        item.key ? kbd(item.key) : null,
+      );
+      buttons.push(button);
+      return button;
+    }),
+  );
+  node.addEventListener("keydown", (event) => {
+    const index = buttons.indexOf(document.activeElement);
+    const to = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: buttons.length - 1 }[event.key];
+    if (to !== undefined) {
+      event.preventDefault();
+      buttons[(to + buttons.length) % buttons.length].focus();
+    } else if (event.key === "Escape" || event.key === "Tab") {
+      event.preventDefault();
+      closeMenu();
+    }
+  });
+  root.append(node);
+  const box = anchor.getBoundingClientRect();
+  const left = Math.max(8, Math.min(box.left + 48, innerWidth - node.offsetWidth - 8));
+  const below = box.bottom + node.offsetHeight <= innerHeight - 8;
+  node.style.setProperty("left", `${left}px`);
+  node.style.setProperty("top", `${below ? box.bottom : Math.max(8, box.top - node.offsetHeight)}px`);
+  menu = { node, opener };
+  buttons[0]?.focus();
+  paintHints();
+}
+
+function rowNodeFor(row) {
+  return [...(main?.list.querySelectorAll(".drow") ?? [])].find((node) => node.dataset.key === key(row)) ?? null;
+}
+
+function rowMenu(row, opener) {
+  if (!row || row.trashed || !main) return;
+  const searching = Boolean(state.query.trim());
+  const peers = state.filter.kind === "favourites" ? state.rows : state.rows.filter((other) => other.vault === row.vault);
+  const at = peers.findIndex((other) => key(other) === key(row));
+  openMenu(opener, rowNodeFor(row) ?? opener, title(row), [
+    { label: hidden(row) ? "Next code" : "Copy code", key: "Enter", run: () => primary(row) },
+    { label: row.favourite ? "Remove from Favourites" : "Add to Favourites", key: "Ctrl D", run: () => toggleFavourite(row) },
+    { label: "Edit", key: "F2", run: (from) => openEdit(row, from) },
+    "-",
+    { label: "Move to", key: "Ctrl Shift M", run: (from) => openMove(row, from) },
+    { label: "Move up", key: "Alt ↑", off: searching || at <= 0, run: () => reorder(row, "up") },
+    { label: "Move down", key: "Alt ↓", off: searching || at >= peers.length - 1, run: () => reorder(row, "down") },
+    "-",
+    { label: "Move to Trash", key: "Delete", danger: true, run: (from) => confirmTrash(row, from) },
+  ]);
+}
+
+function lost(code) {
+  if (code !== "locked" && code !== "stale") return false;
+  state.notice = code === "stale" ? "stale" : null;
+  closeDialog(false);
+  route();
+  return true;
+}
+
+function folderName(filter) {
+  const vault = state.library?.vaults.find((candidate) => candidate.id === filter.vault);
+  return vault?.folders.find((candidate) => candidate.id === filter.folder)?.name ?? "";
+}
+
+async function reorder(row, direction) {
+  if (!row || row.trashed || !main || state.query.trim()) return;
+  try {
+    await invoke("reorder", { entry: ref(row), filter: state.filter, direction });
+  } catch (error) {
+    if (error === "locked") return route();
+    return;
+  }
+  state.selected = key(row);
+  await renderList();
+  focusSelected();
+  const index = state.rows.findIndex((other) => key(other) === key(row));
+  const where = state.filter.kind === "folder" ? folderName(state.filter) : filterLabel(state.filter);
+  announce(`Position ${index + 1} of ${state.rows.length} in ${where}.`);
+}
+
+function openMove(row, opener) {
+  if (!row || row.trashed || !main) return;
+  openDialog(opener, (close) => {
+    const current = `${row.vault}:${row.folder ?? ""}`;
+    const options = [];
+    const labels = new Map();
+    let choice = current;
+    const submit = h("button", { type: "button" });
+    const error = errorLine("move-error", "");
+    const option = (value, text, place, nested = false) => {
+      labels.set(value, place);
+      const node = h(
+        "div",
+        {
+          class: nested ? "prow in" : "prow",
+          role: "option",
+          tabindex: "-1",
+          "aria-selected": "false",
+          "aria-label": value === current ? `${place}, Current` : place,
+          dataset: { value },
+          onclick: () => pick(value),
+        },
+        text,
+        value === current ? h("small", { text: "Current" }) : null,
+      );
+      options.push(node);
+      return node;
+    };
+    const groups = state.library.vaults.map((vault) => {
+      const top = vault.folders.filter((folder) => !folder.parent);
+      return h(
+        "div",
+        { role: "group", "aria-label": vault.name },
+        h("div", { class: "pv", "aria-hidden": "true" }, icon("i-person"), vault.name),
+        option(`${vault.id}:`, "No folder", `${vault.name} · No folder`),
+        top.map((folder) => [
+          option(`${vault.id}:${folder.id}`, folder.name, `${vault.name} › ${folder.name}`),
+          vault.folders
+            .filter((child) => child.parent === folder.id)
+            .map((child) => option(`${vault.id}:${child.id}`, child.name, `${vault.name} › ${folder.name} › ${child.name}`, true)),
+        ]),
+      );
+    });
+    const list = h("div", { class: "plist", role: "listbox", "aria-label": "Move to" }, groups);
+    function pick(value, focus = true) {
+      choice = value;
+      for (const node of options) {
+        const on = node.dataset.value === value;
+        node.classList.toggle("sel", on);
+        node.setAttribute("aria-selected", String(on));
+        node.tabIndex = on ? 0 : -1;
+        if (on && focus) {
+          node.focus();
+          node.scrollIntoView({ block: "nearest" });
+        }
+      }
+      const place = labels.get(value) ?? "";
+      const name = place.includes(" › ") ? place.split(" › ").pop() : place;
+      replace(submit, kbd("Enter"), `Move to ${name}`);
+      submit.disabled = value === current;
+    }
+    const send = async () => {
+      if (choice === current) return;
+      const { vault, folder } = splitPlace(choice);
+      let moved;
+      try {
+        moved = await invoke("move_entry", { entry: ref(row), vault, folder });
+      } catch (code) {
+        if (lost(code)) return;
+        return say(error, `Astra couldn't move ${title(row)}. Nothing was moved.`);
+      }
+      close(false);
+      state.selected = key(moved);
+      await codes("list");
+      showToast(folder ? `${title(row)} moved to ${moved.place}.` : `${title(row)} moved to ${moved.place} with no folder.`);
+    };
+    submit.addEventListener("click", send);
+    list.addEventListener("keydown", (event) => {
+      const index = options.findIndex((node) => node.dataset.value === choice);
+      const to = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: options.length - 1 }[event.key];
+      if (to !== undefined) {
+        event.preventDefault();
+        pick(options[Math.max(0, Math.min(options.length - 1, to))].dataset.value);
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        send();
+      }
+    });
+    pick(current, false);
+    const node = h(
+      "div",
+      { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "move-title" },
+      titleBar("move-title", `Move ${title(row)}`, () => close()),
+      h("div", { class: "pctx" }, h("b", { text: title(row) }), `${row.account} · now in ${place(row)}`),
+      h("div", { class: "plabel", text: "Your vaults" }),
+      list,
+      error,
+      h("div", { class: "pfoot" }, submit, h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
+    );
+    return { node, focus: options.find((option) => option.dataset.value === current) };
+  });
+}
+
+function confirmDeleteForever(row, opener) {
+  if (!row?.trashed) return;
+  confirmDialog(opener, {
+    id: "forever-title",
+    title: `Delete ${title(row)} forever?`,
+    sentences: ["This can't be undone. Astra deletes the setup key from this vault."],
+    cancel: { label: "Cancel" },
+    confirm: {
+      label: "Delete forever",
+      danger: true,
+      run: async (close) => {
+        try {
+          await invoke("delete_forever", { entries: [ref(row)] });
+        } catch (error) {
+          close(false);
+          if (lost(error)) return;
+          return codes("list");
+        }
+        close(false);
+        state.selected = null;
+        await codes("list");
+        showToast(`${title(row)} deleted forever.`);
+      },
+    },
+  });
+}
+
+function openFolderForm(vault, folder, parent, opener) {
+  if (!vault) return;
+  openDialog(opener, (close) => {
+    const name = textField("Name", "folder-name", folder?.name ?? "", { "aria-describedby": "folder-error" });
+    const error = errorLine("folder-error", "");
+    const top = vault.folders.filter((candidate) => !candidate.parent);
+    let where = parent?.id ?? "";
+    const choices = [["", "Top level"], ...top.map((candidate) => [candidate.id, `Inside ${candidate.name}`])];
+    const radios =
+      folder || !top.length
+        ? null
+        : radioGroup(`Where in ${vault.name}`, choices, where, (value) => {
+            where = value;
+            for (const button of radios.buttons) {
+              const on = button.dataset.value === value;
+              button.setAttribute("aria-checked", String(on));
+              button.tabIndex = on ? 0 : -1;
+            }
+          });
+    const refuse = (words) => {
+      name.field.classList.add("bad");
+      name.input.setAttribute("aria-invalid", "true");
+      say(error, words);
+      name.input.focus();
+    };
+    const save = async () => {
+      const text = name.input.value.trim();
+      if (!text) return refuse("Give the folder a name.");
+      let created = null;
+      try {
+        if (folder) await invoke("rename_folder", { vault: vault.id, folder: folder.id, name: text });
+        else created = await invoke("create_folder", { vault: vault.id, name: text, parent: where || null });
+      } catch (code) {
+        if (lost(code)) return;
+        return refuse(
+          code === "invalidName"
+            ? "Astra can't keep this name. It is too long, or pasted text brought characters that don't show. Type the name again."
+            : "Astra couldn't save the folder. Nothing was changed.",
+        );
+      }
+      close(false);
+      if (created) state.filter = { kind: "folder", vault: vault.id, folder: created };
+      state.query = "";
+      state.selected = null;
+      await codes();
+      const inside = top.find((candidate) => candidate.id === where);
+      showToast(folder ? `${folder.name} renamed to ${text}.` : `${text} added to ${inside ? `${vault.name} › ${inside.name}` : vault.name}.`);
+    };
+    const node = h(
+      "div",
+      { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "folder-title" },
+      titleBar("folder-title", folder ? "Rename folder" : "New folder", () => close()),
+      h(
+        "div",
+        { class: "pbody" },
+        name.label,
+        name.field,
+        error,
+        radios ? h("span", { class: "flabel", text: `Where in ${vault.name}` }) : null,
+        radios?.group,
+        radios ? h("span", { class: "help", text: "A folder can sit inside one other folder, no deeper." }) : null,
+      ),
+      h("div", { class: "pfoot" }, h("button", { type: "button", onclick: save }, kbd("Enter"), folder ? "Save" : "Create folder"), h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
+    );
+    node.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && event.target.tagName !== "BUTTON") {
+        event.preventDefault();
+        save();
+      }
+    });
+    if (folder) requestAnimationFrame(() => name.input.select());
+    return { node, focus: name.input };
+  });
+}
+
+function confirmDeleteFolder(vault, folder, opener) {
+  if (!vault || !folder) return;
+  const children = vault.folders.filter((candidate) => candidate.parent === folder.id);
+  const count = folder.count + folder.inTrash;
+  const sentences = [
+    count ? `Its ${count} ${count === 1 ? "account stays" : "accounts stay"} in ${vault.name} with no folder.` : null,
+    children.length === 1 ? `The folder inside it, ${children[0].name}, moves to the top level.` : null,
+    children.length > 1 ? `The folders inside it, ${AND.format(children.map((child) => child.name))}, move to the top level.` : null,
+    "Nothing goes to Trash.",
+  ].filter(Boolean);
+  confirmDialog(opener, {
+    id: "folder-delete-title",
+    title: `Delete ${folder.name}?`,
+    sentences: [sentences.join(" ")],
+    cancel: { label: "Cancel" },
+    confirm: {
+      label: "Delete folder",
+      danger: true,
+      run: async (close) => {
+        try {
+          await invoke("delete_folder", { vault: vault.id, folder: folder.id });
+        } catch (error) {
+          close(false);
+          if (lost(error)) return;
+          return codes();
+        }
+        close(false);
+        if (state.filter.folder === folder.id || children.some((child) => child.id === state.filter.folder)) {
+          state.filter = { kind: "vault", vault: vault.id };
+        }
+        state.selected = null;
+        await codes();
+        showToast(count ? `${folder.name} deleted. Its ${count} ${count === 1 ? "account is" : "accounts are"} in ${vault.name} with no folder.` : `${folder.name} deleted.`);
+      },
+    },
+  });
+}
+
+function openForgot(opener) {
+  openDialog(opener, (close) => {
+    const key = recoveryKeyField("forgot-key", "forgot-help forgot-error");
+    const error = errorLine("forgot-error", "");
+    const submit = h("button", { type: "button" }, kbd("Enter"), "Use your Recovery Key");
+    let done = null;
+    const run = async () => {
+      if (done || !key.input.value.trim()) return key.input.focus();
+      done = busy(submit);
+      submit.disabled = true;
+      state.screen = "unlocking";
+      try {
+        state.protection = await invoke("unlock_with_recovery_key", { recoveryKey: key.input.value });
+      } catch (code) {
+        done();
+        done = null;
+        submit.disabled = false;
+        state.screen = "unlock";
+        if (code === "locked") {
+          close(false);
+          return route();
+        }
+        say(error, unlockErrors.words(code));
+        key.bad(true);
+        return key.input.focus();
+      }
+      close(false);
+      await route();
+      openNewPassword();
+    };
+    key.input.addEventListener("input", () => {
+      key.bad(false);
+      say(error, null);
+    });
+    submit.addEventListener("click", run);
+    key.input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        run();
+      }
+    });
+    const node = h(
+      "div",
+      { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "forgot-title" },
+      titleBar("forgot-title", "Astra can't reset your master password", () => close()),
+      h(
+        "div",
+        { class: "pbody" },
+        h("p", { text: "Nobody can, Scala Studios included." }),
+        h("p", { text: "Your Recovery Key opens the vault on this computer. Then you set a new master password." }),
+        key.label,
+        key.box,
+        key.field,
+        error,
+        h("span", { class: "help", id: "forgot-help", text: "Capitals, spaces and hyphens don't matter. Astra reads I and L as 1, and O as 0." }),
+        h("p", { text: "Without your master password or your Recovery Key, Astra can't open this vault. Scala Studios can't either." }),
+      ),
+      h("div", { class: "pfoot" }, submit, h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
+    );
+    return { node, focus: key.input, cleanup: () => key.clear() };
+  });
+}
+
+const UNCHANGED = "Your master password wasn't changed. To set a new one, lock Astra and use your Recovery Key again.";
+
+function openNewPassword() {
+  openDialog(document.activeElement, (close) => {
+    const first = passwordField("New master password", "new-password");
+    const again = passwordField("Type it again", "new-again");
+    const meter = strengthMeter();
+    const weak = errorLine("new-weak", "Too weak to protect your vault. Make it longer, or use a few unrelated words.");
+    const mismatch = errorLine("new-mismatch", "These don't match. Type the same password in both fields.");
+    const error = errorLine("new-error", "");
+    first.input.setAttribute("aria-describedby", "new-weak");
+    again.input.setAttribute("aria-describedby", "new-mismatch new-limit");
+    let strength = "weak";
+    let working = false;
+    const check = async () => {
+      strength = first.input.value ? await invoke("password_strength", { password: first.input.value }) : "weak";
+      meter.paint(first.input.value ? strength : null);
+      const isWeak = first.input.value.length > 0 && strength === "weak";
+      weak.hidden = !isWeak;
+      first.field.classList.toggle("bad", isWeak);
+      first.input.setAttribute("aria-invalid", String(isWeak));
+      const differs = again.input.value.length > 0 && again.input.value !== first.input.value;
+      mismatch.hidden = !differs;
+      again.field.classList.toggle("bad", differs);
+      again.input.setAttribute("aria-invalid", String(differs));
+    };
+    first.input.addEventListener("input", check);
+    again.input.addEventListener("input", check);
+    const tell = (text) => (main ? showToast(text) : announce(text));
+    const cancel = () => {
+      if (working) return;
+      close();
+      invoke("end_replacement").catch(() => {});
+      tell(UNCHANGED);
+    };
+    const save = async () => {
+      if (working) return;
+      await check();
+      if (strength === "weak" || first.input.value !== again.input.value) return first.input.focus();
+      working = true;
+      try {
+        await invoke("replace_master_password", { password: first.input.value });
+      } catch (code) {
+        working = false;
+        if (lost(code)) return;
+        return say(error, code === "weakPassword" ? unlockErrors.words(code) : UNCHANGED);
+      }
+      close();
+      await refreshStatus();
+      tell("Master password changed. The old one no longer opens Astra. Your Recovery Key stays the same.");
+    };
+    const node = h(
+      "div",
+      { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "new-title" },
+      titleBar("new-title", "Set a new master password", cancel),
+      h(
+        "div",
+        { class: "pbody" },
+        h("p", { text: "You unlocked with your Recovery Key, so Astra doesn't ask for the old one." }),
+        first.label,
+        first.field,
+        meter.node,
+        weak,
+        again.label,
+        again.field,
+        mismatch,
+        h("span", { class: "help", id: "new-limit", text: "Set it before Astra locks, and within 5 minutes. If you cancel, your old master password stays, and changing it takes your Recovery Key again." }),
+        error,
+      ),
+      h("div", { class: "pfoot" }, h("button", { type: "button", onclick: save }, kbd("Enter"), "Set master password"), h("span", { class: "grow" }), h("button", { type: "button", onclick: cancel }, "Cancel", kbd("Esc"))),
+    );
+    node.cancel = cancel;
+    node.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && event.target.tagName !== "BUTTON") {
+        event.preventDefault();
+        save();
+      }
+    });
+    return {
+      node,
+      focus: first.input,
+      cleanup: () => {
+        first.input.value = "";
+        again.input.value = "";
+      },
+    };
+  });
+}
+
 function confirmTrash(row, opener) {
   if (!row || row.trashed) return;
   const service = row.issuer || title(row);
@@ -1173,6 +1755,8 @@ async function openSettings(pane = state.pane) {
   state.pane = pane;
   state.settings = await invoke("settings");
   state.shortcut = await invoke("shortcut");
+  state.version ??= await invoke("version");
+  closeMenu(false);
   await refreshStatus();
   board.stop();
   const category = (id, iconName, label) => {
@@ -1249,8 +1833,7 @@ function securityPane() {
 
 function openSetPassword(opener) {
   openDialog(opener, (close) => {
-    const recovery = textField("Recovery Key", "set-recovery", "", { "aria-describedby": "set-recovery-help set-error" });
-    recovery.field.classList.add("keyf");
+    const recovery = recoveryKeyField("set-recovery", "set-recovery-help set-error");
     const first = passwordField("Master password", "set-password");
     const again = passwordField("Type it again", "set-again");
     const meter = strengthMeter();
@@ -1271,7 +1854,7 @@ function openSetPassword(opener) {
       }
       first.input.value = "";
       again.input.value = "";
-      recovery.input.value = "";
+      recovery.clear();
       close(false);
       await openSettings("security");
     };
@@ -1284,6 +1867,7 @@ function openSetPassword(opener) {
         { class: "pbody" },
         h("p", { text: "With one, Astra asks for it every time you unlock on this computer. Nobody can reset it, not Astra and not Scala Studios." }),
         recovery.label,
+        recovery.box,
         recovery.field,
         h("span", { class: "help", id: "set-recovery-help", text: "Astra asks for your Recovery Key to check it's you." }),
         first.label,
@@ -1301,7 +1885,15 @@ function openSetPassword(opener) {
         save();
       }
     });
-    return { node, focus: recovery.input };
+    return {
+      node,
+      focus: recovery.input,
+      cleanup: () => {
+        recovery.clear();
+        first.input.value = "";
+        again.input.value = "";
+      },
+    };
   });
 }
 
@@ -1363,6 +1955,13 @@ function appPane() {
         ),
     h("h3", { class: "slabel", text: "This computer" }),
     h("dl", { class: "meta w" }, h("div", {}, h("dt", {}, "Quit Astra", h("small", { text: "Stops quick search until you open Astra again." })), h("dd", {}, h("span"), quit))),
+    h("h3", { class: "slabel", text: "About" }),
+    h(
+      "dl",
+      { class: "meta w" },
+      h("div", {}, h("dt", { text: "Version" }), h("dd", { text: state.version })),
+      h("div", {}, h("dt", { text: "Report a security problem" }), h("dd", { text: "security@scala.gg" })),
+    ),
   ];
 }
 
@@ -1425,13 +2024,108 @@ function cyclePane(backwards) {
   target.focus();
 }
 
+const KEY_NAMES = { ArrowUp: "↑", ArrowDown: "↓", Escape: "Esc" };
+
+function chord(event) {
+  const base = KEY_NAMES[event.key] ?? (event.key.length === 1 ? event.key.toUpperCase() : event.key);
+  const shift = event.shiftKey && !(event.key.length === 1 && !/\p{L}/u.test(event.key));
+  return [event.ctrlKey && "Ctrl", event.altKey && "Alt", shift && "Shift", base].filter(Boolean).join(" ");
+}
+
+function menuKey() {
+  const focused = document.activeElement;
+  if (focused?.openMenu) return focused.openMenu();
+  if (main) rowMenu(selectedRow(), focused);
+}
+
+const UNLOCKED_KEYS = {
+  "Ctrl L": () => invoke("lock"),
+  "Ctrl ,": () => openSettings(),
+  "Ctrl /": () => openShortcuts(document.activeElement),
+};
+
+const LIST_KEYS = {
+  "Ctrl K": () => {
+    main.search.focus();
+    main.search.select();
+  },
+  "Ctrl N": () => state.filter.kind !== "trash" && openAdd(document.activeElement),
+  "Ctrl D": () => toggleFavourite(selectedRow()),
+  F2: () => (document.activeElement?.folderKeys ? document.activeElement.folderKeys.F2() : openEdit(selectedRow(), document.activeElement)),
+  "Ctrl Shift M": () => openMove(selectedRow(), document.activeElement),
+  "Alt ↑": () => reorder(selectedRow(), "up"),
+  "Alt ↓": () => reorder(selectedRow(), "down"),
+  "Shift F10": menuKey,
+  ContextMenu: menuKey,
+  Delete: (typing) => {
+    if (typing) return false;
+    if (document.activeElement?.folderKeys) return document.activeElement.folderKeys.Delete();
+    confirmTrash(selectedRow(), document.activeElement);
+  },
+};
+
+const ELSEWHERE_KEYS = ["↑", "↓", "Enter", "Esc", "F6", "Ctrl Q"];
+
+const SHORTCUTS = [
+  [
+    ["Find and copy", [["Focus search", ["Ctrl K"]], ["Move through the list", ["↑", "↓"]], ["Copy the selected code", ["Enter"]], ["Clear search, close a dialog", ["Esc"]]]],
+    ["Astra", [["Next pane", ["F6"]], ["Settings", ["Ctrl ,"]], ["Lock the vault", ["Ctrl L"]], ["Show this list", ["Ctrl /"]], ["Quit Astra", ["Ctrl Q"]]]],
+  ],
+  [
+    [
+      "Accounts",
+      [
+        ["Add account", ["Ctrl N"]],
+        ["Add to or remove from Favourites", ["Ctrl D"]],
+        ["Edit", ["F2"]],
+        ["Move to a folder or vault", ["Ctrl Shift M"]],
+        ["Move up or down", ["Alt ↑", "Alt ↓"]],
+        ["Move to Trash", ["Delete"]],
+        ["Open the row menu", ["Shift F10"]],
+      ],
+    ],
+  ],
+];
+
+function works(keys) {
+  return keys.every((name) => name in UNLOCKED_KEYS || name in LIST_KEYS || ELSEWHERE_KEYS.includes(name));
+}
+
+function openShortcuts(opener) {
+  openDialog(opener, (close) => {
+    const quick = state.shortcut?.portal && state.shortcut.keys;
+    const columns = SHORTCUTS.map((groups, index) =>
+      h(
+        "div",
+        { class: "facts" },
+        groups.map(([heading, rows]) => [
+          h("h3", { class: "lab", text: heading }),
+          rows.filter(([, keys]) => works(keys)).map(([label, keys]) => h("div", {}, label, h("span", {}, keys.map((name) => h("kbd", { class: "kbd", text: name }))))),
+        ]),
+        index === SHORTCUTS.length - 1
+          ? [h("h3", { class: "lab", text: "From anywhere" }), h("div", {}, "Quick search", quick ? h("span", {}, h("kbd", { class: "kbd", text: quick })) : h("small", { text: "Set in your desktop's settings" }))]
+          : null,
+      ),
+    );
+    const node = h(
+      "div",
+      { class: "pop wide", role: "dialog", "aria-modal": "true", "aria-labelledby": "keys-title" },
+      titleBar("keys-title", "Keyboard shortcuts", () => close()),
+      h("div", { class: "pbody" }, h("div", { class: "two keys" }, columns)),
+      h("div", { class: "pfoot" }, h("span"), h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Close", kbd("Esc"))),
+    );
+    return { node, focus: node.querySelector(".pfoot button") };
+  });
+}
+
 function onKey(event) {
-  const ctrl = event.ctrlKey && !event.altKey && !event.metaKey;
-  if (ctrl && event.key.toLowerCase() === "q") {
+  const name = chord(event);
+  if (name === "Ctrl Q") {
     event.preventDefault();
     invoke("quit");
     return;
   }
+  if (menu) return;
   if (event.key === "Escape" && dialog) {
     event.preventDefault();
     const cancel = dialog.scrim.firstChild.cancel;
@@ -1447,33 +2141,12 @@ function onKey(event) {
     return cyclePane(event.shiftKey);
   }
   if (!unlocked) return;
-  if (ctrl && event.key.toLowerCase() === "l") {
-    event.preventDefault();
-    invoke("lock");
-  } else if (ctrl && event.key === ",") {
-    event.preventDefault();
-    openSettings();
+  const run = UNLOCKED_KEYS[name] ?? (main ? LIST_KEYS[name] : null);
+  if (run) {
+    if (run(typing) !== false) event.preventDefault();
   } else if (event.key === "Escape" && state.view === "settings") {
     event.preventDefault();
     codes();
-  } else if (!main) {
-    return;
-  } else if (ctrl && event.key.toLowerCase() === "k") {
-    event.preventDefault();
-    main.search.focus();
-    main.search.select();
-  } else if (ctrl && event.key.toLowerCase() === "n") {
-    event.preventDefault();
-    if (state.filter.kind !== "trash") openAdd(document.activeElement);
-  } else if (ctrl && event.key.toLowerCase() === "d") {
-    event.preventDefault();
-    toggleFavourite(selectedRow());
-  } else if (event.key === "F2") {
-    event.preventDefault();
-    openEdit(selectedRow(), document.activeElement);
-  } else if (event.key === "Delete" && !typing) {
-    event.preventDefault();
-    confirmTrash(selectedRow(), document.activeElement);
   }
 }
 

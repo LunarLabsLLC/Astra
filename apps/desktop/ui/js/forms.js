@@ -16,6 +16,33 @@ export function passwordField(labelText, id) {
   };
 }
 
+export function recoveryKeyField(id, describedBy) {
+  const input = h("input", { id, type: "text", spellcheck: "false", autocomplete: "off", "aria-describedby": describedBy });
+  const groups = Array.from({ length: 14 }, () => h("span"));
+  const box = h("div", { class: "rkey entry", "aria-hidden": "true", onclick: () => input.focus() }, groups);
+  const field = h("div", { class: "dfield keyf" }, icon("i-key"), input);
+  const paint = () => {
+    const text = input.value.toUpperCase().replace(/[\s-]/g, "");
+    groups.forEach((group, index) => (group.textContent = text.slice(index * 4, index * 4 + 4)));
+  };
+  input.addEventListener("input", paint);
+  return {
+    input,
+    box,
+    field,
+    label: h("label", { class: "flabel", for: id, text: "Recovery Key" }),
+    bad(on) {
+      box.classList.toggle("bad", on);
+      field.classList.toggle("bad", on);
+      input.setAttribute("aria-invalid", String(on));
+    },
+    clear() {
+      input.value = "";
+      paint();
+    },
+  };
+}
+
 const LEVELS = { weak: [1, "Weak"], fair: [2, "Fair"], strong: [3, "Strong"], veryStrong: [4, "Very strong"] };
 
 export function strengthMeter() {

@@ -27,6 +27,7 @@ pub struct FolderView {
     pub name: String,
     pub parent: Option<String>,
     pub count: usize,
+    pub in_trash: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -64,6 +65,7 @@ pub struct EntryRow {
     pub digits: u8,
     pub algorithm: &'static str,
     pub trashed: bool,
+    pub trashed_at: Option<u64>,
     pub different_key: bool,
     pub added: u64,
 }
@@ -128,6 +130,13 @@ pub struct Place {
     pub id: String,
     pub in_trash: bool,
     pub place: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Direction {
+    Up,
+    Down,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
