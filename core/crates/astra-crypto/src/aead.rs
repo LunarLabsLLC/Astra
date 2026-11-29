@@ -40,7 +40,7 @@ pub fn encrypt(
     aad: &[u8],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-    cipher(key)
+    cipher(key)?
         .encrypt(
             &XNonce::from(nonce.0),
             Payload {
@@ -57,7 +57,7 @@ pub fn decrypt(
     aad: &[u8],
     ciphertext: &[u8],
 ) -> Result<Plaintext, CryptoError> {
-    cipher(key)
+    cipher(key)?
         .decrypt(
             &XNonce::from(nonce.0),
             Payload {
@@ -69,8 +69,11 @@ pub fn decrypt(
         .map_err(|_| CryptoError::Decrypt)
 }
 
-fn cipher(key: &SubKey) -> XChaCha20Poly1305 {
-    XChaCha20Poly1305::new(&(*key.expose()).into())
+fn cipher(key: &SubKey) -> Result<XChaCha20Poly1305, CryptoError> {
+    if !key.purpose().is_encryption() {
+        return Err(CryptoError::WrongPurpose);
+    }
+    Ok(XChaCha20Poly1305::new(key.expose().into()))
 }
 
 #[cfg(test)]
@@ -108,6 +111,34 @@ mod tests {
             decrypt(&key(), &nonce, b"aad", &tampered).err(),
             Some(CryptoError::Decrypt)
         );
+    }
+
+    #[test]
+    fn only_encryption_purposes_reach_the_cipher() {
+        let root = SymmetricKey::from_bytes([9; 32]);
+        let nonce = Nonce::generate().unwrap();
+        for purpose in Purpose::ALL {
+            let key = root.derive(purpose);
+            let sealed = encrypt(&key, &nonce, b"aad", b"record");
+            if purpose.is_encryption() {
+                let ciphertext = sealed.unwrap();
+                assert_eq!(
+                    decrypt(&key, &nonce, b"aad", &ciphertext)
+                        .unwrap()
+                        .as_bytes(),
+                    b"record"
+                );
+            } else {
+                assert_eq!(sealed.err(), Some(CryptoError::WrongPurpose), "{purpose:?}");
+                assert_eq!(
+                    decrypt(&key, &nonce, b"aad", &[0; 32]).err(),
+                    Some(CryptoError::WrongPurpose),
+                    "{purpose:?}"
+                );
+            }
+        }
+        assert!(!Purpose::RecoverySign.is_encryption());
+        assert!(!Purpose::RecoverySeal.is_encryption());
     }
 
     #[test]

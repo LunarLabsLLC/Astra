@@ -1,4 +1,4 @@
-use astra_crypto::{CryptoError, NONCE_LEN, Nonce, Plaintext, SubKey, Suite, TAG_LEN};
+use astra_crypto::{CryptoError, NONCE_LEN, Nonce, Plaintext, Purpose, SubKey, Suite, TAG_LEN};
 use ciborium::Value;
 
 pub const FORMAT_VERSION: u64 = 1;
@@ -40,6 +40,8 @@ pub enum EnvelopeError {
     UnsupportedVersion,
     #[error("unsupported cryptographic suite")]
     UnsupportedSuite,
+    #[error("the key is not a record key")]
+    WrongPurpose,
     #[error(transparent)]
     Crypto(#[from] CryptoError),
 }
@@ -69,6 +71,7 @@ impl Envelope {
         nonce: Nonce,
         plaintext: &[u8],
     ) -> Result<Self, EnvelopeError> {
+        require_record_key(key)?;
         if plaintext.len() > MAX_ENVELOPE_LEN {
             return Err(EnvelopeError::TooLarge);
         }
@@ -87,6 +90,7 @@ impl Envelope {
     }
 
     pub fn open(&self, key: &SubKey, context: &RecordContext) -> Result<Plaintext, EnvelopeError> {
+        require_record_key(key)?;
         Ok(astra_crypto::decrypt(
             key,
             &self.nonce,
@@ -149,6 +153,14 @@ impl Envelope {
             return Err(EnvelopeError::NonCanonical);
         }
         Ok(envelope)
+    }
+}
+
+fn require_record_key(key: &SubKey) -> Result<(), EnvelopeError> {
+    if key.purpose() == Purpose::Item {
+        Ok(())
+    } else {
+        Err(EnvelopeError::WrongPurpose)
     }
 }
 
@@ -260,6 +272,7 @@ mod tests {
             EnvelopeError::NonCanonical => "non_canonical",
             EnvelopeError::UnsupportedVersion => "unsupported_version",
             EnvelopeError::UnsupportedSuite => "unsupported_suite",
+            EnvelopeError::WrongPurpose => "wrong_purpose",
             EnvelopeError::Crypto(_) => "crypto",
         }
     }
@@ -365,6 +378,34 @@ mod tests {
             Envelope::seal(&key, kid, &context, &vec![0; MAX_ENVELOPE_LEN + 1]).err(),
             Some(EnvelopeError::TooLarge)
         );
+    }
+
+    #[test]
+    fn only_item_keys_seal_or_open_records() {
+        let root = SymmetricKey::generate().unwrap();
+        let context = RecordContext {
+            vault_id: VaultId([1; ID_LEN]),
+            item_id: ItemId([2; ID_LEN]),
+            item_version: 1,
+        };
+        let kid = KeyId([3; ID_LEN]);
+        let sealed = Envelope::seal(&root.derive(Purpose::Item), kid, &context, b"record").unwrap();
+        for purpose in Purpose::ALL
+            .into_iter()
+            .filter(|purpose| *purpose != Purpose::Item)
+        {
+            let key = root.derive(purpose);
+            assert_eq!(
+                Envelope::seal(&key, kid, &context, b"record").err(),
+                Some(EnvelopeError::WrongPurpose),
+                "{purpose:?}"
+            );
+            assert_eq!(
+                sealed.open(&key, &context).err(),
+                Some(EnvelopeError::WrongPurpose),
+                "{purpose:?}"
+            );
+        }
     }
 
     #[test]

@@ -1,8 +1,22 @@
-use astra_crypto::{Plaintext, SubKey, SymmetricKey};
+use astra_crypto::{Plaintext, RecoveryId, SubKey, SymmetricKey};
 
 static_assertions::assert_not_impl_any!(SymmetricKey: std::fmt::Debug, std::fmt::Display, Clone);
 static_assertions::assert_not_impl_any!(SubKey: std::fmt::Debug, std::fmt::Display, Clone);
 static_assertions::assert_not_impl_any!(Plaintext: std::fmt::Debug, std::fmt::Display, Clone);
+static_assertions::assert_not_impl_any!(RecoveryId: std::fmt::Debug, std::fmt::Display);
+
+#[test]
+fn recovery_id_is_its_own_type_and_label() {
+    use astra_crypto::{Purpose, RECOVERY_ID_LABEL};
+    let root = SymmetricKey::from_bytes([5; 32]);
+    assert!(root.recovery_id() == root.recovery_id());
+    assert!(root.recovery_id() != SymmetricKey::from_bytes([6; 32]).recovery_id());
+    assert!(
+        Purpose::ALL
+            .iter()
+            .all(|purpose| purpose.label() != RECOVERY_ID_LABEL)
+    );
+}
 
 #[test]
 fn suite_ids_round_trip_and_unknown_ids_are_rejected() {

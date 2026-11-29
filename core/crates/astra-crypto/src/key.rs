@@ -6,6 +6,7 @@ use zeroize::Zeroizing;
 use crate::CryptoError;
 
 pub const KEY_LEN: usize = 32;
+pub const RECOVERY_ID_LABEL: &str = "astra/v1/recovery-id";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Purpose {
@@ -13,18 +14,16 @@ pub enum Purpose {
     VaultManifest,
     Backup,
     SecretPortal,
-    RecoveryId,
     RecoverySign,
     RecoverySeal,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::Item,
         Self::VaultManifest,
         Self::Backup,
         Self::SecretPortal,
-        Self::RecoveryId,
         Self::RecoverySign,
         Self::RecoverySeal,
     ];
@@ -35,10 +34,25 @@ impl Purpose {
             Self::VaultManifest => "astra/v1/vault-manifest",
             Self::Backup => "astra/v1/backup",
             Self::SecretPortal => "astra/v1/secret-portal",
-            Self::RecoveryId => "astra/v1/recovery-id",
             Self::RecoverySign => "astra/v1/recovery-sign",
             Self::RecoverySeal => "astra/v1/recovery-seal",
         }
+    }
+
+    pub const fn is_encryption(self) -> bool {
+        matches!(
+            self,
+            Self::Item | Self::VaultManifest | Self::Backup | Self::SecretPortal
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RecoveryId([u8; KEY_LEN]);
+
+impl RecoveryId {
+    pub const fn as_bytes(&self) -> &[u8; KEY_LEN] {
+        &self.0
     }
 }
 
@@ -64,14 +78,21 @@ impl SymmetricKey {
     }
 
     pub fn derive(&self, purpose: Purpose) -> SubKey {
-        let mut output = Zeroizing::new([0u8; KEY_LEN]);
+        let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
+        self.expand(purpose.label(), &mut bytes);
+        SubKey { bytes, purpose }
+    }
+
+    pub fn recovery_id(&self) -> RecoveryId {
+        let mut bytes = [0u8; KEY_LEN];
+        self.expand(RECOVERY_ID_LABEL, &mut bytes);
+        RecoveryId(bytes)
+    }
+
+    fn expand(&self, label: &str, output: &mut [u8; KEY_LEN]) {
         Hkdf::<Sha256>::new(None, self.0.as_slice())
-            .expand(purpose.label().as_bytes(), output.as_mut_slice())
+            .expand(label.as_bytes(), output)
             .expect("32 bytes is a valid HKDF-SHA-256 output length");
-        SubKey {
-            bytes: output,
-            purpose,
-        }
     }
 }
 
@@ -114,12 +135,23 @@ mod tests {
         .unwrap();
         let root =
             SymmetricKey::from_bytes(hex::decode(&vectors.ikm_hex).unwrap().try_into().unwrap());
-        assert_eq!(vectors.cases.len(), Purpose::ALL.len());
-        for (purpose, case) in Purpose::ALL.into_iter().zip(&vectors.cases) {
-            assert_eq!(purpose.label(), case.label);
-            let subkey = root.derive(purpose);
-            assert_eq!(subkey.purpose(), purpose);
-            assert_eq!(hex::encode(subkey.expose()), case.okm_hex, "{}", case.label);
+        assert_eq!(vectors.cases.len(), Purpose::ALL.len() + 1);
+        for case in &vectors.cases {
+            let output = match Purpose::ALL
+                .into_iter()
+                .find(|purpose| purpose.label() == case.label)
+            {
+                Some(purpose) => {
+                    let subkey = root.derive(purpose);
+                    assert_eq!(subkey.purpose(), purpose);
+                    *subkey.expose()
+                }
+                None => {
+                    assert_eq!(case.label, RECOVERY_ID_LABEL);
+                    *root.recovery_id().as_bytes()
+                }
+            };
+            assert_eq!(hex::encode(output), case.okm_hex, "{}", case.label);
         }
     }
 
