@@ -1,0 +1,91 @@
+# b3_prompts
+23:39:10.153 use with no recent authentication: per-use: javax.crypto.IllegalBlockSizeException(null) <- android.security.KeyStoreException(Key user not authenticated (internal Keystore code: -26 message: system/security/keystore2/src/operation.rs:835: KeystoreOperation::update
+23:39:10.153 
+23:39:10.153 Caused by:
+23:39:10.153     0: system/security/keystore2/src/operation.rs:385: Trying to get auth tokens.
+23:39:10.153     1: In AuthInfo::get_auth_tokens.
+23:39:10.153     2: system/security/keystore2/src/enforcements.rs:100: No operation auth token received.
+23:39:10.153     3: Error::Km(r#KEY_USER_NOT_AUTHENTICATED)))
+23:39:10.155 use with no recent authentication: per-use-keep: javax.crypto.IllegalBlockSizeException(null) <- android.security.KeyStoreException(Key user not authenticated (internal Keystore code: -26 message: system/security/keystore2/src/operation.rs:835: KeystoreOperation::update
+23:39:10.155 
+23:39:10.155 Caused by:
+23:39:10.155     0: system/security/keystore2/src/operation.rs:385: Trying to get auth tokens.
+23:39:10.155     1: In AuthInfo::get_auth_tokens.
+23:39:10.155     2: system/security/keystore2/src/enforcements.rs:100: No operation auth token received.
+23:39:10.155     3: Error::Km(r#KEY_USER_NOT_AUTHENTICATED)))
+23:39:10.224 use with no recent authentication: timed: android.security.keystore.UserNotAuthenticatedException(User not authenticated)
+23:39:10.226 use with no recent authentication: credential-only: javax.crypto.IllegalBlockSizeException(null) <- android.security.KeyStoreException(Key user not authenticated (internal Keystore code: -26 message: system/security/keystore2/src/operation.rs:835: KeystoreOperation::update
+23:39:10.226 
+23:39:10.226 Caused by:
+23:39:10.226     0: system/security/keystore2/src/operation.rs:385: Trying to get auth tokens.
+23:39:10.226     1: In AuthInfo::get_auth_tokens.
+23:39:10.226     2: system/security/keystore2/src/enforcements.rs:100: No operation auth token received.
+23:39:10.226     3: Error::Km(r#KEY_USER_NOT_AUTHENTICATED)))
+23:39:10.227 use with no recent authentication: biometric-only: java.lang.IllegalStateException(no key biometric-only)
+23:39:10.227 use with no recent authentication: legacy-timed: android.security.keystore.UserNotAuthenticatedException(User not authenticated)
+23:39:10.228 use with no recent authentication: legacy-per-use: java.lang.IllegalStateException(no key legacy-per-use)
+23:39:14.198 prompt 1 authenticators=32783 crypto=true: succeeded type=1
+23:39:14.211 one CryptoObject, two ciphers: ok prompt=succeeded type=1; cipher1=48; cipher2=javax.crypto.IllegalBlockSizeException(null) <- android.security.KeyStoreException(Key user not authenticated (internal Keystore code: -26 message: system/security/keystore2/src/operation.rs:835: KeystoreOperation::update
+23:39:14.211 
+23:39:14.211 Caused by:
+23:39:14.211     0: system/security/keystore2/src/operation.rs:385: Trying to get auth tokens.
+23:39:14.211     1: In AuthInfo::get_auth_tokens.
+23:39:14.211     2: system/security/keystore2/src/enforcements.rs:100: No operation auth token received.
+23:39:14.211     3: Error::Km(r#KEY_USER_NOT_AUTHENTICATED))); cipher3=javax.crypto.IllegalBlockSizeException(null) <- android.security.KeyStoreException(Key user not authenticated (internal Keystore code: -26 message: system/security/keystore2/src/operation.rs:835: KeystoreOperation::update
+23:39:14.211 
+23:39:14.211 Caused by:
+23:39:14.211     0: system/security/keystore2/src/operation.rs:385: Trying to get auth tokens.
+23:39:14.211     1: In AuthInfo::get_auth_tokens.
+23:39:14.211     2: system/security/keystore2/src/enforcements.rs:100: No operation auth token received.
+23:39:14.211     3: Error::Km(r#KEY_USER_NOT_AUTHENTICATED)))
+23:39:14.253 prompt 2 authenticators=15 crypto=false: error 11 No fingerprints enrolled
+23:39:14.253 prompt with BIOMETRIC_STRONG only, no biometric enrolled: ok error 11 No fingerprints enrolled
+23:39:17.282 prompt 3 authenticators=32768 crypto=true: succeeded type=1
+23:39:17.284 CryptoObject on a credential-only key, DEVICE_CREDENTIAL prompt: ok prompt=succeeded type=1 doFinal=48
+23:39:20.369 prompt 4 authenticators=32783 crypto=true: succeeded type=1
+23:39:23.355 prompt 5 authenticators=32783 crypto=true: succeeded type=1
+23:39:26.367 prompt 6 authenticators=32783 crypto=true: succeeded type=1
+23:39:29.370 prompt 7 authenticators=32783 crypto=true: succeeded type=1
+23:39:29.403 per-use-keep create: ok wraps=2 unwraps=2 prompts=4 ms=12079 keyError=null
+23:39:29.420 per-use-keep add: ok wraps=0 unwraps=0 prompts=0 ms=2 keyError=null
+23:39:29.422 per-use-keep deviceProtection=SOFTWARE
+23:39:32.436 prompt 8 authenticators=32783 crypto=true: succeeded type=1
+23:39:35.448 prompt 9 authenticators=32783 crypto=true: succeeded type=1
+23:39:35.455 per-use-keep deviceProtection=SOFTWARE needsDeviceEnrolment=false
+23:39:35.455 per-use-keep unlock: ok wraps=0 unwraps=2 prompts=2 ms=6033 keyError=null
+23:39:38.458 prompt 10 authenticators=32783 crypto=true: succeeded type=1
+23:39:41.474 prompt 11 authenticators=32783 crypto=true: succeeded type=1
+23:39:44.482 prompt 12 authenticators=32783 crypto=true: succeeded type=1
+23:39:47.483 prompt 13 authenticators=32783 crypto=true: succeeded type=1
+23:39:47.504 per-use create: ok wraps=2 unwraps=2 prompts=4 ms=12047 keyError=null
+23:39:47.506 per-use add: ok wraps=0 unwraps=0 prompts=0 ms=1 keyError=null
+23:39:47.507 per-use deviceProtection=SOFTWARE
+23:39:50.519 prompt 14 authenticators=32783 crypto=true: succeeded type=1
+23:39:53.548 prompt 15 authenticators=32783 crypto=true: succeeded type=1
+23:39:53.553 per-use deviceProtection=SOFTWARE needsDeviceEnrolment=false
+23:39:53.553 per-use unlock: ok wraps=0 unwraps=2 prompts=2 ms=6046 keyError=null
+23:39:56.643 prompt 16 authenticators=32768 crypto=true: succeeded type=1
+23:39:59.650 prompt 17 authenticators=32768 crypto=true: succeeded type=1
+23:40:02.654 prompt 18 authenticators=32768 crypto=true: succeeded type=1
+23:40:05.708 prompt 19 authenticators=32768 crypto=true: succeeded type=1
+23:40:05.758 credential-only create: ok wraps=2 unwraps=2 prompts=4 ms=12205 keyError=null
+23:40:05.770 credential-only add: ok wraps=0 unwraps=0 prompts=0 ms=1 keyError=null
+23:40:05.771 credential-only deviceProtection=SOFTWARE
+23:40:08.771 prompt 20 authenticators=32768 crypto=true: succeeded type=1
+23:40:11.770 prompt 21 authenticators=32768 crypto=true: succeeded type=1
+23:40:11.774 credential-only deviceProtection=SOFTWARE needsDeviceEnrolment=false
+23:40:11.774 credential-only unlock: ok wraps=0 unwraps=2 prompts=2 ms=6004 keyError=null
+23:40:14.769 prompt 22 authenticators=32783 crypto=false: succeeded type=1
+23:40:14.769 timed prompt without CryptoObject: succeeded type=1
+23:40:14.803 timed create: ok wraps=2 unwraps=2 prompts=0 ms=33 keyError=null
+23:40:14.805 timed add: ok wraps=0 unwraps=0 prompts=0 ms=1 keyError=null
+23:40:14.806 timed deviceProtection=SOFTWARE
+23:40:14.813 timed deviceProtection=SOFTWARE needsDeviceEnrolment=false
+23:40:14.813 timed unlock: ok wraps=0 unwraps=2 prompts=0 ms=6 keyError=null
+23:40:25.816 timed after 11 s unlock: gg.scala.astra.ffi.AstraException$DeviceKey(reason=gg.scala.astra.ffi.DeviceKeyException$Unavailable: ) wraps=0 unwraps=1 prompts=0 ms=3 keyError=android.security.keystore.UserNotAuthenticatedException(User not authenticated)
+23:40:28.903 prompt 23 authenticators=32783 crypto=false: succeeded type=1
+23:40:28.903 timed prompt again: succeeded type=1
+23:40:28.936 timed after a new prompt deviceProtection=SOFTWARE needsDeviceEnrolment=false
+23:40:28.937 timed after a new prompt unlock: ok wraps=0 unwraps=2 prompts=0 ms=34 keyError=null
+
+OK (1 test)

@@ -1,0 +1,32 @@
+# b2_afterKeyguardUnlock
+23:38:49.158 use right after keyguard PIN unlock, no prompt: per-use: javax.crypto.IllegalBlockSizeException(null) <- android.security.KeyStoreException(Key user not authenticated (internal Keystore code: -26 message: system/security/keystore2/src/operation.rs:835: KeystoreOperation::update
+23:38:49.158 
+23:38:49.158 Caused by:
+23:38:49.158     0: system/security/keystore2/src/operation.rs:385: Trying to get auth tokens.
+23:38:49.158     1: In AuthInfo::get_auth_tokens.
+23:38:49.158     2: system/security/keystore2/src/enforcements.rs:100: No operation auth token received.
+23:38:49.158     3: Error::Km(r#KEY_USER_NOT_AUTHENTICATED)))
+23:38:49.160 use right after keyguard PIN unlock, no prompt: per-use-keep: javax.crypto.IllegalBlockSizeException(null) <- android.security.KeyStoreException(Key user not authenticated (internal Keystore code: -26 message: system/security/keystore2/src/operation.rs:835: KeystoreOperation::update
+23:38:49.160 
+23:38:49.160 Caused by:
+23:38:49.160     0: system/security/keystore2/src/operation.rs:385: Trying to get auth tokens.
+23:38:49.160     1: In AuthInfo::get_auth_tokens.
+23:38:49.160     2: system/security/keystore2/src/enforcements.rs:100: No operation auth token received.
+23:38:49.160     3: Error::Km(r#KEY_USER_NOT_AUTHENTICATED)))
+23:38:49.163 use right after keyguard PIN unlock, no prompt: timed: ok doFinal 48 bytes
+23:38:49.165 use right after keyguard PIN unlock, no prompt: credential-only: javax.crypto.IllegalBlockSizeException(null) <- android.security.KeyStoreException(Key user not authenticated (internal Keystore code: -26 message: system/security/keystore2/src/operation.rs:835: KeystoreOperation::update
+23:38:49.165 
+23:38:49.165 Caused by:
+23:38:49.165     0: system/security/keystore2/src/operation.rs:385: Trying to get auth tokens.
+23:38:49.165     1: In AuthInfo::get_auth_tokens.
+23:38:49.165     2: system/security/keystore2/src/enforcements.rs:100: No operation auth token received.
+23:38:49.165     3: Error::Km(r#KEY_USER_NOT_AUTHENTICATED)))
+23:38:49.165 use right after keyguard PIN unlock, no prompt: biometric-only: java.lang.IllegalStateException(no key biometric-only)
+23:38:49.167 use right after keyguard PIN unlock, no prompt: legacy-timed: ok doFinal 48 bytes
+23:38:49.168 use right after keyguard PIN unlock, no prompt: legacy-per-use: java.lang.IllegalStateException(no key legacy-per-use)
+
+OK (1 test)
+
+# host steps before this phase
+23:38:44 adb shell input keyevent 26 (screen off, isKeyguardShowing=true, mDreamingLockscreen=true)
+23:38:47.734 adb shell input keyevent 224; wm dismiss-keyguard; input text 1234; input keyevent 66 (isKeyguardShowing=false)
