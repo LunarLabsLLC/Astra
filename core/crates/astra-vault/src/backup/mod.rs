@@ -7,7 +7,9 @@ use serde_bytes::{ByteArray, ByteBuf};
 use zeroize::Zeroizing;
 
 use crate::cbor::{SecretBytes, decode_canonical, encode, encode_secret};
-use crate::store::{Change, unix_now};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::store::{Change, next_position, unix_now};
 use crate::{
     Entry, FORMAT_VERSION, Folder, ID_LEN, ItemId, Match, PasswordSlot, PasswordTarget,
     RestoreReport, Vault, VaultError, VaultId, VaultKind, VaultStore, classify,
@@ -321,10 +323,10 @@ impl VaultStore {
     ) -> Result<RestoreReport, VaultError> {
         let mut report = RestoreReport::default();
         let mut changes = Vec::new();
-        let mut next_vault_order = self
-            .vaults()
-            .last()
-            .map_or(0, |(_, vault)| vault.order() + 1);
+        let mut next_vault_order = match self.vaults().last() {
+            Some((_, vault)) => next_position(vault.order())?,
+            None => 0,
+        };
         for backup in &contents.vaults {
             let target = if backup.id == contents.personal {
                 self.personal_vault()
@@ -338,35 +340,59 @@ impl VaultStore {
             if existing.is_none() {
                 let mut vault = backup.vault.clone();
                 vault.set_order(next_vault_order);
-                next_vault_order += 1;
+                next_vault_order = next_position(next_vault_order)?;
                 changes.push(Change::Vault(target, vault));
                 report.vaults_created += 1;
             }
-            for (id, folder) in &backup.folders {
-                if !existing.is_some_and(|state| state.folders.contains_key(id)) {
-                    changes.push(Change::Folder(target, *id, folder.clone()));
-                    report.folders_created += 1;
-                }
-            }
-            let mut present: Vec<(ItemId, &Entry)> = existing
+            let mut taken: BTreeSet<ItemId> = existing
                 .map(|state| {
                     state
                         .entries
-                        .iter()
-                        .map(|(id, sealed)| (*id, &sealed.value))
+                        .keys()
+                        .chain(state.folders.keys())
+                        .copied()
                         .collect()
                 })
                 .unwrap_or_default();
+            let mut parents: BTreeMap<ItemId, Option<ItemId>> = existing
+                .map(|state| {
+                    state
+                        .folders
+                        .iter()
+                        .map(|(id, sealed)| (*id, sealed.value.parent()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut restored = Vec::new();
+            for (id, folder) in &backup.folders {
+                if taken.insert(*id) {
+                    parents.insert(*id, folder.parent());
+                    restored.push((*id, folder));
+                }
+            }
+            for (id, folder) in restored {
+                if let Some(parent) = folder.parent() {
+                    match parents.get(&parent) {
+                        _ if parent == id => return Err(VaultError::FolderDepth),
+                        None => return Err(VaultError::NotFound),
+                        Some(Some(_)) => return Err(VaultError::FolderDepth),
+                        Some(None) => {}
+                    }
+                }
+                changes.push(Change::Folder(target, id, folder.clone()));
+                report.folders_created += 1;
+            }
+            let mut present: Vec<&Entry> = existing
+                .map(|state| state.entries.values().map(|sealed| &sealed.value).collect())
+                .unwrap_or_default();
             for (id, entry) in &backup.entries {
+                if !taken.insert(*id) {
+                    report.duplicates += 1;
+                    continue;
+                }
                 let verdict = present
                     .iter()
-                    .map(|(other, existing)| {
-                        if other == id {
-                            Match::Duplicate
-                        } else {
-                            classify(existing.otp(), entry.otp())
-                        }
-                    })
+                    .map(|existing| classify(existing.otp(), entry.otp()))
                     .max_by_key(|verdict| match verdict {
                         Match::Distinct => 0,
                         Match::PossibleSeedSwap => 1,
@@ -378,7 +404,7 @@ impl VaultStore {
                     Match::PossibleSeedSwap => report.seed_swaps += 1,
                     Match::Distinct => {
                         changes.push(Change::Entry(target, *id, Box::new(entry.duplicate()?)));
-                        present.push((*id, entry));
+                        present.push(entry);
                         report.added += 1;
                     }
                 }
@@ -772,5 +798,259 @@ mod restore_tests {
         assert!(snapshot(&reopened, target_personal) == expected);
         assert_eq!(reopened.favourites(), [(client, items[3].1)]);
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod review_regressions {
+    use super::*;
+    use crate::{AddOutcome, Protection, Unlock};
+    use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
+
+    fn otp(account: &str, secret: &[u8]) -> OtpUri {
+        OtpUri::new(
+            OtpKind::Totp {
+                period: Period::DEFAULT,
+            },
+            Secret::from_bytes(secret.to_vec()).unwrap(),
+            Algorithm::Sha1,
+            Digits::DEFAULT,
+            Some("GitHub".to_owned()),
+            account.to_owned(),
+        )
+        .unwrap()
+    }
+
+    struct Fixture {
+        directory: std::path::PathBuf,
+        path: std::path::PathBuf,
+        store: VaultStore,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    fn fixture() -> Fixture {
+        let directory = std::env::temp_dir().join(format!(
+            "astra-review-{}",
+            hex::encode(astra_crypto::random_bytes::<8>().unwrap())
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("vault.sqlite");
+        let store = VaultStore::create(
+            &path,
+            Protection::Password(b"pw", Argon2Profile::Constrained),
+        )
+        .unwrap();
+        Fixture {
+            directory,
+            path,
+            store,
+        }
+    }
+
+    fn added(outcome: AddOutcome) -> ItemId {
+        match outcome {
+            AddOutcome::Added(id) => id,
+            other => panic!("not added: {other:?}"),
+        }
+    }
+
+    fn personal_backup(
+        folders: Vec<(ItemId, Folder)>,
+        entries: Vec<(ItemId, Entry)>,
+    ) -> BackupContents {
+        BackupContents {
+            personal: VaultId([1; ID_LEN]),
+            vaults: vec![BackupVault {
+                id: VaultId([1; ID_LEN]),
+                vault: Vault::new(VaultKind::Personal, "Personal".to_owned(), 0).unwrap(),
+                folders,
+                entries,
+            }],
+        }
+    }
+
+    fn folder(name: &str, parent: Option<ItemId>) -> Folder {
+        Folder::new(name.to_owned(), parent, 0).unwrap()
+    }
+
+    #[test]
+    fn a_restored_folder_with_an_entry_id_leaves_the_entry_intact() {
+        let mut fixture = fixture();
+        let personal = fixture.store.personal_vault();
+        let item = added(
+            fixture
+                .store
+                .add_entry(personal, otp("luna", b"12345678901234567890"), false)
+                .unwrap(),
+        );
+        let report = fixture
+            .store
+            .restore_backup(&personal_backup(
+                vec![(item, folder("Harmless", None))],
+                Vec::new(),
+            ))
+            .unwrap();
+        assert_eq!(report, RestoreReport::default());
+        let reopened = VaultStore::unlock(&fixture.path, Unlock::Password(b"pw")).unwrap();
+        assert_eq!(reopened.entry(personal, item).unwrap().account(), "luna");
+        assert!(reopened.folders(personal).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_restored_entry_with_a_folder_id_is_skipped() {
+        let mut fixture = fixture();
+        let personal = fixture.store.personal_vault();
+        let existing = fixture.store.create_folder(personal, "Work", None).unwrap();
+        let entry = Entry::new(otp("luna", b"12345678901234567890"), 1);
+        let report = fixture
+            .store
+            .restore_backup(&personal_backup(Vec::new(), vec![(existing, entry)]))
+            .unwrap();
+        assert_eq!((report.added, report.duplicates), (0, 1));
+        let shared = ItemId([5; ID_LEN]);
+        let report = fixture
+            .store
+            .restore_backup(&personal_backup(
+                vec![(shared, folder("Clients", None))],
+                vec![(shared, Entry::new(otp("bot", b"abcdefghijabcdefghij"), 1))],
+            ))
+            .unwrap();
+        assert_eq!(
+            (report.folders_created, report.added, report.duplicates),
+            (1, 0, 1)
+        );
+        let reopened = VaultStore::unlock(&fixture.path, Unlock::Password(b"pw")).unwrap();
+        assert_eq!(reopened.folders(personal).unwrap().len(), 2);
+        assert!(reopened.entries(personal).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_record_never_changes_kind() {
+        let mut fixture = fixture();
+        let personal = fixture.store.personal_vault();
+        let item = added(
+            fixture
+                .store
+                .add_entry(personal, otp("luna", b"12345678901234567890"), false)
+                .unwrap(),
+        );
+        assert_eq!(
+            fixture
+                .store
+                .apply(vec![Change::Folder(
+                    personal,
+                    item,
+                    folder("Takeover", None)
+                )])
+                .err(),
+            Some(VaultError::InvalidField)
+        );
+        let fresh = ItemId([6; ID_LEN]);
+        assert_eq!(
+            fixture
+                .store
+                .apply(vec![
+                    Change::Folder(personal, fresh, folder("New", None)),
+                    Change::Entry(
+                        personal,
+                        fresh,
+                        Box::new(Entry::new(otp("x", b"abcdefghijabcdefghij"), 1))
+                    ),
+                ])
+                .err(),
+            Some(VaultError::InvalidField)
+        );
+        let reopened = VaultStore::unlock(&fixture.path, Unlock::Password(b"pw")).unwrap();
+        assert!(reopened.entry(personal, item).is_ok());
+        assert!(reopened.folders(personal).unwrap().is_empty());
+    }
+
+    #[test]
+    fn invalid_restored_folders_refuse_the_whole_restore() {
+        let mut fixture = fixture();
+        let personal = fixture.store.personal_vault();
+        let top = ItemId([2; ID_LEN]);
+        let middle = ItemId([3; ID_LEN]);
+        let entry = (
+            ItemId([9; ID_LEN]),
+            Entry::new(otp("luna", b"12345678901234567890"), 1),
+        );
+        let cases = [
+            (
+                vec![(middle, folder("Orphan", Some(ItemId([8; ID_LEN]))))],
+                VaultError::NotFound,
+            ),
+            (
+                vec![
+                    (top, folder("Top", None)),
+                    (middle, folder("Middle", Some(top))),
+                    (ItemId([4; ID_LEN]), folder("Bottom", Some(middle))),
+                ],
+                VaultError::FolderDepth,
+            ),
+            (
+                vec![(middle, folder("Itself", Some(middle)))],
+                VaultError::FolderDepth,
+            ),
+        ];
+        for (folders, error) in cases {
+            let backup = personal_backup(folders, vec![(entry.0, entry.1.duplicate().unwrap())]);
+            assert_eq!(fixture.store.restore_backup(&backup).err(), Some(error));
+            assert!(fixture.store.folders(personal).unwrap().is_empty());
+            assert!(fixture.store.entries(personal).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn maximal_positions_are_refused_instead_of_overflowing() {
+        let mut fixture = fixture();
+        let personal = fixture.store.personal_vault();
+        let mut entry = Entry::new(otp("max", b"abcdefghijabcdefghij"), 1);
+        entry.set_order(u64::MAX);
+        entry.set_favourite(Some(u64::MAX));
+        let mut top = folder("Max", None);
+        top.set_order(u64::MAX);
+        fixture
+            .store
+            .restore_backup(&personal_backup(
+                vec![(ItemId([2; ID_LEN]), top)],
+                vec![(ItemId([7; ID_LEN]), entry)],
+            ))
+            .unwrap();
+        assert_eq!(
+            fixture
+                .store
+                .add_entry(personal, otp("next", b"zzzzzzzzzzzzzzzzzzzz"), false)
+                .err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(
+            fixture.store.create_folder(personal, "Next", None).err(),
+            Some(VaultError::InvalidField)
+        );
+        let other = fixture.store.create_vault("Other").unwrap();
+        let item = added(
+            fixture
+                .store
+                .add_entry(other, otp("other", b"yyyyyyyyyyyyyyyyyyyy"), false)
+                .unwrap(),
+        );
+        assert_eq!(
+            fixture.store.set_favourite(other, item, true).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(
+            fixture
+                .store
+                .move_entry_to_vault(other, item, personal)
+                .err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(fixture.store.entries(personal).unwrap().len(), 1);
     }
 }

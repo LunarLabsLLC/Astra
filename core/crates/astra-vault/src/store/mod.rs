@@ -94,6 +94,7 @@ struct Staged {
     histories: BTreeMap<VaultId, ManifestHistory>,
     item_keys: BTreeMap<(VaultId, ItemId), (SymmetricKey, KeyId)>,
     versions: BTreeMap<(VaultId, ItemId), u64>,
+    kinds: BTreeMap<(VaultId, ItemId), RecordKind>,
 }
 
 pub struct VaultStore {
@@ -363,12 +364,7 @@ impl VaultStore {
 
     pub fn create_vault(&mut self, name: &str) -> Result<VaultId, VaultError> {
         let id = VaultId(crate::envelope::random_id()?);
-        let order = self
-            .vaults
-            .values()
-            .map(|state| state.vault.order() + 1)
-            .max()
-            .unwrap_or(0);
+        let order = after_last(self.vaults.values().map(|state| state.vault.order()))?;
         self.apply(vec![Change::Vault(
             id,
             Vault::new(VaultKind::Personal, name.to_owned(), order)?,
@@ -408,15 +404,18 @@ impl VaultStore {
         let mut moved: Vec<_> = state.entries.iter().collect();
         moved.sort_by_key(|(id, sealed)| (sealed.value.order(), **id));
         let mut changes = Vec::new();
-        for (order, (item, sealed)) in (self.next_entry_order(self.personal)..).zip(moved) {
+        let mut order = self.next_entry_order(self.personal)?;
+        for (item, sealed) in moved {
             let mut entry = sealed.value.duplicate()?;
             entry.apply(EntryEdit::Folder(None))?;
             entry.set_order(order);
+            order = next_position(order)?;
             if into_trash && entry.trashed().is_none() {
                 entry.set_trashed(Some(now));
             }
             entry.touch(now);
-            changes.push(Change::Entry(self.personal, *item, Box::new(entry)));
+            let target = self.free_id(self.personal, *item)?;
+            changes.push(Change::Entry(self.personal, target, Box::new(entry)));
         }
         changes.push(Change::DeleteVault(vault));
         self.apply(changes)
@@ -441,13 +440,13 @@ impl VaultStore {
     ) -> Result<ItemId, VaultError> {
         let state = self.personal_state(vault)?;
         self.check_parent(state, parent)?;
-        let order = state
-            .folders
-            .values()
-            .filter(|sealed| sealed.value.parent() == parent)
-            .map(|sealed| sealed.value.order() + 1)
-            .max()
-            .unwrap_or(0);
+        let order = after_last(
+            state
+                .folders
+                .values()
+                .filter(|sealed| sealed.value.parent() == parent)
+                .map(|sealed| sealed.value.order()),
+        )?;
         let id = ItemId(crate::envelope::random_id()?);
         self.apply(vec![Change::Folder(
             vault,
@@ -578,7 +577,7 @@ impl VaultStore {
             return Ok(AddOutcome::PossibleSeedSwap(seed_swaps));
         }
         let mut entry = Entry::new(otp, unix_now());
-        entry.set_order(self.next_entry_order(vault));
+        entry.set_order(self.next_entry_order(vault)?);
         let id = ItemId(crate::envelope::random_id()?);
         self.apply(vec![Change::Entry(vault, id, Box::new(entry))])?;
         Ok(AddOutcome::Added(id))
@@ -622,20 +621,22 @@ impl VaultStore {
         vault: VaultId,
         item: ItemId,
         target: VaultId,
-    ) -> Result<(), VaultError> {
+    ) -> Result<ItemId, VaultError> {
         self.personal_state(target)?;
         self.personal_state(vault)?;
         let mut entry = self.live_entry(vault, item)?.duplicate()?;
         if vault == target {
-            return Ok(());
+            return Ok(item);
         }
         entry.apply(EntryEdit::Folder(None))?;
-        entry.set_order(self.next_entry_order(target));
+        entry.set_order(self.next_entry_order(target)?);
         entry.touch(unix_now());
+        let moved = self.free_id(target, item)?;
         self.apply(vec![
             Change::Delete(vault, item),
-            Change::Entry(target, item, Box::new(entry)),
-        ])
+            Change::Entry(target, moved, Box::new(entry)),
+        ])?;
+        Ok(moved)
     }
 
     pub fn set_favourite(
@@ -644,15 +645,16 @@ impl VaultStore {
         item: ItemId,
         favourite: bool,
     ) -> Result<(), VaultError> {
-        let position = favourite.then(|| {
-            self.vaults
-                .values()
-                .flat_map(|state| state.entries.values())
-                .filter_map(|sealed| sealed.value.favourite())
-                .map(|position| position + 1)
-                .max()
-                .unwrap_or(0)
-        });
+        let position = favourite
+            .then(|| {
+                after_last(
+                    self.vaults
+                        .values()
+                        .flat_map(|state| state.entries.values())
+                        .filter_map(|sealed| sealed.value.favourite()),
+                )
+            })
+            .transpose()?;
         if self.live_entry(vault, item)?.favourite().is_some() == favourite {
             return Ok(());
         }
@@ -865,17 +867,25 @@ impl VaultStore {
         self.apply(vec![Change::Entry(vault, item, Box::new(entry))])
     }
 
-    pub(crate) fn next_entry_order(&self, vault: VaultId) -> u64 {
-        self.vaults
-            .get(&vault)
-            .and_then(|state| {
-                state
-                    .entries
-                    .values()
-                    .map(|sealed| sealed.value.order() + 1)
-                    .max()
-            })
-            .unwrap_or(0)
+    pub(crate) fn next_entry_order(&self, vault: VaultId) -> Result<u64, VaultError> {
+        after_last(
+            self.vaults
+                .get(&vault)
+                .into_iter()
+                .flat_map(|state| state.entries.values())
+                .map(|sealed| sealed.value.order()),
+        )
+    }
+
+    fn free_id(&self, vault: VaultId, item: ItemId) -> Result<ItemId, VaultError> {
+        let taken = self.vaults.get(&vault).is_some_and(|state| {
+            state.entries.contains_key(&item) || state.folders.contains_key(&item)
+        });
+        if taken {
+            Ok(ItemId(crate::envelope::random_id()?))
+        } else {
+            Ok(item)
+        }
     }
 
     fn resign_all(&self) -> Vec<Change> {
@@ -928,7 +938,7 @@ impl VaultStore {
                     vault: *id,
                     kind: vault.kind(),
                     device: self.device,
-                    counter: history.counter(self.device).unwrap_or(0) + 1,
+                    counter: next_position(history.counter(self.device).unwrap_or(0))?,
                     min_suite: history.min_suite().max(Suite::One.id()),
                     argon2: self.argon2,
                 };
@@ -938,15 +948,26 @@ impl VaultStore {
                 staged.histories.insert(*id, history);
             }
             Change::DeleteVault(id) => db::delete_vault(connection, *id)?,
-            Change::Entry(vault, item, entry) => {
-                self.write_record(connection, staged, *vault, *item, &entry.to_cbor())?
-            }
-            Change::Folder(vault, item, folder) => {
-                self.write_record(connection, staged, *vault, *item, &folder.to_cbor())?
-            }
+            Change::Entry(vault, item, entry) => self.write_record(
+                connection,
+                staged,
+                *vault,
+                *item,
+                RecordKind::Entry,
+                &entry.to_cbor(),
+            )?,
+            Change::Folder(vault, item, folder) => self.write_record(
+                connection,
+                staged,
+                *vault,
+                *item,
+                RecordKind::Folder,
+                &folder.to_cbor(),
+            )?,
             Change::Delete(vault, item) => {
                 db::delete_record(connection, *vault, *item)?;
                 staged.versions.remove(&(*vault, *item));
+                staged.kinds.remove(&(*vault, *item));
             }
         }
         Ok(())
@@ -958,19 +979,31 @@ impl VaultStore {
         staged: &mut Staged,
         vault: VaultId,
         item: ItemId,
+        kind: RecordKind,
         plaintext: &[u8],
     ) -> Result<(), VaultError> {
-        let existing = self.vaults.get(&vault).and_then(|state| {
-            state
+        let state = self.vaults.get(&vault);
+        let other_kind = state.is_some_and(|state| match kind {
+            RecordKind::Entry => state.folders.contains_key(&item),
+            RecordKind::Folder => state.entries.contains_key(&item),
+        });
+        if other_kind
+            || staged
+                .kinds
+                .get(&(vault, item))
+                .is_some_and(|staged| *staged != kind)
+        {
+            return Err(VaultError::InvalidField);
+        }
+        let existing = state.and_then(|state| match kind {
+            RecordKind::Entry => state
                 .entries
                 .get(&item)
-                .map(|sealed| (&sealed.key, sealed.kid, sealed.version))
-                .or_else(|| {
-                    state
-                        .folders
-                        .get(&item)
-                        .map(|sealed| (&sealed.key, sealed.kid, sealed.version))
-                })
+                .map(|sealed| (&sealed.key, sealed.kid, sealed.version)),
+            RecordKind::Folder => state
+                .folders
+                .get(&item)
+                .map(|sealed| (&sealed.key, sealed.kid, sealed.version)),
         });
         if existing.is_none() && !staged.item_keys.contains_key(&(vault, item)) {
             staged.item_keys.insert(
@@ -981,13 +1014,14 @@ impl VaultStore {
                 ),
             );
         }
-        let version = staged
-            .versions
-            .get(&(vault, item))
-            .copied()
-            .or(existing.map(|(_, _, version)| version))
-            .unwrap_or(0)
-            + 1;
+        let version = next_position(
+            staged
+                .versions
+                .get(&(vault, item))
+                .copied()
+                .or(existing.map(|(_, _, version)| version))
+                .unwrap_or(0),
+        )?;
         let (item_key, kid) = match existing {
             Some((key, kid, _)) => (key, kid),
             None => staged
@@ -1011,6 +1045,7 @@ impl VaultStore {
             plaintext,
         )?;
         staged.versions.insert((vault, item), version);
+        staged.kinds.insert((vault, item), kind);
         Ok(())
     }
 
@@ -1115,6 +1150,14 @@ fn renumber<T: Copy + PartialEq>(ids: &[T], moved: T, index: usize) -> Vec<(T, u
     let mut ordered: Vec<T> = ids.iter().copied().filter(|id| *id != moved).collect();
     ordered.insert(index.min(ordered.len()), moved);
     ordered.into_iter().zip(0u64..).collect()
+}
+
+pub(crate) fn next_position(position: u64) -> Result<u64, VaultError> {
+    position.checked_add(1).ok_or(VaultError::InvalidField)
+}
+
+fn after_last(positions: impl Iterator<Item = u64>) -> Result<u64, VaultError> {
+    positions.max().map_or(Ok(0), next_position)
 }
 
 pub(crate) fn unix_now() -> u64 {
