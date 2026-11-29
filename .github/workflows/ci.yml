@@ -19,6 +19,7 @@ env:
   TRIVY_VERSION: 0.76.2
   SYFT_VERSION: 1.57.2
   CARGO_DENY_VERSION: 0.22.2
+  CARGO_DENY_SHA256: 9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
 
 jobs:
   conventional-commits:
@@ -100,8 +101,7 @@ jobs:
           name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
           base="https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}"
           curl -fsSLO "$base/$name.tar.gz"
-          curl -fsSLO "$base/$name.tar.gz.sha256"
-          echo "$(cut -d ' ' -f 1 "$name.tar.gz.sha256")  $name.tar.gz" | sha256sum -c -
+          echo "$CARGO_DENY_SHA256  $name.tar.gz" | sha256sum -c -
           tar -xzf "$name.tar.gz" "$name/cargo-deny"
           install -D -m 0755 "$name/cargo-deny" "$RUNNER_TEMP/bin/cargo-deny"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
