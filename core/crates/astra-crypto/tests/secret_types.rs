@@ -1,9 +1,14 @@
-use astra_crypto::{Plaintext, RecoveryId, SubKey, SymmetricKey};
+use astra_crypto::{
+    Plaintext, RecoveryId, RecoveryKey, SealingKey, SigningKey, SubKey, SymmetricKey,
+};
 
 static_assertions::assert_not_impl_any!(SymmetricKey: std::fmt::Debug, std::fmt::Display, Clone);
 static_assertions::assert_not_impl_any!(SubKey: std::fmt::Debug, std::fmt::Display, Clone);
 static_assertions::assert_not_impl_any!(Plaintext: std::fmt::Debug, std::fmt::Display, Clone);
 static_assertions::assert_not_impl_any!(RecoveryId: std::fmt::Debug, std::fmt::Display);
+static_assertions::assert_not_impl_any!(RecoveryKey: std::fmt::Debug, std::fmt::Display, Clone);
+static_assertions::assert_not_impl_any!(SigningKey: std::fmt::Debug, std::fmt::Display, Clone);
+static_assertions::assert_not_impl_any!(SealingKey: std::fmt::Debug, std::fmt::Display, Clone);
 
 #[test]
 fn recovery_id_is_its_own_type_and_label() {

@@ -1,0 +1,51 @@
+{
+  "description": "Recovery Key (ADR 0002 Amendment A.4): 32 random bytes followed by the first 3 bytes of SHA-256(\"astra/v1/rk-check\" || key), encoded as 56 Crockford base32 symbols (most significant bit first, no padding) shown in 14 groups of four joined by hyphens. Input ignores case, spaces and hyphens and reads I and L as 1 and O as 0. Derivations use HKDF-SHA-256 with an absent salt: recovery_id, the Ed25519 recovery signing seed (astra/v1/recovery-sign), the X25519 recovery sealing private key (astra/v1/recovery-seal, used directly as the scalar) and the key-wrap subkey",
+  "confirmed_by": "Python standard library (hashlib, hmac) for the check and HKDF; Crockford encoding written in Python for this vector; pyca/cryptography for the Ed25519 and X25519 public keys",
+  "key_hex": "0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0",
+  "check_hex": "b4fcf0",
+  "encoded": "1WF2-TF2B-B9MQ-H1WP-MPTC-7MQ1-Y00H-48SM-8NB6-EY49-KANV-SKEY-XZRB-9Z7G",
+  "recovery_id_hex": "e19c722ad32fd3f50d8a7bdec4906be4b442396dda309e01f66a908af9bbd414",
+  "recovery_signing_public_key_hex": "a74924c98a5455a424f1702756c074e0d18299584544a9d2945f542a183e4805",
+  "recovery_sealing_public_key_hex": "602db9f6e21a02bb20d843fb0587341435fd194c97adc4519c91c23e15fd4218",
+  "key_wrap_subkey_hex": "72a5695011d08e9146d145a853bf7ebae80305039b7895b02c3894c6a9ad59f9",
+  "accepted_inputs": [
+    "1WF2-TF2B-B9MQ-H1WP-MPTC-7MQ1-Y00H-48SM-8NB6-EY49-KANV-SKEY-XZRB-9Z7G",
+    "1wf2-tf2b-b9mq-h1wp-mptc-7mq1-y00h-48sm-8nb6-ey49-kanv-skey-xzrb-9z7g",
+    "1WF2TF2BB9MQH1WPMPTC7MQ1Y00H48SM8NB6EY49KANVSKEYXZRB9Z7G",
+    "1WF2 TF2B B9MQ H1WP MPTC 7MQ1 Y00H 48SM 8NB6 EY49 KANV SKEY XZRB 9Z7G",
+    "lwf2tf2bb9mqhlwpmptc7mqlyooh48sm8nb6ey49kanvskeyxzrb9z7g",
+    "Iwf2tf2bb9mqhIwpmptc7mqIy00h48SM8NB6EY49KANVSKEYXZRB9Z7G",
+    " 1WF2-TF2B-B9MQ-H1WP-MPTC-7MQ1-Y00H-48SM-8NB6-EY49-KANV-SKEY-XZRB-9Z7G ",
+    "1WF2--TF2B--B9MQ--H1WP--MPTC--7MQ1--Y00H--48SM--8NB6--EY49--KANV--SKEY--XZRB--9Z7G"
+  ],
+  "rejected_inputs": [
+    {
+      "input": "1WF2-TF2B-B9MQ-H1WP-MPTC-7MQ1-Y00H-48SM-8NB6-EY49-KANV-SKEY-XZRB-9Z7U",
+      "error": "invalid_character"
+    },
+    {
+      "input": "1WF2-TF2B-B9MQ-H1WP-MPTC-7MQ1-Y00H-48SM-8NB6-EY49-KANV-SKEY-XZRB-9Z7*",
+      "error": "invalid_character"
+    },
+    {
+      "input": "1WF2\tTF2B\tB9MQ\tH1WP\tMPTC\t7MQ1\tY00H\t48SM\t8NB6\tEY49\tKANV\tSKEY\tXZRB\t9Z7G",
+      "error": "invalid_character"
+    },
+    {
+      "input": "",
+      "error": "invalid_length"
+    },
+    {
+      "input": "1WF2-TF2B-B9MQ-H1WP-MPTC-7MQ1-Y00H-48SM-8NB6-EY49-KANV-SKEY-XZRB-9Z7",
+      "error": "invalid_length"
+    },
+    {
+      "input": "1WF2-TF2B-B9MQ-H1WP-MPTC-7MQ1-Y00H-48SM-8NB6-EY49-KANV-SKEY-XZRB-9Z7G0",
+      "error": "invalid_length"
+    },
+    {
+      "input": "ZWF2-TF2B-B9MQ-H1WP-MPTC-7MQ1-Y00H-48SM-8NB6-EY49-KANV-SKEY-XZRB-9Z7G",
+      "error": "mistyped"
+    }
+  ]
+}
