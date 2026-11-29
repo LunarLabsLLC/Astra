@@ -472,18 +472,17 @@ impl VaultStore {
             let vault_name = existing
                 .map_or(backup.vault.name(), |state| state.vault.name())
                 .to_owned();
+            let backup_folders: HashMap<ItemId, &Folder> = backup
+                .folders
+                .iter()
+                .map(|(id, folder)| (*id, folder))
+                .collect();
             let folder_name = |folder: Option<ItemId>| {
                 let folder = folder?;
                 existing
                     .and_then(|state| state.folders.get(&folder))
                     .map(|sealed| sealed.value.name())
-                    .or_else(|| {
-                        backup
-                            .folders
-                            .iter()
-                            .find(|(id, _)| *id == folder)
-                            .map(|(_, folder)| folder.name())
-                    })
+                    .or_else(|| backup_folders.get(&folder).map(|folder| folder.name()))
                     .map(str::to_owned)
             };
             if existing.is_none() {
