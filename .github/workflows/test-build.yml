@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - ci/signed-test-build
   workflow_dispatch:
 
 permissions:
