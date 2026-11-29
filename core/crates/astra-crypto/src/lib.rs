@@ -27,7 +27,7 @@ pub use asymmetric::{
 };
 pub use error::CryptoError;
 pub use key::{
-    KEY_LEN, Purpose, RECOVERY_ID_LABEL, RecoveryId, SubKey, SymmetricKey, random_bytes,
+    KEY_LEN, Purpose, RECOVERY_ID_LABEL, RecoveryId, SubKey, SymmetricKey, random_bytes, sha256,
 };
 pub use keywrap::{
     DeviceKeyKind, DeviceWrappingKey, WRAPPED_KEY_LEN, unwrap_key, unwrap_pair_with_device,

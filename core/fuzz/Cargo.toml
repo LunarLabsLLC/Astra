@@ -39,8 +39,15 @@ doc = false
 bench = false
 
 [[bin]]
-name = "manifest_decode"
-path = "fuzz_targets/manifest_decode.rs"
+name = "commit_decode"
+path = "fuzz_targets/commit_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "registry_entry_decode"
+path = "fuzz_targets/registry_entry_decode.rs"
 test = false
 doc = false
 bench = false

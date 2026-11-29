@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 
 use crate::cbor::{decode_canonical, encode};
-use crate::{DeviceId, FORMAT_VERSION, ID_LEN, ItemId, KeyId, StoreId, VaultError, VaultId};
+use crate::{
+    AccountId, DeviceId, FORMAT_VERSION, ID_LEN, ItemId, KeyId, StoreId, VaultError, VaultId,
+};
 
 pub const WRAP_LABEL: &str = "astra/v1/key-wrap";
 const MAX_WRAPPED_KEY_LEN: usize = 128;
@@ -47,6 +49,15 @@ pub enum WrapContext {
     },
     RecoveryPublicKey,
     RecoveryKeyDisplayed,
+    AccountState {
+        store: StoreId,
+        account: AccountId,
+        generation: u64,
+    },
+    AccountKeyring {
+        account: AccountId,
+        epoch: u64,
+    },
 }
 
 impl WrapContext {
@@ -57,12 +68,14 @@ impl WrapContext {
             item: None,
             kind: "",
             salt: None,
+            epoch: None,
             label: WRAP_LABEL,
             store: None,
             suite: Suite::One.id(),
             vault: None,
             argon2: None,
             device: None,
+            account: None,
             generation: None,
         };
         match *self {
@@ -108,6 +121,21 @@ impl WrapContext {
             }
             Self::RecoveryPublicKey => aad.kind = "recovery-public-key",
             Self::RecoveryKeyDisplayed => aad.kind = "recovery-key-displayed",
+            Self::AccountState {
+                store,
+                account,
+                generation,
+            } => {
+                aad.kind = "account-state";
+                aad.store = Some(ByteArray::new(store.0));
+                aad.account = Some(ByteArray::new(account.0));
+                aad.generation = Some(generation);
+            }
+            Self::AccountKeyring { account, epoch } => {
+                aad.kind = "account-keyring";
+                aad.account = Some(ByteArray::new(account.0));
+                aad.epoch = Some(epoch);
+            }
         }
         encode(&aad)
     }
@@ -123,6 +151,8 @@ struct WrapAad {
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     salt: Option<ByteArray<SALT_LEN>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    epoch: Option<u64>,
     label: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     store: Option<ByteArray<ID_LEN>>,
@@ -133,6 +163,8 @@ struct WrapAad {
     argon2: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     device: Option<ByteArray<ID_LEN>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<ByteArray<ID_LEN>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     generation: Option<u64>,
 }
@@ -264,7 +296,9 @@ mod tests {
         kid_hex: Option<String>,
         device_id_hex: Option<String>,
         store_id_hex: Option<String>,
+        account_id_hex: Option<String>,
         generation: Option<u64>,
+        epoch: Option<u64>,
         salt_hex: Option<String>,
         argon2: Option<String>,
         aad_hex: String,
@@ -322,6 +356,15 @@ mod tests {
             },
             "recovery-public-key" => WrapContext::RecoveryPublicKey,
             "recovery-key-displayed" => WrapContext::RecoveryKeyDisplayed,
+            "account-state" => WrapContext::AccountState {
+                store: StoreId(array(&case.store_id_hex)),
+                account: AccountId(array(&case.account_id_hex)),
+                generation: case.generation.unwrap(),
+            },
+            "account-keyring" => WrapContext::AccountKeyring {
+                account: AccountId(array(&case.account_id_hex)),
+                epoch: case.epoch.unwrap(),
+            },
             other => panic!("unknown context {other}"),
         }
     }
@@ -340,7 +383,7 @@ mod tests {
             .derive(Purpose::KeyWrap);
         let key: [u8; 32] = array(&Some(vectors.key_hex.clone()));
         let nonce = Nonce::from_bytes(array(&Some(vectors.nonce_hex.clone())));
-        assert_eq!(vectors.cases.len(), 11);
+        assert_eq!(vectors.cases.len(), 13);
         let mut aads = std::collections::HashSet::new();
         for case in &vectors.cases {
             let context = context(case);

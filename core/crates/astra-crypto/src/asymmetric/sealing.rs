@@ -15,10 +15,14 @@ type SealKem = X25519HkdfSha256;
 pub struct SealingKey(<SealKem as Kem>::PrivateKey);
 
 impl SealingKey {
-    pub(crate) fn from_subkey(subkey: &SubKey) -> Result<Self, CryptoError> {
-        <SealKem as Kem>::PrivateKey::from_bytes(subkey.to_key().expose())
+    pub fn from_seed(seed: &SymmetricKey) -> Result<Self, CryptoError> {
+        <SealKem as Kem>::PrivateKey::from_bytes(seed.expose())
             .map(Self)
             .map_err(|_| CryptoError::InvalidPublicKey)
+    }
+
+    pub(crate) fn from_subkey(subkey: &SubKey) -> Result<Self, CryptoError> {
+        Self::from_seed(&subkey.to_key())
     }
 
     pub fn public_key(&self) -> SealingPublicKey {

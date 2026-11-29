@@ -16,11 +16,11 @@ pub enum VaultError {
     UnsupportedSuite,
     #[error("a field holds a value outside the accepted range")]
     InvalidField,
-    #[error("the manifest lowers the minimum suite or the Argon2id profile")]
+    #[error("the signed vault state lowers the minimum suite or the Argon2id profile")]
     Downgrade,
-    #[error("the manifest counter went backwards for a known device")]
+    #[error("a registry or vault head or a device counter went backwards")]
     Rollback,
-    #[error("the manifest was signed by an unknown device")]
+    #[error("the data was signed by a device that was not active")]
     UnknownSigner,
     #[error("no vault, folder or entry has this id")]
     NotFound,
