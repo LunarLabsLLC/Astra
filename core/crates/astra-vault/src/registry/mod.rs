@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use astra_crypto::{
-    KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, SIGNATURE_LEN, Signature, SigningKey, TAG_LEN,
-    VerifyingKey, sha256,
+    KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SIGNATURE_LEN,
+    SealingPublicKey, Signature, SigningKey, TAG_LEN, VerifyingKey, sha256,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -11,7 +11,8 @@ use crate::cbor::{decode_canonical, encode};
 use crate::{AccountId, DeviceId, ID_LEN, VaultError, VaultId, VaultKind};
 
 pub(crate) const ENTRY_SIGNATURE_LABEL: &[u8] = b"astra/v1/registry-entry";
-pub(crate) const REGISTRY_VERSION: u64 = 1;
+pub(crate) const REGISTRY_VERSION: u64 = 2;
+pub(crate) const LEGACY_REGISTRY_VERSION: u64 = 1;
 pub(crate) const MAX_ENTRY_LEN: usize = 16 * 1024;
 pub(crate) const MAX_ACTIVE_DEVICES: usize = 50;
 pub(crate) const MAX_VAULTS: usize = 100;
@@ -21,6 +22,7 @@ pub(crate) type Hash = [u8; KEY_LEN];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Via {
+    Pairing,
     Recovery,
     PasswordCredential,
     DeviceCredential,
@@ -29,6 +31,7 @@ pub(crate) enum Via {
 impl Via {
     const fn name(self) -> &'static str {
         match self {
+            Self::Pairing => "pairing",
             Self::Recovery => "recovery",
             Self::PasswordCredential => "password-credential",
             Self::DeviceCredential => "device-credential",
@@ -37,6 +40,7 @@ impl Via {
 
     fn from_name(name: &str) -> Option<Self> {
         [
+            Self::Pairing,
             Self::Recovery,
             Self::PasswordCredential,
             Self::DeviceCredential,
@@ -70,6 +74,7 @@ pub(crate) enum EntryKind {
     Genesis {
         device: DeviceId,
         key: VerifyingKey,
+        encryption: Option<SealingPublicKey>,
         personal: VaultId,
         server: String,
         recovery: Option<Box<RecoveryInfo>>,
@@ -77,6 +82,7 @@ pub(crate) enum EntryKind {
     AddDevice {
         device: DeviceId,
         key: VerifyingKey,
+        encryption: Option<SealingPublicKey>,
         via: Via,
     },
     RevokeDevice {
@@ -123,19 +129,27 @@ impl EntryKind {
             Self::Genesis {
                 device,
                 key,
+                encryption,
                 personal,
                 server,
                 recovery,
             } => {
                 wire.device = Some(ByteArray::new(device.0));
                 wire.dsk_pub = Some(ByteArray::new(key.to_bytes()));
+                wire.dek_pub = encryption.map(|key| ByteArray::new(key.to_bytes()));
                 wire.personal = Some(ByteArray::new(personal.0));
                 wire.server = Some(server.clone());
                 wire.recovery = recovery.as_deref().map(WireRecovery::from_info);
             }
-            Self::AddDevice { device, key, via } => {
+            Self::AddDevice {
+                device,
+                key,
+                encryption,
+                via,
+            } => {
                 wire.device = Some(ByteArray::new(device.0));
                 wire.dsk_pub = Some(ByteArray::new(key.to_bytes()));
+                wire.dek_pub = encryption.map(|key| ByteArray::new(key.to_bytes()));
                 wire.via = Some(via.name().to_owned());
             }
             Self::RevokeDevice { device, last } => {
@@ -165,7 +179,7 @@ impl EntryKind {
         wire
     }
 
-    fn from_wire(name: &str, wire: &WireFields) -> Result<Self, VaultError> {
+    fn from_wire(version: u64, name: &str, wire: &WireFields) -> Result<Self, VaultError> {
         let id = |field: &Option<ByteArray<ID_LEN>>| {
             field
                 .as_ref()
@@ -176,6 +190,13 @@ impl EntryKind {
             VerifyingKey::from_bytes(&wire.dsk_pub.ok_or(VaultError::Malformed)?.into_array())
                 .map_err(VaultError::from)
         };
+        let encryption = || {
+            if version == LEGACY_REGISTRY_VERSION {
+                return Ok(None);
+            }
+            let key = wire.dek_pub.ok_or(VaultError::Malformed)?.into_array();
+            Ok::<_, VaultError>(Some(SealingPublicKey::from_bytes(key)?))
+        };
         let recovery = || {
             wire.recovery
                 .as_ref()
@@ -184,12 +205,15 @@ impl EntryKind {
         };
         let kind = match name {
             "genesis" => {
-                if wire.server.as_deref() != Some(LOCAL_SERVER) {
+                if version == LEGACY_REGISTRY_VERSION
+                    && wire.server.as_deref() != Some(LOCAL_SERVER)
+                {
                     return Err(VaultError::UnsupportedVersion);
                 }
                 Self::Genesis {
                     device: DeviceId(id(&wire.device)?),
                     key: key()?,
+                    encryption: encryption()?,
                     personal: VaultId(id(&wire.personal)?),
                     server: wire.server.clone().ok_or(VaultError::Malformed)?,
                     recovery: recovery()?,
@@ -198,6 +222,7 @@ impl EntryKind {
             "add-device" => Self::AddDevice {
                 device: DeviceId(id(&wire.device)?),
                 key: key()?,
+                encryption: encryption()?,
                 via: Via::from_name(wire.via.as_deref().ok_or(VaultError::Malformed)?)
                     .ok_or(VaultError::InvalidField)?,
             },
@@ -244,6 +269,7 @@ impl EntryKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
+    pub(crate) version: u64,
     pub(crate) account: AccountId,
     pub(crate) seq: u64,
     pub(crate) prev: Hash,
@@ -255,7 +281,9 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
+    #[allow(clippy::too_many_arguments)]
     fn sign(
+        version: u64,
         account: AccountId,
         seq: u64,
         prev: Hash,
@@ -265,7 +293,7 @@ impl Entry {
         keys: &[&SigningKey],
     ) -> Self {
         let body = encode(&WireBody {
-            v: REGISTRY_VERSION,
+            v: version,
             seq,
             body: kind.to_wire(),
             prev: ByteArray::new(prev),
@@ -279,6 +307,7 @@ impl Entry {
             .map(|key| key.sign(&signed_message(&body)))
             .collect();
         Self {
+            version,
             account,
             seq,
             prev,
@@ -293,18 +322,19 @@ impl Entry {
     pub(crate) fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
         let signed: WireEntry = decode_canonical(bytes, MAX_ENTRY_LEN)?;
         let wire: WireBody = decode_canonical(&signed.body, MAX_ENTRY_LEN)?;
-        if wire.v != REGISTRY_VERSION {
+        if ![LEGACY_REGISTRY_VERSION, REGISTRY_VERSION].contains(&wire.v) {
             return Err(VaultError::UnsupportedVersion);
         }
         if signed.sigs.is_empty() || signed.sigs.len() > 2 {
             return Err(VaultError::Malformed);
         }
         Ok(Self {
+            version: wire.v,
             account: AccountId(wire.account.into_array()),
             seq: wire.seq,
             prev: wire.prev.into_array(),
             epoch: wire.epoch,
-            kind: EntryKind::from_wire(&wire.kind, &wire.body)?,
+            kind: EntryKind::from_wire(wire.v, &wire.kind, &wire.body)?,
             signer: wire.signer.to_signer()?,
             body: signed.body.into_vec(),
             signatures: signed
@@ -346,6 +376,7 @@ impl Entry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DeviceRecord {
     key: VerifyingKey,
+    encryption: Option<SealingPublicKey>,
     added: u64,
     removed: Option<u64>,
     last: BTreeMap<VaultId, u64>,
@@ -353,6 +384,8 @@ struct DeviceRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Registry {
+    version: u64,
+    over_cap: bool,
     account: AccountId,
     server: String,
     epoch: u64,
@@ -367,6 +400,7 @@ pub(crate) struct Registry {
 
 impl Registry {
     pub(crate) fn genesis(
+        version: u64,
         account: AccountId,
         kind: EntryKind,
         keys: &[&SigningKey],
@@ -375,7 +409,7 @@ impl Registry {
             EntryKind::Genesis { device, .. } => Signer::Device(*device),
             _ => return Err(VaultError::InvalidField),
         };
-        let entry = Entry::sign(account, 0, [0; KEY_LEN], 0, kind, signer, keys);
+        let entry = Entry::sign(version, account, 0, [0; KEY_LEN], 0, kind, signer, keys);
         let bytes = entry.to_cbor();
         Ok((Self::from_genesis(&entry)?, bytes))
     }
@@ -388,6 +422,9 @@ impl Registry {
         for bytes in entries {
             registry.accept(&Entry::from_cbor(bytes)?)?;
         }
+        if registry.over_cap {
+            return Err(VaultError::TooLarge);
+        }
         Ok(registry)
     }
 
@@ -395,6 +432,7 @@ impl Registry {
         let EntryKind::Genesis {
             device,
             key,
+            encryption,
             personal,
             server,
             recovery,
@@ -413,6 +451,8 @@ impl Registry {
         keys.extend(recovery.as_deref().map(|recovery| recovery.sign));
         entry.verify(&keys)?;
         Ok(Self {
+            version: entry.version,
+            over_cap: false,
             account: entry.account,
             server: server.clone(),
             epoch: 0,
@@ -422,6 +462,7 @@ impl Registry {
                 *device,
                 DeviceRecord {
                     key: *key,
+                    encryption: *encryption,
                     added: 0,
                     removed: None,
                     last: BTreeMap::new(),
@@ -440,8 +481,19 @@ impl Registry {
         signer: Signer,
         keys: &[&SigningKey],
     ) -> Result<Vec<u8>, VaultError> {
+        self.append_versioned(REGISTRY_VERSION, kind, signer, keys)
+    }
+
+    pub(crate) fn append_versioned(
+        &mut self,
+        version: u64,
+        kind: EntryKind,
+        signer: Signer,
+        keys: &[&SigningKey],
+    ) -> Result<Vec<u8>, VaultError> {
         let (seq, prev) = self.head();
         let entry = Entry::sign(
+            version,
             self.account,
             seq.checked_add(1).ok_or(VaultError::InvalidField)?,
             prev,
@@ -465,13 +517,44 @@ impl Registry {
         if entry.epoch != self.epoch {
             return Err(VaultError::UnsupportedVersion);
         }
+        if entry.version < self.version {
+            return Err(VaultError::Downgrade);
+        }
+        if self.over_cap
+            && !matches!(
+                entry.kind,
+                EntryKind::ReplaceDevice { .. } | EntryKind::RevokeDevice { .. }
+            )
+        {
+            return Err(VaultError::TooLarge);
+        }
+        if entry.version != LEGACY_REGISTRY_VERSION
+            && matches!(
+                (&entry.kind, entry.signer),
+                (
+                    EntryKind::AddDevice {
+                        via: Via::Recovery,
+                        ..
+                    },
+                    Signer::Device(_)
+                )
+            )
+        {
+            return Err(VaultError::InvalidField);
+        }
         let signer = match entry.signer {
             Signer::Device(device) => match &entry.kind {
                 EntryKind::AddDevice {
                     device: new,
                     key,
                     via,
-                } if device == *new && self.accepts_self_enrolment(*via) => *key,
+                    ..
+                } if entry.version == LEGACY_REGISTRY_VERSION
+                    && device == *new
+                    && self.accepts_legacy_self_enrolment(*via) =>
+                {
+                    *key
+                }
                 _ => self.active(device).ok_or(VaultError::UnknownSigner)?,
             },
             Signer::Recovery(id) => match (&entry.kind, self.recovery) {
@@ -498,34 +581,39 @@ impl Registry {
         entry.verify(&keys)?;
         self.apply(entry)?;
         self.hashes.push(entry.hash());
+        self.version = entry.version;
         Ok(())
     }
 
-    fn accepts_self_enrolment(&self, via: Via) -> bool {
-        if self.server != LOCAL_SERVER {
-            return false;
-        }
+    fn accepts_legacy_self_enrolment(&self, via: Via) -> bool {
         match via {
             Via::PasswordCredential => true,
             Via::Recovery => self.recovery.is_none(),
-            Via::DeviceCredential => false,
+            Via::Pairing | Via::DeviceCredential => false,
         }
     }
 
     fn apply(&mut self, entry: &Entry) -> Result<(), VaultError> {
         match &entry.kind {
             EntryKind::Genesis { .. } => return Err(VaultError::InvalidField),
-            EntryKind::AddDevice { device, key, .. } => {
+            EntryKind::AddDevice {
+                device,
+                key,
+                encryption,
+                ..
+            } => {
                 if self.devices.contains_key(device) {
                     return Err(VaultError::InvalidField);
                 }
-                if self.active_devices().count() >= MAX_ACTIVE_DEVICES {
+                if self.over_cap {
                     return Err(VaultError::TooLarge);
                 }
+                self.over_cap = self.active_devices().count() >= MAX_ACTIVE_DEVICES;
                 self.devices.insert(
                     *device,
                     DeviceRecord {
                         key: *key,
+                        encryption: *encryption,
                         added: entry.seq,
                         removed: None,
                         last: BTreeMap::new(),
@@ -576,7 +664,12 @@ impl Registry {
             .ok_or(VaultError::InvalidField)?;
         record.removed = Some(seq);
         record.last = last;
+        self.over_cap = false;
         Ok(())
+    }
+
+    pub(crate) fn within_cap(&self) -> bool {
+        !self.over_cap
     }
 
     pub(crate) fn head(&self) -> (u64, Hash) {
@@ -586,6 +679,21 @@ impl Registry {
 
     pub(crate) fn account(&self) -> AccountId {
         self.account
+    }
+
+    pub(crate) fn is_legacy(&self) -> bool {
+        self.version == LEGACY_REGISTRY_VERSION
+    }
+
+    pub(crate) fn is_local(&self) -> bool {
+        self.server == LOCAL_SERVER
+    }
+
+    pub(crate) fn encryption_key(&self, device: DeviceId) -> Option<SealingPublicKey> {
+        self.devices
+            .get(&device)
+            .filter(|record| record.removed.is_none())
+            .and_then(|record| record.encryption)
     }
 
     pub(crate) fn epoch(&self) -> u64 {
@@ -745,6 +853,8 @@ struct WireFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     server: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    dek_pub: Option<ByteArray<SEALING_PUBLIC_KEY_LEN>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     dsk_pub: Option<ByteArray<PUBLIC_KEY_LEN>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     keyring: Option<WireSealed>,
@@ -795,7 +905,7 @@ impl WireRecovery {
 mod tests {
     use super::*;
     use crate::tests::error_name;
-    use astra_crypto::{RecoveryKey, SymmetricKey};
+    use astra_crypto::{RecoveryKey, SealingKey, SymmetricKey};
     use serde_json::{Value, json};
 
     const ACCOUNT: AccountId = AccountId([0x0a; ID_LEN]);
@@ -824,6 +934,12 @@ mod tests {
         }
     }
 
+    fn dek(byte: u8) -> SealingPublicKey {
+        SealingKey::from_seed(&SymmetricKey::from_bytes([byte; KEY_LEN]))
+            .unwrap()
+            .public_key()
+    }
+
     fn recovery_info(keys: &Keys) -> RecoveryInfo {
         RecoveryInfo {
             id: keys.recovery_id,
@@ -832,306 +948,459 @@ mod tests {
         }
     }
 
-    fn chain(keys: &Keys) -> Vec<(&'static str, Entry)> {
-        let mut entries = Vec::new();
-        let mut push = |name, seq: u64, kind, signer, signing: &[&SigningKey]| {
+    type Push<'a> = dyn FnMut(&'static str, u64, EntryKind, Signer, &[&SigningKey]) + 'a;
+
+    fn build(version: u64, rows: impl FnOnce(&mut Push<'_>)) -> Vec<(&'static str, Entry)> {
+        let mut entries: Vec<(&'static str, Entry)> = Vec::new();
+        let mut push = |name, entry_version: u64, kind, signer, signing: &[&SigningKey]| {
             let prev = entries
                 .last()
-                .map_or([0; KEY_LEN], |(_, entry): &(&str, Entry)| entry.hash());
+                .map_or([0; KEY_LEN], |(_, entry)| entry.hash());
+            let seq = entries.len() as u64;
             entries.push((
                 name,
-                Entry::sign(ACCOUNT, seq, prev, 0, kind, signer, signing),
+                Entry::sign(
+                    entry_version.max(version),
+                    ACCOUNT,
+                    seq,
+                    prev,
+                    0,
+                    kind,
+                    signer,
+                    signing,
+                ),
             ));
         };
-        push(
-            "genesis with a recovery key",
-            0,
-            EntryKind::Genesis {
-                device: FIRST,
-                key: keys.first.verifying_key(),
-                personal: PERSONAL,
-                server: LOCAL_SERVER.to_owned(),
-                recovery: Some(Box::new(recovery_info(keys))),
-            },
-            Signer::Device(FIRST),
-            &[&keys.first, &keys.recovery],
-        );
-        push(
-            "keyring",
-            1,
-            EntryKind::Keyring {
-                keyring: SealedKeyring {
-                    nonce: Nonce::from_bytes([0x24; NONCE_LEN]),
-                    ciphertext: vec![0xcc; 48],
-                },
-            },
-            Signer::Device(FIRST),
-            &[&keys.first],
-        );
-        push(
-            "vault-add",
-            2,
-            EntryKind::VaultAdd {
-                vault: WORK,
-                kind: VaultKind::Personal,
-            },
-            Signer::Device(FIRST),
-            &[&keys.first],
-        );
-        push(
-            "add-device signed by the recovery key",
-            3,
-            EntryKind::AddDevice {
-                device: SECOND,
-                key: keys.second.verifying_key(),
-                via: Via::Recovery,
-            },
-            Signer::Recovery(keys.recovery_id),
-            &[&keys.recovery],
-        );
-        push(
-            "replace-device",
-            4,
-            EntryKind::ReplaceDevice {
-                old: FIRST,
-                new: SECOND,
-                last: BTreeMap::from([(PERSONAL, 9)]),
-            },
-            Signer::Device(SECOND),
-            &[&keys.second],
-        );
-        push(
-            "add-device after a device credential",
-            5,
-            EntryKind::AddDevice {
-                device: THIRD,
-                key: keys.third.verifying_key(),
-                via: Via::DeviceCredential,
-            },
-            Signer::Device(SECOND),
-            &[&keys.second],
-        );
-        push(
-            "revoke-device with last counters",
-            6,
-            EntryKind::RevokeDevice {
-                device: THIRD,
-                last: BTreeMap::from([(PERSONAL, 3), (WORK, 7)]),
-            },
-            Signer::Recovery(keys.recovery_id),
-            &[&keys.recovery],
-        );
-        push(
-            "vault-delete",
-            7,
-            EntryKind::VaultDelete { vault: WORK },
-            Signer::Device(SECOND),
-            &[&keys.second],
-        );
-        push(
-            "set-recovery to none",
-            8,
-            EntryKind::SetRecovery { recovery: None },
-            Signer::Device(SECOND),
-            &[&keys.second],
-        );
+        rows(&mut push);
         entries
+    }
+
+    fn chain(keys: &Keys) -> Vec<(&'static str, Entry)> {
+        build(REGISTRY_VERSION, |push| {
+            push(
+                "genesis with a recovery key",
+                REGISTRY_VERSION,
+                EntryKind::Genesis {
+                    device: FIRST,
+                    key: keys.first.verifying_key(),
+                    encryption: Some(dek(0x41)),
+                    personal: PERSONAL,
+                    server: LOCAL_SERVER.to_owned(),
+                    recovery: Some(Box::new(recovery_info(keys))),
+                },
+                Signer::Device(FIRST),
+                &[&keys.first, &keys.recovery],
+            );
+            push(
+                "keyring",
+                REGISTRY_VERSION,
+                EntryKind::Keyring {
+                    keyring: SealedKeyring {
+                        nonce: Nonce::from_bytes([0x24; NONCE_LEN]),
+                        ciphertext: vec![0xcc; 48],
+                    },
+                },
+                Signer::Device(FIRST),
+                &[&keys.first],
+            );
+            push(
+                "vault-add",
+                REGISTRY_VERSION,
+                EntryKind::VaultAdd {
+                    vault: WORK,
+                    kind: VaultKind::Personal,
+                },
+                Signer::Device(FIRST),
+                &[&keys.first],
+            );
+            push(
+                "add-device signed by the recovery key",
+                REGISTRY_VERSION,
+                EntryKind::AddDevice {
+                    device: SECOND,
+                    key: keys.second.verifying_key(),
+                    encryption: Some(dek(0x42)),
+                    via: Via::Recovery,
+                },
+                Signer::Recovery(keys.recovery_id),
+                &[&keys.recovery],
+            );
+            push(
+                "replace-device",
+                REGISTRY_VERSION,
+                EntryKind::ReplaceDevice {
+                    old: FIRST,
+                    new: SECOND,
+                    last: BTreeMap::from([(PERSONAL, 9)]),
+                },
+                Signer::Device(SECOND),
+                &[&keys.second],
+            );
+            push(
+                "add-device by pairing",
+                REGISTRY_VERSION,
+                EntryKind::AddDevice {
+                    device: THIRD,
+                    key: keys.third.verifying_key(),
+                    encryption: Some(dek(0x43)),
+                    via: Via::Pairing,
+                },
+                Signer::Device(SECOND),
+                &[&keys.second],
+            );
+            push(
+                "revoke-device with last counters",
+                REGISTRY_VERSION,
+                EntryKind::RevokeDevice {
+                    device: THIRD,
+                    last: BTreeMap::from([(PERSONAL, 3), (WORK, 7)]),
+                },
+                Signer::Recovery(keys.recovery_id),
+                &[&keys.recovery],
+            );
+            push(
+                "vault-delete",
+                REGISTRY_VERSION,
+                EntryKind::VaultDelete { vault: WORK },
+                Signer::Device(SECOND),
+                &[&keys.second],
+            );
+            push(
+                "set-recovery to none",
+                REGISTRY_VERSION,
+                EntryKind::SetRecovery { recovery: None },
+                Signer::Device(SECOND),
+                &[&keys.second],
+            );
+        })
+    }
+
+    fn legacy_chain(keys: &Keys) -> Vec<(&'static str, Entry)> {
+        build(LEGACY_REGISTRY_VERSION, |push| {
+            push(
+                "version 1 genesis without an encryption key",
+                LEGACY_REGISTRY_VERSION,
+                EntryKind::Genesis {
+                    device: FIRST,
+                    key: keys.first.verifying_key(),
+                    encryption: None,
+                    personal: PERSONAL,
+                    server: LOCAL_SERVER.to_owned(),
+                    recovery: None,
+                },
+                Signer::Device(FIRST),
+                &[&keys.first],
+            );
+            push(
+                "version 1 keyring",
+                LEGACY_REGISTRY_VERSION,
+                EntryKind::Keyring {
+                    keyring: SealedKeyring {
+                        nonce: Nonce::from_bytes([0x24; NONCE_LEN]),
+                        ciphertext: vec![0xcc; 48],
+                    },
+                },
+                Signer::Device(FIRST),
+                &[&keys.first],
+            );
+            push(
+                "version 1 self-signed password-credential enrolment",
+                LEGACY_REGISTRY_VERSION,
+                EntryKind::AddDevice {
+                    device: SECOND,
+                    key: keys.second.verifying_key(),
+                    encryption: None,
+                    via: Via::PasswordCredential,
+                },
+                Signer::Device(SECOND),
+                &[&keys.second],
+            );
+            push(
+                "version 2 add-device with an encryption key",
+                REGISTRY_VERSION,
+                EntryKind::AddDevice {
+                    device: THIRD,
+                    key: keys.third.verifying_key(),
+                    encryption: Some(dek(0x43)),
+                    via: Via::PasswordCredential,
+                },
+                Signer::Device(SECOND),
+                &[&keys.second],
+            );
+            push(
+                "version 2 replace-device retires the version 1 devices",
+                REGISTRY_VERSION,
+                EntryKind::ReplaceDevice {
+                    old: SECOND,
+                    new: THIRD,
+                    last: BTreeMap::new(),
+                },
+                Signer::Device(THIRD),
+                &[&keys.third],
+            );
+            push(
+                "version 2 replace-device of the genesis device",
+                REGISTRY_VERSION,
+                EntryKind::ReplaceDevice {
+                    old: FIRST,
+                    new: THIRD,
+                    last: BTreeMap::new(),
+                },
+                Signer::Device(THIRD),
+                &[&keys.third],
+            );
+        })
     }
 
     fn after(
         entries: &[(&str, Entry)],
         prefix: usize,
+        version: u64,
         kind: EntryKind,
         signer: Signer,
         signing: &[&SigningKey],
     ) -> Entry {
         let prev = entries[prefix - 1].1.hash();
-        Entry::sign(ACCOUNT, prefix as u64, prev, 0, kind, signer, signing)
+        Entry::sign(
+            version,
+            ACCOUNT,
+            prefix as u64,
+            prev,
+            0,
+            kind,
+            signer,
+            signing,
+        )
     }
 
-    fn failures(
-        keys: &Keys,
-        entries: &[(&str, Entry)],
-    ) -> Vec<(&'static str, usize, Vec<u8>, &'static str)> {
+    fn raw_entry(
+        version: u64,
+        seq: u64,
+        prev: Hash,
+        kind: &str,
+        body: WireFields,
+        signer: Signer,
+        key: &SigningKey,
+    ) -> Vec<u8> {
+        let body = encode(&WireBody {
+            v: version,
+            seq,
+            body,
+            prev: ByteArray::new(prev),
+            kind: kind.to_owned(),
+            epoch: 0,
+            signer: WireSigner::from_signer(signer),
+            account: ByteArray::new(ACCOUNT.0),
+        });
+        encode(&WireEntry {
+            sigs: vec![ByteArray::new(key.sign(&signed_message(&body)).to_bytes())],
+            body: ByteBuf::from(body),
+        })
+    }
+
+    type Failure = (&'static str, &'static str, usize, Vec<u8>, &'static str);
+
+    fn failures(keys: &Keys, entries: &[(&str, Entry)], legacy: &[(&str, Entry)]) -> Vec<Failure> {
         let vault_add = |vault: VaultId| EntryKind::VaultAdd {
             vault,
             kind: VaultKind::Personal,
         };
+        let add = |device: DeviceId, key: &SigningKey, via: Via| EntryKind::AddDevice {
+            device,
+            key: key.verifying_key(),
+            encryption: Some(dek(0x44)),
+            via,
+        };
+        let current = |name, prefix, kind, signer, signing: &[&SigningKey], error| {
+            (
+                name,
+                "current",
+                prefix,
+                after(entries, prefix, REGISTRY_VERSION, kind, signer, signing).to_cbor(),
+                error,
+            )
+        };
         let mut forged = after(
             entries,
             5,
+            REGISTRY_VERSION,
             vault_add(VaultId([0xa2; ID_LEN])),
             Signer::Device(SECOND),
             &[&keys.second],
         );
         forged.signatures[0] = Signature::from_bytes([7; SIGNATURE_LEN]);
+        let other = |account, seq, prev, epoch| {
+            Entry::sign(
+                REGISTRY_VERSION,
+                account,
+                seq,
+                prev,
+                epoch,
+                vault_add(VaultId([0xa2; ID_LEN])),
+                Signer::Device(FIRST),
+                &[&keys.first],
+            )
+            .to_cbor()
+        };
         let mut rows = vec![
             (
                 "a wrong prev",
+                "current",
                 3,
-                Entry::sign(
-                    ACCOUNT,
-                    3,
-                    [0; KEY_LEN],
-                    0,
-                    vault_add(VaultId([0xa2; ID_LEN])),
-                    Signer::Device(FIRST),
-                    &[&keys.first],
-                )
-                .to_cbor(),
+                other(ACCOUNT, 3, [0; KEY_LEN], 0),
                 "tampered",
             ),
-            ("a replayed seq", 3, entries[2].1.to_cbor(), "tampered"),
+            (
+                "a replayed seq",
+                "current",
+                3,
+                entries[2].1.to_cbor(),
+                "tampered",
+            ),
             (
                 "another account",
+                "current",
                 3,
-                Entry::sign(
-                    AccountId([0x0b; ID_LEN]),
-                    3,
-                    entries[2].1.hash(),
-                    0,
-                    vault_add(VaultId([0xa2; ID_LEN])),
-                    Signer::Device(FIRST),
-                    &[&keys.first],
-                )
-                .to_cbor(),
+                other(AccountId([0x0b; ID_LEN]), 3, entries[2].1.hash(), 0),
                 "invalid_field",
             ),
             (
                 "a later epoch",
+                "current",
                 3,
-                Entry::sign(
-                    ACCOUNT,
-                    3,
-                    entries[2].1.hash(),
-                    1,
-                    vault_add(VaultId([0xa2; ID_LEN])),
-                    Signer::Device(FIRST),
-                    &[&keys.first],
-                )
-                .to_cbor(),
+                other(ACCOUNT, 3, entries[2].1.hash(), 1),
                 "unsupported_version",
             ),
-            (
+            current(
                 "a replaced device signs",
                 5,
-                after(
-                    entries,
-                    5,
-                    vault_add(VaultId([0xa2; ID_LEN])),
-                    Signer::Device(FIRST),
-                    &[&keys.first],
-                )
-                .to_cbor(),
+                vault_add(VaultId([0xa2; ID_LEN])),
+                Signer::Device(FIRST),
+                &[&keys.first],
                 "unknown_signer",
             ),
-            ("a forged signature", 5, forged.to_cbor(), "tampered"),
+            (
+                "a forged signature",
+                "current",
+                5,
+                forged.to_cbor(),
+                "tampered",
+            ),
+        ];
+        for (name, via, error) in [
+            (
+                "a self-signed password-credential enrolment",
+                Via::PasswordCredential,
+                "unknown_signer",
+            ),
             (
                 "a self-signed device-credential enrolment",
-                5,
-                after(
-                    entries,
-                    5,
-                    EntryKind::AddDevice {
-                        device: THIRD,
-                        key: keys.third.verifying_key(),
-                        via: Via::DeviceCredential,
-                    },
-                    Signer::Device(THIRD),
-                    &[&keys.third],
-                )
-                .to_cbor(),
+                Via::DeviceCredential,
+                "unknown_signer",
+            ),
+            (
+                "a self-signed pairing enrolment",
+                Via::Pairing,
                 "unknown_signer",
             ),
             (
                 "a self-signed recovery enrolment while a recovery key is set",
+                Via::Recovery,
+                "invalid_field",
+            ),
+        ] {
+            rows.push(current(
+                name,
                 5,
-                after(
-                    entries,
-                    5,
-                    EntryKind::AddDevice {
-                        device: THIRD,
-                        key: keys.third.verifying_key(),
-                        via: Via::Recovery,
-                    },
-                    Signer::Device(THIRD),
-                    &[&keys.third],
-                )
-                .to_cbor(),
+                add(DeviceId([0x44; ID_LEN]), &keys.third, via),
+                Signer::Device(DeviceId([0x44; ID_LEN])),
+                &[&keys.third],
+                error,
+            ));
+        }
+        rows.extend([
+            current(
+                "a self-signed recovery enrolment without a recovery key",
+                9,
+                add(DeviceId([0x44; ID_LEN]), &keys.third, Via::Recovery),
+                Signer::Device(DeviceId([0x44; ID_LEN])),
+                &[&keys.third],
+                "invalid_field",
+            ),
+            current(
+                "a recovery enrolment signed by an active device",
+                5,
+                add(DeviceId([0x44; ID_LEN]), &keys.third, Via::Recovery),
+                Signer::Device(SECOND),
+                &[&keys.second],
+                "invalid_field",
+            ),
+            current(
+                "a pairing enrolment signed by the recovery key",
+                5,
+                add(DeviceId([0x44; ID_LEN]), &keys.third, Via::Pairing),
+                Signer::Recovery(keys.recovery_id),
+                &[&keys.recovery],
                 "unknown_signer",
             ),
-            (
+            current(
                 "set-recovery without the new recovery key",
                 5,
-                after(
-                    entries,
-                    5,
-                    EntryKind::SetRecovery {
-                        recovery: Some(Box::new(recovery_info(keys))),
-                    },
-                    Signer::Device(SECOND),
-                    &[&keys.second],
-                )
-                .to_cbor(),
+                EntryKind::SetRecovery {
+                    recovery: Some(Box::new(recovery_info(keys))),
+                },
+                Signer::Device(SECOND),
+                &[&keys.second],
                 "unknown_signer",
             ),
-            (
+            current(
                 "the recovery key adds a vault",
                 5,
-                after(
-                    entries,
-                    5,
-                    vault_add(VaultId([0xa2; ID_LEN])),
-                    Signer::Recovery(keys.recovery_id),
-                    &[&keys.recovery],
-                )
-                .to_cbor(),
+                vault_add(VaultId([0xa2; ID_LEN])),
+                Signer::Recovery(keys.recovery_id),
+                &[&keys.recovery],
                 "unknown_signer",
             ),
-            (
+            current(
                 "a device id used twice",
                 5,
-                after(
-                    entries,
-                    5,
-                    EntryKind::AddDevice {
-                        device: FIRST,
-                        key: keys.third.verifying_key(),
-                        via: Via::DeviceCredential,
-                    },
-                    Signer::Device(SECOND),
-                    &[&keys.second],
-                )
-                .to_cbor(),
+                add(FIRST, &keys.third, Via::Pairing),
+                Signer::Device(SECOND),
+                &[&keys.second],
+                "invalid_field",
+            ),
+            current(
+                "the personal vault deleted",
+                5,
+                EntryKind::VaultDelete { vault: PERSONAL },
+                Signer::Device(SECOND),
+                &[&keys.second],
+                "invalid_field",
+            ),
+            current(
+                "a deleted vault id added again",
+                8,
+                vault_add(WORK),
+                Signer::Device(SECOND),
+                &[&keys.second],
                 "invalid_field",
             ),
             (
-                "the personal vault deleted",
+                "a version 1 entry after a version 2 entry",
+                "current",
                 5,
                 after(
                     entries,
                     5,
-                    EntryKind::VaultDelete { vault: PERSONAL },
+                    LEGACY_REGISTRY_VERSION,
+                    vault_add(VaultId([0xa2; ID_LEN])),
                     Signer::Device(SECOND),
                     &[&keys.second],
                 )
                 .to_cbor(),
-                "invalid_field",
+                "downgrade",
             ),
-            (
-                "a deleted vault id added again",
-                8,
-                after(
-                    entries,
-                    8,
-                    vault_add(WORK),
-                    Signer::Device(SECOND),
-                    &[&keys.second],
-                )
-                .to_cbor(),
-                "invalid_field",
-            ),
-        ];
+        ]);
         let genesis = &entries[0].1;
         let mut extra = genesis.to_cbor();
         let fields = encode(&WireFields {
@@ -1155,62 +1424,166 @@ mod tests {
                 .unwrap()
                 .sigs,
         });
-        rows.push(("an extra field", 0, extra, "malformed"));
-        let unbound = encode(&WireBody {
-            v: REGISTRY_VERSION,
-            seq: 5,
-            body: WireFields {
-                old: Some(ByteArray::new(THIRD.0)),
-                new: Some(ByteArray::new(SECOND.0)),
-                ..WireFields::default()
-            },
-            prev: ByteArray::new(entries[4].1.hash()),
-            kind: "replace-device".to_owned(),
-            epoch: 0,
-            signer: WireSigner::from_signer(Signer::Device(SECOND)),
-            account: ByteArray::new(ACCOUNT.0),
-        });
+        rows.push(("an extra field", "current", 0, extra, "malformed"));
         rows.push((
             "a replace-device without final counters",
+            "current",
             5,
-            encode(&WireEntry {
-                sigs: vec![ByteArray::new(
-                    keys.second.sign(&signed_message(&unbound)).to_bytes(),
-                )],
-                body: ByteBuf::from(unbound),
-            }),
+            raw_entry(
+                REGISTRY_VERSION,
+                5,
+                entries[4].1.hash(),
+                "replace-device",
+                WireFields {
+                    old: Some(ByteArray::new(THIRD.0)),
+                    new: Some(ByteArray::new(SECOND.0)),
+                    ..WireFields::default()
+                },
+                Signer::Device(SECOND),
+                &keys.second,
+            ),
             "malformed",
         ));
         rows.push((
+            "a version 2 add-device without dek_pub",
+            "current",
+            5,
+            raw_entry(
+                REGISTRY_VERSION,
+                5,
+                entries[4].1.hash(),
+                "add-device",
+                WireFields {
+                    device: Some(ByteArray::new([0x44; ID_LEN])),
+                    dsk_pub: Some(ByteArray::new(keys.third.verifying_key().to_bytes())),
+                    via: Some("pairing".to_owned()),
+                    ..WireFields::default()
+                },
+                Signer::Device(SECOND),
+                &keys.second,
+            ),
+            "malformed",
+        ));
+        rows.push((
+            "an unknown entry version",
+            "current",
+            5,
+            raw_entry(
+                REGISTRY_VERSION + 1,
+                5,
+                entries[4].1.hash(),
+                "vault-delete",
+                WireFields {
+                    vault: Some(ByteArray::new(WORK.0)),
+                    ..WireFields::default()
+                },
+                Signer::Device(SECOND),
+                &keys.second,
+            ),
+            "unsupported_version",
+        ));
+        rows.push((
             "trailing bytes",
+            "current",
             0,
             [genesis.to_cbor(), vec![0]].concat(),
             "non_canonical",
+        ));
+        rows.push((
+            "a version 1 add-device with dek_pub",
+            "legacy",
+            2,
+            raw_entry(
+                LEGACY_REGISTRY_VERSION,
+                2,
+                legacy[1].1.hash(),
+                "add-device",
+                WireFields {
+                    device: Some(ByteArray::new(SECOND.0)),
+                    dek_pub: Some(ByteArray::new(dek(0x42).to_bytes())),
+                    dsk_pub: Some(ByteArray::new(keys.second.verifying_key().to_bytes())),
+                    via: Some("password-credential".to_owned()),
+                    ..WireFields::default()
+                },
+                Signer::Device(SECOND),
+                &keys.second,
+            ),
+            "malformed",
+        ));
+        rows.push((
+            "a version 1 genesis that names a server",
+            "legacy",
+            0,
+            raw_entry(
+                LEGACY_REGISTRY_VERSION,
+                0,
+                [0; KEY_LEN],
+                "genesis",
+                WireFields {
+                    server: Some("https://sync.scala.gg".to_owned()),
+                    ..legacy[0].1.kind.to_wire()
+                },
+                Signer::Device(FIRST),
+                &keys.first,
+            ),
+            "unsupported_version",
+        ));
+        rows.push((
+            "a version 1 self-signed enrolment after a version 2 entry",
+            "legacy",
+            4,
+            after(
+                legacy,
+                4,
+                LEGACY_REGISTRY_VERSION,
+                EntryKind::AddDevice {
+                    device: DeviceId([0x44; ID_LEN]),
+                    key: keys.first.verifying_key(),
+                    encryption: None,
+                    via: Via::PasswordCredential,
+                },
+                Signer::Device(DeviceId([0x44; ID_LEN])),
+                &[&keys.first],
+            )
+            .to_cbor(),
+            "downgrade",
         ));
         rows
     }
 
     fn render(keys: &Keys) -> Value {
         let entries = chain(keys);
+        let legacy = legacy_chain(keys);
         let key = |key: &SigningKey| hex::encode(key.verifying_key().to_bytes());
+        let listed = |entries: &[(&str, Entry)]| {
+            entries
+                .iter()
+                .map(|(name, entry)| {
+                    json!({
+                        "name": name,
+                        "v": entry.version,
+                        "entry_hex": hex::encode(entry.to_cbor()),
+                        "body_hex": hex::encode(&entry.body),
+                        "hash_hex": hex::encode(entry.hash()),
+                        "signatures_hex": entry.signatures.iter().map(|signature| hex::encode(signature.to_bytes())).collect::<Vec<_>>(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
         json!({
-            "description": "Account registry entries: deterministic CBOR {body: bstr(entry_body), sigs: [ed25519]}; entry_body is {v, seq, body, prev, type, epoch, signer, account}; prev is SHA-256 of the previous entry_body; each signature covers \"astra/v1/registry-entry\" || entry_body",
-            "confirmed_by": "SHA-256 of each body and every Ed25519 signature checked with the Python cryptography package; every body and entry rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the public keys, the recovery id and the signatures from this file",
+            "description": "Account registry entries: deterministic CBOR {body: bstr(entry_body), sigs: [ed25519]}; entry_body is {v, seq, body, prev, type, epoch, signer, account}; prev is SHA-256 of the previous entry_body; each signature covers \"astra/v1/registry-entry\" || entry_body. Version 2 entries carry dek_pub (X25519) on genesis and add-device and are never self-signed; version 1 entries have no dek_pub, are read only to verify stores made before version 2, and are refused after the first version 2 entry",
+            "confirmed_by": "SHA-256 of each body, every Ed25519 signature and every Ed25519 and X25519 public key from its seed checked with the Python cryptography package; every body and entry rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the public keys, the recovery id and the signatures from this file",
             "keys": {
-                "first": {"seed_hex": hex::encode([1u8; KEY_LEN]), "public_hex": key(&keys.first)},
-                "second": {"seed_hex": hex::encode([2u8; KEY_LEN]), "public_hex": key(&keys.second)},
-                "third": {"seed_hex": hex::encode([3u8; KEY_LEN]), "public_hex": key(&keys.third)},
+                "first": {"seed_hex": hex::encode([1u8; KEY_LEN]), "public_hex": key(&keys.first), "dek_seed_hex": hex::encode([0x41u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x41).to_bytes())},
+                "second": {"seed_hex": hex::encode([2u8; KEY_LEN]), "public_hex": key(&keys.second), "dek_seed_hex": hex::encode([0x42u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x42).to_bytes())},
+                "third": {"seed_hex": hex::encode([3u8; KEY_LEN]), "public_hex": key(&keys.third), "dek_seed_hex": hex::encode([0x43u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x43).to_bytes())},
                 "recovery": {"recovery_key_hex": hex::encode([5u8; KEY_LEN]), "public_hex": key(&keys.recovery), "recovery_id_hex": hex::encode(keys.recovery_id)},
             },
-            "entries": entries.iter().map(|(name, entry)| json!({
+            "entries": listed(&entries),
+            "legacy_entries": listed(&legacy),
+            "failures": failures(keys, &entries, &legacy).into_iter().map(|(name, chain, prefix, entry, error)| json!({
                 "name": name,
-                "entry_hex": hex::encode(entry.to_cbor()),
-                "body_hex": hex::encode(&entry.body),
-                "hash_hex": hex::encode(entry.hash()),
-                "signatures_hex": entry.signatures.iter().map(|signature| hex::encode(signature.to_bytes())).collect::<Vec<_>>(),
-            })).collect::<Vec<_>>(),
-            "failures": failures(keys, &entries).into_iter().map(|(name, prefix, entry, error)| json!({
-                "name": name,
+                "chain": chain,
                 "prefix": prefix,
                 "entry_hex": hex::encode(entry),
                 "error": error,
@@ -1229,6 +1602,24 @@ mod tests {
         hex::decode(text.as_str().unwrap()).unwrap()
     }
 
+    fn stored(vectors: &Value, chain: &str) -> Vec<Vec<u8>> {
+        vectors[chain]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| decoded(&entry["entry_hex"]))
+            .collect()
+    }
+
+    #[test]
+    #[ignore]
+    fn print_vectors() {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&render(&keys())).unwrap()
+        );
+    }
+
     #[test]
     fn entries_match_the_shared_vectors() {
         assert_eq!(render(&keys()), vectors());
@@ -1237,16 +1628,14 @@ mod tests {
     #[test]
     fn the_shared_chain_verifies_and_ends_in_the_expected_state() {
         let vectors = vectors();
-        let entries: Vec<Vec<u8>> = vectors["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| decoded(&entry["entry_hex"]))
-            .collect();
+        let entries = stored(&vectors, "entries");
         let registry = Registry::from_entries(entries.iter().map(Vec::as_slice)).unwrap();
         let keys = keys();
         assert_eq!(registry.head().0, 8);
         assert_eq!(registry.active_devices().collect::<Vec<_>>(), [SECOND]);
+        assert_eq!(registry.encryption_key(SECOND), Some(dek(0x42)));
+        assert_eq!(registry.encryption_key(THIRD), None);
+        assert!(!registry.is_legacy());
         assert_eq!(registry.recovery(), None);
         assert_eq!(
             registry.vaults().keys().copied().collect::<Vec<_>>(),
@@ -1293,21 +1682,36 @@ mod tests {
             registry.commit_signer(SECOND, (9, at(8).1), WORK, 1).err(),
             Some(VaultError::Tampered)
         );
-        for entry in &entries {
+        for entry in entries.iter().chain(&stored(&vectors, "legacy_entries")) {
             assert_eq!(Entry::from_cbor(entry).unwrap().to_cbor(), *entry);
         }
     }
 
     #[test]
+    fn a_version_1_prefix_verifies_and_ends_in_version_2() {
+        let vectors = vectors();
+        let entries = stored(&vectors, "legacy_entries");
+        let prefix = Registry::from_entries(entries[..3].iter().map(Vec::as_slice)).unwrap();
+        assert!(prefix.is_legacy());
+        assert_eq!(prefix.active_devices().count(), 2);
+        assert_eq!(prefix.encryption_key(SECOND), None);
+        let registry = Registry::from_entries(entries.iter().map(Vec::as_slice)).unwrap();
+        assert!(!registry.is_legacy());
+        assert_eq!(registry.active_devices().collect::<Vec<_>>(), [THIRD]);
+        assert_eq!(registry.encryption_key(THIRD), Some(dek(0x43)));
+    }
+
+    #[test]
     fn invalid_entries_are_refused_with_the_shared_errors() {
         let vectors = vectors();
-        let entries: Vec<Vec<u8>> = vectors["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| decoded(&entry["entry_hex"]))
-            .collect();
         for failure in vectors["failures"].as_array().unwrap() {
+            let entries = stored(
+                &vectors,
+                match failure["chain"].as_str().unwrap() {
+                    "current" => "entries",
+                    _ => "legacy_entries",
+                },
+            );
             let prefix = failure["prefix"].as_u64().unwrap() as usize;
             let candidate = decoded(&failure["entry_hex"]);
             let result = Entry::from_cbor(&candidate).and_then(|entry| {
@@ -1326,115 +1730,167 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_decoded_genesis_keeps_the_server_it_names() {
-        let entry = chain(&keys()).remove(0).1;
-        let bytes = entry.to_cbor();
-        let decoded = Entry::from_cbor(&bytes).unwrap();
-        assert!(matches!(
-            &decoded.kind,
-            EntryKind::Genesis { server, .. } if server == LOCAL_SERVER
-        ));
-        assert_eq!(decoded.to_cbor(), bytes);
-        let registry = Registry::from_entries([bytes.as_slice()].into_iter()).unwrap();
-        assert_eq!(registry.server, LOCAL_SERVER);
+    fn genesis(keys: &Keys, server: &str) -> (Registry, Vec<u8>) {
+        Registry::genesis(
+            REGISTRY_VERSION,
+            ACCOUNT,
+            EntryKind::Genesis {
+                device: FIRST,
+                key: keys.first.verifying_key(),
+                encryption: Some(dek(0x41)),
+                personal: PERSONAL,
+                server: server.to_owned(),
+                recovery: None,
+            },
+            &[&keys.first],
+        )
+        .unwrap()
     }
 
     #[test]
-    fn self_enrolment_is_accepted_only_on_a_local_registry() {
+    fn a_decoded_genesis_keeps_the_server_it_names() {
         let keys = keys();
-        let genesis = |server: &str| {
-            Registry::genesis(
-                ACCOUNT,
-                EntryKind::Genesis {
-                    device: FIRST,
-                    key: keys.first.verifying_key(),
-                    personal: PERSONAL,
-                    server: server.to_owned(),
-                    recovery: None,
-                },
-                &[&keys.first],
-            )
-            .unwrap()
-        };
-        let (local, _) = genesis(LOCAL_SERVER);
-        let (synced, synced_genesis) = genesis("https://sync.scala.gg");
-        assert_eq!(
-            Entry::from_cbor(&synced_genesis).err(),
-            Some(VaultError::UnsupportedVersion)
-        );
-        for via in [Via::PasswordCredential, Via::Recovery] {
-            let enrol = |mut registry: Registry| {
-                registry.append(
-                    EntryKind::AddDevice {
-                        device: SECOND,
-                        key: keys.second.verifying_key(),
-                        via,
-                    },
-                    Signer::Device(SECOND),
-                    &[&keys.second],
-                )
-            };
-            assert!(enrol(local.clone()).is_ok());
-            assert_eq!(enrol(synced.clone()).err(), Some(VaultError::UnknownSigner));
+        for server in [LOCAL_SERVER, "https://sync.scala.gg"] {
+            let (_, bytes) = genesis(&keys, server);
+            let decoded = Entry::from_cbor(&bytes).unwrap();
+            assert!(matches!(
+                &decoded.kind,
+                EntryKind::Genesis { server: named, .. } if named == server
+            ));
+            assert_eq!(decoded.to_cbor(), bytes);
+            let registry = Registry::from_entries([bytes.as_slice()].into_iter()).unwrap();
+            assert_eq!(registry.server, server);
+            assert_eq!(registry.is_local(), server == LOCAL_SERVER);
+        }
+    }
+
+    #[test]
+    fn no_version_2_registry_accepts_a_self_signed_enrolment() {
+        let keys = keys();
+        for server in [LOCAL_SERVER, "https://sync.scala.gg"] {
+            let (registry, _) = genesis(&keys, server);
+            for via in [
+                Via::Pairing,
+                Via::Recovery,
+                Via::PasswordCredential,
+                Via::DeviceCredential,
+            ] {
+                let mut registry = registry.clone();
+                let kind = EntryKind::AddDevice {
+                    device: SECOND,
+                    key: keys.second.verifying_key(),
+                    encryption: Some(dek(0x42)),
+                    via,
+                };
+                let refused = if via == Via::Recovery {
+                    VaultError::InvalidField
+                } else {
+                    VaultError::UnknownSigner
+                };
+                assert_eq!(
+                    registry
+                        .clone()
+                        .append(kind.clone(), Signer::Device(SECOND), &[&keys.second])
+                        .err(),
+                    Some(refused)
+                );
+                assert_eq!(
+                    registry
+                        .clone()
+                        .append_versioned(
+                            LEGACY_REGISTRY_VERSION,
+                            kind.clone(),
+                            Signer::Device(SECOND),
+                            &[&keys.second]
+                        )
+                        .err(),
+                    Some(VaultError::Downgrade)
+                );
+                assert_eq!(
+                    registry
+                        .append(kind, Signer::Device(FIRST), &[&keys.first])
+                        .is_ok(),
+                    via != Via::Recovery
+                );
+            }
         }
     }
 
     #[test]
     fn appending_uses_the_same_rules_as_verifying() {
         let keys = keys();
-        let (mut registry, genesis) = Registry::genesis(
-            ACCOUNT,
-            EntryKind::Genesis {
-                device: FIRST,
-                key: keys.first.verifying_key(),
-                personal: PERSONAL,
-                server: LOCAL_SERVER.to_owned(),
-                recovery: None,
-            },
-            &[&keys.first],
-        )
-        .unwrap();
+        let (mut registry, genesis) = genesis(&keys, LOCAL_SERVER);
         let mut stored = vec![genesis];
-        for index in 0..MAX_ACTIVE_DEVICES - 1 {
+        let add = |registry: &mut Registry, byte: u8| {
             let mut id = [0xd0; ID_LEN];
-            id[0] = index as u8;
-            let device = DeviceId(id);
-            let key = SigningKey::from_seed(SymmetricKey::from_bytes([index as u8; KEY_LEN]));
-            stored.push(
-                registry
-                    .append(
-                        EntryKind::AddDevice {
-                            device,
-                            key: key.verifying_key(),
-                            via: Via::PasswordCredential,
-                        },
-                        Signer::Device(device),
-                        &[&key],
-                    )
-                    .unwrap(),
-            );
+            id[0] = byte;
+            let key = SigningKey::from_seed(SymmetricKey::from_bytes([byte; KEY_LEN]));
+            registry.append(
+                EntryKind::AddDevice {
+                    device: DeviceId(id),
+                    key: key.verifying_key(),
+                    encryption: Some(dek(byte)),
+                    via: Via::Pairing,
+                },
+                Signer::Device(FIRST),
+                &[&keys.first],
+            )
+        };
+        for index in 0..MAX_ACTIVE_DEVICES - 1 {
+            stored.push(add(&mut registry, index as u8).unwrap());
         }
         let full = registry.clone();
-        let extra = SigningKey::from_seed(SymmetricKey::from_bytes([0xee; KEY_LEN]));
+        assert_eq!(
+            Registry::from_entries(stored.iter().map(Vec::as_slice)).unwrap(),
+            full
+        );
+        let over = add(&mut registry, 0xee).unwrap();
+        assert!(!registry.within_cap());
+        assert_eq!(
+            add(&mut registry.clone(), 0xef).err(),
+            Some(VaultError::TooLarge)
+        );
         assert_eq!(
             registry
+                .clone()
                 .append(
-                    EntryKind::AddDevice {
-                        device: DeviceId([0xee; ID_LEN]),
-                        key: extra.verifying_key(),
-                        via: Via::PasswordCredential,
+                    EntryKind::VaultAdd {
+                        vault: WORK,
+                        kind: VaultKind::Personal,
                     },
-                    Signer::Device(DeviceId([0xee; ID_LEN])),
-                    &[&extra],
+                    Signer::Device(FIRST),
+                    &[&keys.first],
                 )
                 .err(),
             Some(VaultError::TooLarge)
         );
-        assert_eq!(registry, full);
+        let mut ended_over = stored.clone();
+        ended_over.push(over.clone());
+        assert_eq!(
+            Registry::from_entries(ended_over.iter().map(Vec::as_slice)).err(),
+            Some(VaultError::TooLarge)
+        );
+        let mut id = [0xd0; ID_LEN];
+        id[0] = 0xee;
+        let replaced = registry
+            .append(
+                EntryKind::ReplaceDevice {
+                    old: FIRST,
+                    new: DeviceId(id),
+                    last: BTreeMap::new(),
+                },
+                Signer::Device(DeviceId(id)),
+                &[&SigningKey::from_seed(SymmetricKey::from_bytes(
+                    [0xee; KEY_LEN],
+                ))],
+            )
+            .unwrap();
+        assert!(registry.within_cap());
+        assert_eq!(registry.active_devices().count(), MAX_ACTIVE_DEVICES);
+        stored.extend([over, replaced]);
         assert_eq!(
             Registry::from_entries(stored.iter().map(Vec::as_slice)).unwrap(),
-            full
+            registry
         );
     }
 }

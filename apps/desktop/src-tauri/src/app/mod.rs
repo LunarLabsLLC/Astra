@@ -265,10 +265,10 @@ impl Desktop {
         };
         let (store, protection) = match device_key {
             Ok(key) => match VaultStore::unlock(&self.vault_path, Unlock::Device(&key)) {
-                Ok(store) => {
+                Ok(mut store) => {
                     if methods.password {
                         let password = password.ok_or(UiError::PasswordRequired)?;
-                        store.reauthenticate(Unlock::Password(password.as_bytes()))?;
+                        store.keep_password_identity(password.as_bytes())?;
                     }
                     (store, Protection::DesktopKeyring)
                 }
@@ -382,7 +382,7 @@ impl Desktop {
     }
 
     fn enrol(&self, store: &mut VaultStore, credential: Unlock<'_>) -> Protection {
-        if !self.keystore.available() {
+        if store.is_read_only() || !self.keystore.available() {
             return Protection::PasswordOnly;
         }
         let Ok(binding) = new_binding() else {

@@ -379,6 +379,18 @@
       press("Enter");
       await until(() => rows().length === 3, "unlocked with the new master password", 30000);
       await report("ok", "with a master password set the keyring unlock asks for it");
+      await report("wait", "forgetkey");
+      press("l", { ctrlKey: true });
+      type(await until(() => document.getElementById("unlock-password"), "password asked without the keyring item", 30000), password);
+      press("Enter");
+      await until(() => rows().length === 3, "unlocked with the master password after the keyring item was lost", 30000);
+      const restored = await invoke("status");
+      await report(restored.protection === "desktopKeyring" ? "ok" : "fail", `the master password restores a lost keyring item: ${restored.protection}`);
+      press("l", { ctrlKey: true });
+      type(await until(() => document.getElementById("unlock-password"), "password asked", 30000), password);
+      press("Enter");
+      await until(() => rows().length === 3, "unlocked through the restored keyring item", 30000);
+      await report("ok", "the restored keyring item opens the vault again");
     }
     const forgotten = async () => {
       press("l", { ctrlKey: true });

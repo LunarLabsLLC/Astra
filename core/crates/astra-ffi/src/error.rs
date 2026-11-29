@@ -26,6 +26,10 @@ pub enum AstraError {
     WrongCredential,
     #[error("this action needs the Recovery Key or the master password")]
     CredentialTooWeak,
+    #[error(
+        "this device is not enrolled; unlock with the Recovery Key or pair it from an enrolled device"
+    )]
+    NotEnrolled,
     #[error("the keystore refused the operation")]
     DeviceKey { reason: DeviceKeyError },
     #[error("the operation is not allowed on this item")]
@@ -67,6 +71,7 @@ impl From<VaultError> for AstraError {
             | VaultError::UnknownSigner
             | VaultError::Tampered => Self::Tampered,
             VaultError::CredentialRequired => Self::CredentialTooWeak,
+            VaultError::NotEnrolled => Self::NotEnrolled,
             VaultError::NotFound => Self::NotFound,
             VaultError::PersonalVault
             | VaultError::OrganisationVault

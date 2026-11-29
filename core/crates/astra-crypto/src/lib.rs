@@ -30,8 +30,8 @@ pub use key::{
     KEY_LEN, Purpose, RECOVERY_ID_LABEL, RecoveryId, SubKey, SymmetricKey, random_bytes, sha256,
 };
 pub use keywrap::{
-    DeviceKeyKind, DeviceWrappingKey, WRAPPED_KEY_LEN, unwrap_key, unwrap_pair_with_device,
-    unwrap_with_device, wrap_key, wrap_pair_with_device, wrap_with_device,
+    DeviceKeyKind, DeviceWrappingKey, WRAPPED_KEY_LEN, decrypt_keys, encrypt_keys, unwrap_key,
+    unwrap_keys_with_device, unwrap_with_device, wrap_key, wrap_keys_with_device, wrap_with_device,
 };
 pub use password::{Argon2Profile, SALT_LEN, derive_password_key};
 pub use recovery::{

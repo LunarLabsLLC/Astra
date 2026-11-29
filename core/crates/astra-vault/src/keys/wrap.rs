@@ -11,15 +11,16 @@ use crate::{
 };
 
 pub const WRAP_LABEL: &str = "astra/v1/key-wrap";
+const PASSWORD_IDENTITY_LABEL: &str = "astra/v1/password-identity";
 const MAX_WRAPPED_KEY_LEN: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WrapContext {
-    UserKeyByDevice {
+    DeviceSlot {
         device: DeviceId,
         store: StoreId,
     },
-    DeviceSlot {
+    PasswordIdentity {
         device: DeviceId,
         store: StoreId,
     },
@@ -39,13 +40,6 @@ pub enum WrapContext {
         vault: VaultId,
         item: ItemId,
         kid: KeyId,
-    },
-    DeviceSigningKey {
-        device: DeviceId,
-    },
-    SignerChain {
-        store: StoreId,
-        generation: u64,
     },
     RecoveryPublicKey,
     RecoveryKeyDisplayed,
@@ -80,13 +74,14 @@ impl WrapContext {
             generation: None,
         };
         match *self {
-            Self::UserKeyByDevice { device, store } => {
-                aad.kind = "user-key-device";
+            Self::DeviceSlot { device, store } => {
+                aad.kind = "device-slot";
                 aad.device = Some(ByteArray::new(device.0));
                 aad.store = Some(ByteArray::new(store.0));
             }
-            Self::DeviceSlot { device, store } => {
-                aad.kind = "device-slot";
+            Self::PasswordIdentity { device, store } => {
+                aad.label = PASSWORD_IDENTITY_LABEL;
+                aad.kind = "password-identity";
                 aad.device = Some(ByteArray::new(device.0));
                 aad.store = Some(ByteArray::new(store.0));
             }
@@ -110,15 +105,6 @@ impl WrapContext {
                 aad.vault = Some(ByteArray::new(vault.0));
                 aad.item = Some(ByteArray::new(item.0));
                 aad.kid = Some(ByteArray::new(kid.0));
-            }
-            Self::DeviceSigningKey { device } => {
-                aad.kind = "device-signing-key";
-                aad.device = Some(ByteArray::new(device.0));
-            }
-            Self::SignerChain { store, generation } => {
-                aad.kind = "signer-chain";
-                aad.store = Some(ByteArray::new(store.0));
-                aad.generation = Some(generation);
             }
             Self::RecoveryPublicKey => aad.kind = "recovery-public-key",
             Self::RecoveryKeyDisplayed => aad.kind = "recovery-key-displayed",
@@ -324,17 +310,9 @@ mod tests {
     fn context(case: &Case) -> WrapContext {
         let profile = || Argon2Profile::from_name(case.argon2.as_deref().unwrap()).unwrap();
         match case.context.as_str() {
-            "user-key-device" => WrapContext::UserKeyByDevice {
-                device: DeviceId(array(&case.device_id_hex)),
-                store: StoreId(array(&case.store_id_hex)),
-            },
             "device-slot" => WrapContext::DeviceSlot {
                 device: DeviceId(array(&case.device_id_hex)),
                 store: StoreId(array(&case.store_id_hex)),
-            },
-            "signer-chain" => WrapContext::SignerChain {
-                store: StoreId(array(&case.store_id_hex)),
-                generation: case.generation.unwrap(),
             },
             "user-key-recovery" => WrapContext::UserKeyByRecovery,
             "user-key-password" => WrapContext::UserKeyByPassword {
@@ -352,9 +330,6 @@ mod tests {
                 vault: VaultId(array(&case.vault_id_hex)),
                 item: ItemId(array(&case.item_id_hex)),
                 kid: KeyId(array(&case.kid_hex)),
-            },
-            "device-signing-key" => WrapContext::DeviceSigningKey {
-                device: DeviceId(array(&case.device_id_hex)),
             },
             "recovery-public-key" => WrapContext::RecoveryPublicKey,
             "recovery-key-displayed" => WrapContext::RecoveryKeyDisplayed,
@@ -386,7 +361,7 @@ mod tests {
             .derive(Purpose::KeyWrap);
         let key: [u8; 32] = array(&Some(vectors.key_hex.clone()));
         let nonce = Nonce::from_bytes(array(&Some(vectors.nonce_hex.clone())));
-        assert_eq!(vectors.cases.len(), 14);
+        assert_eq!(vectors.cases.len(), 11);
         let mut aads = std::collections::HashSet::new();
         for case in &vectors.cases {
             let context = context(case);

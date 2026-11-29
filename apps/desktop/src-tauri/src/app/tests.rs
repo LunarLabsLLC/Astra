@@ -14,6 +14,7 @@ const SECRET: &str = "JBSWY3DPEHPK3PXP";
 struct MemoryKeystore {
     present: bool,
     failing: AtomicBool,
+    created: AtomicU64,
     items: Mutex<BTreeMap<String, Vec<u8>>>,
     gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
@@ -39,6 +40,7 @@ impl Keystore for Arc<MemoryKeystore> {
             return Err(KeystoreError::Exists);
         }
         let secret = DeviceKey::generate_secret()?;
+        self.created.fetch_add(1, Ordering::SeqCst);
         items.insert(binding.to_owned(), secret.to_vec());
         DeviceKey::from_secret(secret.as_slice())
     }
@@ -247,11 +249,65 @@ fn a_lost_keyring_item_is_replaced_after_a_master_password_unlock() {
         Protection::DesktopKeyring
     );
     assert_eq!(fixture.keystore.count(), 1);
+    fixture
+        .desktop
+        .create_folder(&personal(&fixture.desktop), "Work", None)
+        .unwrap();
     fixture.desktop.lock();
     assert_eq!(
         fixture.desktop.unlock(password()).unwrap(),
         Protection::DesktopKeyring
     );
+}
+
+#[test]
+fn a_password_that_cannot_enrol_makes_no_keyring_item_until_a_keyring_unlock_seals_it() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(password()).unwrap();
+    let groups = fixture.desktop.take_recovery_key().unwrap().unwrap();
+    fixture.desktop.finish_recovery_key(true).unwrap();
+    fixture.desktop.lock();
+    fixture.keystore.forget_all();
+    assert_eq!(
+        fixture
+            .desktop
+            .unlock_with_recovery_key(&groups.join(" "))
+            .unwrap(),
+        Protection::DesktopKeyring
+    );
+    fixture.desktop.lock();
+    let binding = fixture.keystore.items.lock().unwrap().clone();
+    fixture.keystore.forget_all();
+    let created = fixture.keystore.created.load(Ordering::SeqCst);
+    assert_eq!(
+        fixture.desktop.unlock(password()).unwrap(),
+        Protection::PasswordOnly
+    );
+    assert_eq!(fixture.keystore.created.load(Ordering::SeqCst), created);
+    assert_eq!(fixture.keystore.count(), 0);
+    assert_eq!(
+        fixture
+            .desktop
+            .create_folder(&personal(&fixture.desktop), "Refused", None)
+            .err(),
+        Some(UiError::Internal)
+    );
+    fixture.desktop.lock();
+    *fixture.keystore.items.lock().unwrap() = binding;
+    assert_eq!(
+        fixture.desktop.unlock(password()).unwrap(),
+        Protection::DesktopKeyring
+    );
+    fixture.desktop.lock();
+    fixture.keystore.forget_all();
+    assert_eq!(
+        fixture.desktop.unlock(password()).unwrap(),
+        Protection::DesktopKeyring
+    );
+    fixture
+        .desktop
+        .create_folder(&personal(&fixture.desktop), "Work", None)
+        .unwrap();
 }
 
 #[test]
