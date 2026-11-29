@@ -1598,3 +1598,53 @@ fn a_move_to_another_vault_can_land_in_one_of_its_folders() {
     );
     assert_eq!(store.entry_folder(client, moved).unwrap(), Some(ci));
 }
+
+fn normalization_case(name: &str) -> Vec<u8> {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../spec/vectors/vault/password-normalization.json"
+    ))
+    .unwrap();
+    let case = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == name)
+        .unwrap();
+    hex::decode(case["password_hex"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn composed_and_decomposed_forms_of_a_password_open_the_same_store() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let (composed, decomposed) = (normalization_case("nfc"), normalization_case("nfd"));
+    assert_ne!(composed, decomposed);
+    let store = VaultStore::create(
+        &path,
+        Protection::Password(&composed, Argon2Profile::Constrained),
+    )
+    .unwrap();
+    let backup = store
+        .create_backup(astra_vault::BackupProtection::Password(&decomposed))
+        .unwrap();
+    store.reauthenticate(Unlock::Password(&decomposed)).unwrap();
+    drop(store);
+    for password in [&composed, &decomposed] {
+        assert!(VaultStore::unlock(&path, Unlock::Password(password)).is_ok());
+        assert!(
+            astra_vault::BackupFile::from_bytes(&backup)
+                .unwrap()
+                .open(astra_vault::BackupUnlock::Password(password))
+                .is_ok()
+        );
+    }
+    let compatibility = normalization_case("compatibility");
+    let device_key = MemoryDeviceKey::new();
+    let other = directory.path("other.sqlite");
+    let mut store = VaultStore::create(&other, Protection::Device(&device_key)).unwrap();
+    store
+        .set_master_password(&compatibility, Argon2Profile::Constrained)
+        .unwrap();
+    drop(store);
+    assert!(VaultStore::unlock(&other, Unlock::Password(b"five fullwidth words")).is_ok());
+}

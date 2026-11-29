@@ -18,7 +18,7 @@ pub use envelope::{
 pub use error::VaultError;
 pub use keys::{
     MIN_DISTINCT_CHARS, MIN_PASSWORD_CHARS, PasswordSlot, PasswordStrength, PasswordTarget,
-    WRAP_LABEL, WrapContext, WrappedKey, password_strength,
+    WRAP_LABEL, WrapContext, WrappedKey, normalize_password, password_strength,
 };
 pub use manifest::{
     MANIFEST_META_LABEL, MANIFEST_SIGNATURE_LABEL, MAX_MANIFEST_LEN, ManifestHeader,

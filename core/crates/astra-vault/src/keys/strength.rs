@@ -1,4 +1,5 @@
 use crate::VaultError;
+use crate::keys::password::normalize_password;
 
 pub const MIN_PASSWORD_CHARS: usize = 15;
 pub const MIN_DISTINCT_CHARS: usize = 5;
@@ -14,7 +15,8 @@ pub enum PasswordStrength {
 }
 
 pub fn password_strength(password: &[u8]) -> PasswordStrength {
-    let Ok(text) = std::str::from_utf8(password) else {
+    let normalized = normalize_password(password);
+    let Ok(text) = std::str::from_utf8(&normalized) else {
         return PasswordStrength::Weak;
     };
     let length = text.chars().count();
@@ -37,18 +39,10 @@ pub(crate) fn require_strength(password: &[u8]) -> Result<(), VaultError> {
 }
 
 fn has_distinct_chars(text: &str) -> bool {
-    let mut seen = ['\0'; MIN_DISTINCT_CHARS];
-    let mut count = 0;
-    for symbol in text.chars() {
-        if !seen[..count].contains(&symbol) {
-            seen[count] = symbol;
-            count += 1;
-            if count == MIN_DISTINCT_CHARS {
-                return true;
-            }
-        }
-    }
-    false
+    text.char_indices()
+        .filter(|(index, symbol)| !text[..*index].contains(*symbol))
+        .nth(MIN_DISTINCT_CHARS - 1)
+        .is_some()
 }
 
 #[cfg(test)]
@@ -94,6 +88,20 @@ mod tests {
         assert_eq!(
             password_strength("\u{1f511}".repeat(14).as_bytes()),
             PasswordStrength::Weak
+        );
+        let composed = "caf\u{e9} cr\u{e8}me ok!";
+        let decomposed = "cafe\u{301} cre\u{300}me ok!";
+        assert_eq!(composed.chars().count(), 14);
+        assert_eq!(decomposed.chars().count(), 16);
+        assert_eq!(
+            password_strength(decomposed.as_bytes()),
+            PasswordStrength::Weak
+        );
+        let ligature = "\u{fb01}fteen chars o";
+        assert_eq!(ligature.chars().count(), 14);
+        assert_eq!(
+            password_strength(ligature.as_bytes()),
+            PasswordStrength::Fair
         );
     }
 }
