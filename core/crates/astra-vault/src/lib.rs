@@ -86,7 +86,7 @@ pub mod fuzzing {
         let Some((selector, rest)) = bytes.split_first() else {
             return false;
         };
-        match selector % 7 {
+        match selector % 8 {
             0 => crate::PasswordSlot::from_cbor(rest).is_ok_and(|slot| {
                 assert_eq!(slot.to_cbor(), rest);
                 true

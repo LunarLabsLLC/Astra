@@ -2,6 +2,7 @@ mod account;
 mod db;
 mod device;
 mod identity;
+mod recovery;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -25,6 +26,7 @@ use crate::registry::{
 };
 use crate::store::account::{AccountState, Keyring, RecoveryPublic};
 use crate::store::identity::{Identity, StoredIdentity, store_from_cbor, store_to_cbor};
+use crate::store::recovery::{RecoveryBlob, RecoverySlot};
 use crate::{
     AccountId, DeviceId, Entry, EntryEdit, EnvelopeError, Folder, ItemId, KeyId, Match,
     PasswordSlot, PasswordTarget, RecordContext, StoreId, Vault, VaultError, VaultId, VaultKind,
@@ -955,12 +957,13 @@ impl VaultStore {
         pending: bool,
     ) -> Result<(), VaultError> {
         let public = recovery_key.sealing_key()?.public_key();
-        let recovery_slot = WrappedKey::wrap(
-            &recovery_key.wrapping_key(),
-            &WrapContext::UserKeyByRecovery,
+        let recovery_slot = RecoveryBlob::seal(
+            &public,
+            self.registry.account(),
+            recovery_key.recovery_id().as_bytes(),
+            self.registry.epoch(),
             &self.user_key,
-        )?
-        .to_cbor();
+        )?;
         let sealed_public = WrappedKey::seal_bytes(
             &self.user_key.derive(Purpose::KeyWrap),
             &WrapContext::RecoveryPublicKey,
@@ -2104,18 +2107,20 @@ pub(crate) fn remove_store_files(path: &Path) {
 pub(crate) fn decode_slot(selector: u8, bytes: &[u8], device_key: &dyn DeviceWrappingKey) -> bool {
     let ids = DeviceId([7; crate::ID_LEN]);
     let store = StoreId([9; crate::ID_LEN]);
-    match selector % 5 {
+    match selector % 6 {
         0 => device::open_keys(device_key, ids, store, bytes).is_ok(),
         1 => StoredIdentity::from_cbor(bytes).is_ok(),
         2 => AccountState::open(&SymmetricKey::from_bytes([3; 32]), store, bytes).is_ok(),
         3 => store_from_cbor(bytes).is_ok_and(|decoded| store_to_cbor(decoded) == bytes),
-        _ => Identity::open_under_password(
+        4 => Identity::open_under_password(
             &SymmetricKey::from_bytes([0x70; 32]).derive(Purpose::PasswordIdentity),
             DeviceId([0xd0; crate::ID_LEN]),
             StoreId([0x5a; crate::ID_LEN]),
             bytes,
         )
         .is_ok(),
+        _ => RecoveryBlob::from_cbor(bytes)
+            .is_ok_and(|blob| blob.to_cbor() == bytes && RecoverySlot::from_cbor(bytes).is_ok()),
     }
 }
 
@@ -2282,6 +2287,9 @@ fn check_recovery(
     let consistent = match (registry.recovery(), keyring.recovery) {
         (Some(info), Some(public)) => {
             recovery_slot.map(sha256) == Some(info.blob)
+                && recovery_slot
+                    .and_then(|slot| RecoverySlot::from_cbor(slot).ok())
+                    .is_some_and(|slot| slot.binds(registry.account(), registry.epoch()))
                 && public.sign == info.sign
                 && recovery_public == Some(public.seal)
         }
@@ -2384,10 +2392,7 @@ fn open_user_key(
             }
         }
         Unlock::RecoveryKey(recovery_key) => Opened {
-            user_key: WrappedKey::from_cbor(&required(RECOVERY_SLOT)?)?.unwrap(
-                &recovery_key.wrapping_key(),
-                &WrapContext::UserKeyByRecovery,
-            )?,
+            user_key: RecoverySlot::from_cbor(&required(RECOVERY_SLOT)?)?.open(recovery_key)?,
             session: None,
             password_identity: None,
             combined_slot: false,
@@ -2930,6 +2935,26 @@ mod tests {
                 &signers,
             )
             .unwrap()
+    }
+
+    #[test]
+    fn a_new_recovery_slot_is_an_hpke_seal_bound_to_the_account_and_epoch() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let recovery_key = store.create_recovery_key().unwrap();
+        let slot = db::slot(&store.connection, RECOVERY_SLOT).unwrap().unwrap();
+        let RecoverySlot::Sealed(blob) = RecoverySlot::from_cbor(&slot).unwrap() else {
+            panic!("the recovery slot is still a symmetric wrap");
+        };
+        assert_eq!((blob.account, blob.epoch), (store.registry.account(), 0));
+        assert_eq!(
+            blob.open(&recovery_key).unwrap().user_key_id(),
+            store.user_key.user_key_id()
+        );
+        assert_eq!(
+            store.registry.recovery().map(|info| info.blob),
+            Some(sha256(&slot))
+        );
     }
 
     #[test]

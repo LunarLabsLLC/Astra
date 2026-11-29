@@ -373,6 +373,26 @@ def check_subkeys():
         expect(f"hkdf: {case['label']}", subkey(root, case["label"]), unhex(case["okm_hex"]))
 
 
+def check_recovery_blob():
+    vectors = load("recovery-blob.json")
+    recovery_key = unhex(vectors["recovery_key_hex"])
+    recovery_id = subkey(recovery_key, "astra/v1/recovery-id")
+    expect("recovery blob: recovery id", recovery_id, unhex(vectors["recovery_id_hex"]))
+    account = unhex(vectors["account_id_hex"])
+    aad = {"epoch": vectors["epoch"], "account": account, "recovery_id": recovery_id}
+    expect("recovery blob: aad", encode(aad), unhex(vectors["aad_hex"]))
+    expect("recovery blob: info", vectors["info"], "astra/v1/recovery-blob")
+    blob = unhex(vectors["blob_hex"])
+    canonical("recovery blob: canonical slot", blob)
+    fields = decode(blob)
+    expect("recovery blob: fields", sorted(fields), ["account", "ct", "enc", "epoch", "suite", "v"])
+    expect("recovery blob: header", (fields["v"], fields["suite"], fields["epoch"], fields["account"]),
+           (1, 1, vectors["epoch"], account))
+    expect("recovery blob: lengths", (len(fields["enc"]), len(fields["ct"])), (32, 32 + 16))
+    rebuilt = {"v": 1, "ct": fields["ct"], "enc": fields["enc"], "epoch": vectors["epoch"], "suite": 1, "account": account}
+    expect("recovery blob: slot", encode(rebuilt), blob)
+
+
 def check_restored_ids():
     vectors = load("restored-vault.json")
     key = subkey(unhex(vectors["user_key_hex"]), "astra/v1/restored-vault")
@@ -395,8 +415,9 @@ check_commits()
 check_key_wrap()
 check_subkeys()
 check_restored_ids()
+check_recovery_blob()
 for failure in failures:
     print(f"mismatch: {failure}", file=sys.stderr)
 if failures:
     sys.exit(1)
-print("registry, device-slot, password-identity, commit, key-wrap, subkey and restored-id vectors match the independent checks")
+print("registry, device-slot, password-identity, commit, key-wrap, subkey, restored-id and recovery-blob vectors match the independent checks")
