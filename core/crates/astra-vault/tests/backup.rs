@@ -110,6 +110,12 @@ fn restoring_twice_adds_nothing_the_second_time() {
         counts(&target.restore_backup(&contents).unwrap()),
         (1, 1, 2, 0, 0)
     );
+    assert!(
+        target
+            .vaults()
+            .iter()
+            .all(|(id, _)| { contents.vaults().iter().all(|backup| backup.id() != *id) })
+    );
     let again = target.restore_backup(&contents).unwrap();
     assert_eq!(counts(&again), (0, 0, 0, 2, 0));
     assert!(
@@ -586,9 +592,13 @@ fn a_backup_restores_into_the_store_after_its_vault_was_deleted() {
         .unwrap()
         .open(BackupUnlock::RecoveryKey(&recovery_key))
         .unwrap();
-    store.restore_backup(&contents).unwrap();
+    let report = store.restore_backup(&contents).unwrap();
+    assert!(report.items.iter().all(|item| item.vault != work));
+    assert_eq!(store.restore_backup(&contents).unwrap().added, 0);
     drop(store);
     let store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    assert_eq!(store.vaults().len(), 2);
+    assert!(store.vault(work).is_none());
     let restored: Vec<&str> = store
         .vaults()
         .iter()

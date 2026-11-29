@@ -460,8 +460,10 @@ impl VaultStore {
         for (index, backup) in contents.vaults.iter().enumerate() {
             let target = if backup.id == contents.personal {
                 self.personal_vault()
-            } else {
+            } else if self.vaults.contains_key(&backup.id) {
                 backup.id
+            } else {
+                self.restored_vault_id(backup.id)
             };
             if !targets.insert(target) {
                 return Err(VaultError::InvalidField);
@@ -891,7 +893,7 @@ mod restore_tests {
     }
 
     type Snapshot = Vec<(
-        Option<VaultId>,
+        bool,
         String,
         u64,
         Vec<(ItemId, Vec<u8>)>,
@@ -905,7 +907,7 @@ mod restore_tests {
             .map(|(id, vault)| {
                 let state = store.state(id).unwrap();
                 (
-                    (id != personal).then_some(id),
+                    id == personal,
                     vault.name().to_owned(),
                     vault.order(),
                     state
@@ -1011,7 +1013,9 @@ mod restore_tests {
         )
         .unwrap();
         assert!(snapshot(&reopened, target_personal) == expected);
-        assert_eq!(reopened.favourites(), [(client, items[3].1)]);
+        let restored_client = reopened.vaults()[1].0;
+        assert_ne!(restored_client, client);
+        assert_eq!(reopened.favourites(), [(restored_client, items[3].1)]);
         std::fs::remove_dir_all(&directory).unwrap();
     }
 }

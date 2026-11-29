@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use astra_crypto::{
     KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, SIGNATURE_LEN, Signature, SigningKey, TAG_LEN,
@@ -358,6 +358,7 @@ pub(crate) struct Registry {
     devices: BTreeMap<DeviceId, DeviceRecord>,
     recovery: Option<RecoveryInfo>,
     vaults: BTreeMap<VaultId, VaultKind>,
+    retired: BTreeSet<VaultId>,
     keyring: Option<SealedKeyring>,
 }
 
@@ -424,6 +425,7 @@ impl Registry {
             )]),
             recovery: recovery.as_deref().copied(),
             vaults: BTreeMap::from([(*personal, VaultKind::Personal)]),
+            retired: BTreeSet::new(),
             keyring: None,
         })
     }
@@ -539,7 +541,7 @@ impl Registry {
             EntryKind::SetRecovery { recovery } => self.recovery = recovery.as_deref().copied(),
             EntryKind::Keyring { keyring } => self.keyring = Some(keyring.clone()),
             EntryKind::VaultAdd { vault, kind } => {
-                if self.vaults.contains_key(vault) {
+                if self.vaults.contains_key(vault) || self.retired.contains(vault) {
                     return Err(VaultError::InvalidField);
                 }
                 if self.vaults.len() >= MAX_VAULTS {
@@ -551,6 +553,7 @@ impl Registry {
                 if *vault == self.personal || self.vaults.remove(vault).is_none() {
                     return Err(VaultError::InvalidField);
                 }
+                self.retired.insert(*vault);
             }
         }
         Ok(())
@@ -599,6 +602,10 @@ impl Registry {
 
     pub(crate) fn vaults(&self) -> &BTreeMap<VaultId, VaultKind> {
         &self.vaults
+    }
+
+    pub(crate) fn retired(&self, vault: VaultId) -> bool {
+        self.retired.contains(&vault)
     }
 
     pub(crate) fn active(&self, device: DeviceId) -> Option<VerifyingKey> {
@@ -1100,6 +1107,19 @@ mod tests {
                     entries,
                     5,
                     EntryKind::VaultDelete { vault: PERSONAL },
+                    Signer::Device(SECOND),
+                    &[&keys.second],
+                )
+                .to_cbor(),
+                "invalid_field",
+            ),
+            (
+                "a deleted vault id added again",
+                8,
+                after(
+                    entries,
+                    8,
+                    vault_add(WORK),
                     Signer::Device(SECOND),
                     &[&keys.second],
                 )

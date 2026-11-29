@@ -48,6 +48,7 @@ const BOUND_SLOTS: [&str; 6] = [
     IDENTITY_SLOT,
 ];
 const PERSONAL_NAME: &str = "Personal";
+const RESTORED_VAULT_LABEL: &str = "astra/v1/restored-vault";
 
 pub enum Protection<'a> {
     Device(&'a dyn DeviceWrappingKey),
@@ -848,6 +849,24 @@ impl VaultStore {
 
     pub fn personal_vault(&self) -> VaultId {
         self.registry.personal()
+    }
+
+    pub(crate) fn restored_vault_id(&self, backup: VaultId) -> VaultId {
+        let mut attempt = 0u64;
+        loop {
+            let digest = sha256(&crate::cbor::encode(&(
+                RESTORED_VAULT_LABEL,
+                serde_bytes::ByteArray::new(self.registry.account().0),
+                serde_bytes::ByteArray::new(backup.0),
+                attempt,
+            )));
+            let mut id = [0; crate::ID_LEN];
+            id.copy_from_slice(&digest[..crate::ID_LEN]);
+            if !self.registry.retired(VaultId(id)) {
+                return VaultId(id);
+            }
+            attempt += 1;
+        }
     }
 
     pub fn vaults(&self) -> Vec<(VaultId, &Vault)> {
