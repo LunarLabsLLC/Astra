@@ -17,9 +17,9 @@ e2e = []
 tauri-build = { version = "2.7.6", features = [] }
 
 [dependencies]
-astra-crypto = { path = "../../../core/crates/astra-crypto" }
-astra-otp = { path = "../../../core/crates/astra-otp" }
-astra-vault = { path = "../../../core/crates/astra-vault" }
+astra-crypto = { version = "0.0.0", path = "../../../core/crates/astra-crypto" }
+astra-otp = { version = "0.0.0", path = "../../../core/crates/astra-otp" }
+astra-vault = { version = "0.0.0", path = "../../../core/crates/astra-vault" }
 ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "global_shortcuts"] }
 data-encoding = "2.11.1"
 futures-util = "0.3.34"
