@@ -119,6 +119,7 @@ dependencies = [
  "astra-vault",
  "data-encoding",
  "p256",
+ "static_assertions",
  "thiserror",
  "uniffi",
  "zeroize",

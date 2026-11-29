@@ -495,7 +495,7 @@ impl AstraStore {
     }
 
     pub fn create_backup(&self, protection: BackupProtection) -> Result<Vec<u8>, AstraError> {
-        self.with(|session| {
+        self.with_released(|session| {
             Ok(match protection {
                 BackupProtection::RecoveryKey => session
                     .store
@@ -517,9 +517,7 @@ impl AstraStore {
         file: Vec<u8>,
         credential: BackupCredential,
     ) -> Result<RestoreSummary, AstraError> {
-        if !matches!(*self.state(), State::Open(_)) {
-            return Err(AstraError::Locked);
-        }
+        self.with(|_| Ok(()))?;
         let backup = BackupFile::from_bytes(&file)?;
         let contents = match credential {
             BackupCredential::RecoveryKey { recovery_key } => {
@@ -577,6 +575,10 @@ impl AstraStore {
         run: impl FnOnce(&mut Session) -> Result<T, AstraError>,
     ) -> Result<T, AstraError> {
         let ticket = self.ticket();
+        let _release = Release {
+            store: self,
+            ticket,
+        };
         let mut session = {
             let mut state = self.state();
             match std::mem::replace(&mut *state, State::Busy(ticket)) {
@@ -609,6 +611,10 @@ impl AstraStore {
         open: impl FnOnce() -> Result<Session, AstraError>,
     ) -> Result<(), AstraError> {
         let ticket = self.ticket();
+        let _release = Release {
+            store: self,
+            ticket,
+        };
         {
             let mut state = self.state();
             match *state {
@@ -834,6 +840,20 @@ fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
+struct Release<'a> {
+    store: &'a AstraStore,
+    ticket: u64,
+}
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        let mut state = self.store.state();
+        if matches!(*state, State::Busy(ticket) | State::Opening(ticket) if ticket == self.ticket) {
+            self.store.close(&mut state);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -861,6 +881,36 @@ mod tests {
         assert!(!path.exists());
         store.create(protection()).unwrap();
         assert!(!store.is_locked());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn a_panic_while_opening_leaves_the_store_locked_and_usable() {
+        let directory = std::env::temp_dir().join(format!(
+            "astra-ffi-unit-{}",
+            HEXLOWER.encode(&astra_crypto::random_bytes::<8>().unwrap())
+        ));
+        let path = directory.join("vault.sqlite");
+        let store = AstraStore::new(path.to_string_lossy().into_owned());
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            store.create_with(
+                NewProtection::Password {
+                    password: b"correct horse battery".to_vec().into(),
+                    profile: PasswordProfile::Constrained,
+                },
+                |_, _| panic!("injected"),
+            )
+        }));
+        assert!(panicked.is_err());
+        assert!(store.is_locked());
+        assert_eq!(store.vaults().err(), Some(AstraError::Locked));
+        store
+            .unlock(Credential::Password {
+                password: b"correct horse battery".to_vec().into(),
+            })
+            .unwrap();
+        assert!(!store.is_locked());
+        assert!(store.vaults().is_ok());
         let _ = std::fs::remove_dir_all(directory);
     }
 }

@@ -938,12 +938,21 @@ fn platform_callbacks_never_block_other_calls_into_the_store() {
     let credential = || Credential::Device {
         key: DeviceKey::Wrapping { key: key.clone() },
     };
+    key.store.set(store.clone()).ok().unwrap();
     store
         .create(NewProtection::Device {
             key: DeviceKey::Wrapping { key: key.clone() },
         })
         .unwrap();
-    key.store.set(store.clone()).ok().unwrap();
+    assert!(!key.seen.lock().unwrap().is_empty());
+    assert!(
+        key.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|seen| *seen == (true, Some(AstraError::Locked)))
+    );
+    key.seen.lock().unwrap().clear();
     let personal = store.vaults().unwrap()[0].id.clone();
     let entry = added(
         store
@@ -1005,4 +1014,57 @@ fn locking_during_a_platform_callback_wins() {
     assert_eq!(store.vaults().err(), Some(AstraError::Locked));
     assert_eq!(store.unlock(credential()).err(), Some(AstraError::Locked));
     assert!(store.is_locked());
+}
+
+struct PanickingKey(Arc<TestKey>, std::sync::atomic::AtomicBool);
+
+impl WrappingKey for PanickingKey {
+    fn wrap(&self, aad: Vec<u8>, key: Vec<u8>) -> Result<Vec<u8>, DeviceKeyError> {
+        self.0.wrap(aad, key)
+    }
+
+    fn unwrap(&self, aad: Vec<u8>, wrapped: Vec<u8>) -> Result<SecretBytes, DeviceKeyError> {
+        if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+            panic!("injected");
+        }
+        self.0.unwrap(aad, wrapped)
+    }
+
+    fn protection_level(&self) -> Result<ProtectionLevel, DeviceKeyError> {
+        Ok(ProtectionLevel::Tee)
+    }
+}
+
+#[test]
+fn a_panic_in_a_platform_callback_leaves_the_store_locked_and_usable() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = Arc::new(PanickingKey(
+        TestKey::new(Ok(ProtectionLevel::Tee)),
+        std::sync::atomic::AtomicBool::new(false),
+    ));
+    let credential = || Credential::Device {
+        key: DeviceKey::Wrapping { key: key.clone() },
+    };
+    store
+        .create(NewProtection::Device {
+            key: DeviceKey::Wrapping { key: key.clone() },
+        })
+        .unwrap();
+    let personal = store.vaults().unwrap()[0].id.clone();
+    let entry = added(
+        store
+            .add_from_uri(personal.clone(), uri("GitHub", "luna"), false)
+            .unwrap(),
+    );
+    key.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        store.export_entry_uri_confirmed(personal.clone(), entry.clone(), credential())
+    }));
+    assert!(panicked.is_err());
+    assert!(store.is_locked());
+    assert_eq!(store.vaults().err(), Some(AstraError::Locked));
+    key.1.store(false, std::sync::atomic::Ordering::SeqCst);
+    store.unlock(credential()).unwrap();
+    assert_eq!(store.vaults().unwrap()[0].id, personal);
 }
