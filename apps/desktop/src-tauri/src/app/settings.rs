@@ -19,6 +19,8 @@ pub struct Settings {
     pub theme: Theme,
     pub lock_after: u32,
     pub clear_after: u32,
+    #[serde(default)]
+    pub close_notice_seen: bool,
 }
 
 impl Default for Settings {
@@ -27,6 +29,7 @@ impl Default for Settings {
             theme: Theme::System,
             lock_after: 300,
             clear_after: CLEAR_CLIPBOARD_AFTER,
+            close_notice_seen: false,
         }
     }
 }

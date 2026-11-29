@@ -66,8 +66,8 @@ pub async fn copy_recovery_key(desktop: Shared<'_>) -> Reply<u32> {
 }
 
 #[tauri::command]
-pub async fn finish_recovery_key(desktop: Shared<'_>) -> Reply<()> {
-    run(&desktop, Desktop::finish_recovery_key).await
+pub async fn finish_recovery_key(desktop: Shared<'_>, saved: bool) -> Reply<()> {
+    run(&desktop, move |desktop| desktop.finish_recovery_key(saved)).await
 }
 
 #[tauri::command]
@@ -80,6 +80,35 @@ pub async fn unlock(
     let unlocked = run(&desktop, move |desktop| desktop.unlock(password)).await;
     super::state_changed(&app);
     unlocked
+}
+
+#[tauri::command]
+pub async fn unlock_with_recovery_key(
+    app: AppHandle,
+    desktop: Shared<'_>,
+    recovery_key: String,
+) -> Reply<Protection> {
+    let recovery_key = Zeroizing::new(recovery_key);
+    let unlocked = run(&desktop, move |desktop| {
+        desktop.unlock_with_recovery_key(&recovery_key)
+    })
+    .await;
+    super::state_changed(&app);
+    unlocked
+}
+
+#[tauri::command]
+pub async fn set_master_password(
+    desktop: Shared<'_>,
+    recovery_key: String,
+    password: String,
+) -> Reply<()> {
+    let recovery_key = Zeroizing::new(recovery_key);
+    let password = Zeroizing::new(password);
+    run(&desktop, move |desktop| {
+        desktop.set_master_password(&recovery_key, password)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -115,6 +144,11 @@ pub async fn codes(desktop: Shared<'_>, entries: Vec<EntryRef>) -> Reply<Vec<Opt
 #[tauri::command]
 pub async fn copy_code(desktop: Shared<'_>, entry: EntryRef) -> Reply<u32> {
     run(&desktop, move |desktop| desktop.copy_code(&entry)).await
+}
+
+#[tauri::command]
+pub async fn next_code(desktop: Shared<'_>, entry: EntryRef) -> Reply<u32> {
+    run(&desktop, move |desktop| desktop.next_code(&entry)).await
 }
 
 #[tauri::command]
@@ -177,4 +211,27 @@ pub fn open_main(app: AppHandle) {
 #[tauri::command]
 pub fn close_quick(app: AppHandle) {
     super::close_quick(&app);
+}
+
+#[tauri::command]
+pub fn quit(app: AppHandle) {
+    super::lock(&app);
+    app.exit(0);
+}
+
+#[tauri::command]
+pub fn keep_running(app: AppHandle, desktop: Shared<'_>) -> Reply<()> {
+    desktop.update_settings(|settings| settings.close_notice_seen = true)?;
+    super::keep_running(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn shortcut(app: AppHandle) -> super::ShortcutState {
+    super::shortcut_state(&app)
+}
+
+#[tauri::command]
+pub fn copy_command(desktop: Shared<'_>) {
+    desktop.copy_quick_search_command();
 }

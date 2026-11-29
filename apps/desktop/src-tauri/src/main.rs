@@ -1,3 +1,6 @@
+#[cfg(all(feature = "e2e", not(debug_assertions)))]
+compile_error!("the e2e feature is for debug test builds only");
+
 mod app;
 mod platform;
 mod shell;
@@ -12,6 +15,8 @@ macro_rules! commands {
             shell::ipc::copy_recovery_key,
             shell::ipc::finish_recovery_key,
             shell::ipc::unlock,
+            shell::ipc::unlock_with_recovery_key,
+            shell::ipc::set_master_password,
             shell::ipc::lock,
             shell::ipc::activity,
             shell::ipc::library,
@@ -19,6 +24,7 @@ macro_rules! commands {
             shell::ipc::search,
             shell::ipc::codes,
             shell::ipc::copy_code,
+            shell::ipc::next_code,
             shell::ipc::inspect_setup,
             shell::ipc::add_account,
             shell::ipc::edit_account,
@@ -30,6 +36,10 @@ macro_rules! commands {
             shell::ipc::set_lock_after,
             shell::ipc::open_main,
             shell::ipc::close_quick,
+            shell::ipc::quit,
+            shell::ipc::keep_running,
+            shell::ipc::shortcut,
+            shell::ipc::copy_command,
             $($extra),*
         ]
     };

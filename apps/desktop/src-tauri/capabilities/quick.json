@@ -1,6 +1,8 @@
 {
   "identifier": "quick",
-  "windows": ["quick"],
+  "windows": [
+    "quick"
+  ],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
@@ -12,6 +14,7 @@
     "allow-copy-code",
     "allow-settings",
     "allow-open-main",
-    "allow-close-quick"
+    "allow-close-quick",
+    "allow-next-code"
   ]
 }

@@ -14,7 +14,9 @@ pub struct Status {
     pub unlocked: bool,
     pub keyring: bool,
     pub password: bool,
+    pub recovery_key: bool,
     pub protection: Option<Protection>,
+    pub recovery_pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -98,7 +100,7 @@ pub struct SetupPreview {
     pub account: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewAccount {
     pub setup: String,

@@ -1,4 +1,6 @@
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 
 use zeroize::Zeroizing;
 
@@ -11,7 +13,19 @@ const SECRET: &str = "JBSWY3DPEHPK3PXP";
 #[derive(Default)]
 struct MemoryKeystore {
     present: bool,
-    secret: Mutex<Option<Vec<u8>>>,
+    failing: AtomicBool,
+    items: Mutex<BTreeMap<String, Vec<u8>>>,
+    gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+}
+
+impl MemoryKeystore {
+    fn count(&self) -> usize {
+        self.items.lock().unwrap().len()
+    }
+
+    fn forget_all(&self) {
+        self.items.lock().unwrap().clear();
+    }
 }
 
 impl Keystore for Arc<MemoryKeystore> {
@@ -19,22 +33,33 @@ impl Keystore for Arc<MemoryKeystore> {
         self.present
     }
 
-    fn create(&self) -> Result<DeviceKey, KeystoreError> {
+    fn create(&self, binding: &str) -> Result<DeviceKey, KeystoreError> {
+        let mut items = self.items.lock().unwrap();
+        if items.contains_key(binding) {
+            return Err(KeystoreError::Exists);
+        }
         let secret = DeviceKey::generate_secret()?;
-        *self.secret.lock().unwrap() = Some(secret.to_vec());
+        items.insert(binding.to_owned(), secret.to_vec());
         DeviceKey::from_secret(secret.as_slice())
     }
 
-    fn load(&self) -> Result<DeviceKey, KeystoreError> {
+    fn load(&self, binding: &str) -> Result<DeviceKey, KeystoreError> {
+        if let Some((started, go)) = self.gate.lock().unwrap().take() {
+            started.send(()).unwrap();
+            go.recv().unwrap();
+        }
         if !self.present {
             return Err(KeystoreError::Unavailable);
         }
-        let secret = self.secret.lock().unwrap();
-        DeviceKey::from_secret(secret.as_deref().ok_or(KeystoreError::Missing)?)
+        if self.failing.load(Ordering::SeqCst) {
+            return Err(KeystoreError::Failed);
+        }
+        let items = self.items.lock().unwrap();
+        DeviceKey::from_secret(items.get(binding).ok_or(KeystoreError::Missing)?)
     }
 
-    fn remove(&self) {
-        *self.secret.lock().unwrap() = None;
+    fn remove(&self, binding: &str) {
+        self.items.lock().unwrap().remove(binding);
     }
 }
 
@@ -42,6 +67,8 @@ impl Keystore for Arc<MemoryKeystore> {
 struct RecordingClipboard {
     copied: Mutex<Vec<(String, u32)>>,
     cleared: Mutex<Vec<String>>,
+    owned_clears: AtomicU64,
+    text: Mutex<Vec<String>>,
 }
 
 impl Clipboard for Arc<RecordingClipboard> {
@@ -55,28 +82,40 @@ impl Clipboard for Arc<RecordingClipboard> {
     fn clear_if_holds(&self, text: Zeroizing<String>) {
         self.cleared.lock().unwrap().push(text.as_str().to_owned());
     }
+
+    fn clear_owned(&self) {
+        self.owned_clears.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn copy_text(&self, text: &str) {
+        self.text.lock().unwrap().push(text.to_owned());
+    }
 }
 
 struct Fixture {
     _dir: tempfile::TempDir,
-    desktop: Desktop,
+    desktop: Arc<Desktop>,
     keystore: Arc<MemoryKeystore>,
     clipboard: Arc<RecordingClipboard>,
 }
 
 fn fixture(keyring: bool) -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
     let keystore = Arc::new(MemoryKeystore {
         present: keyring,
         ..MemoryKeystore::default()
     });
+    fixture_with(keystore)
+}
+
+fn fixture_with(keystore: Arc<MemoryKeystore>) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
     let clipboard = Arc::new(RecordingClipboard::default());
-    let desktop = Desktop::new(
+    let desktop = Arc::new(Desktop::new(
         dir.path().join("data"),
         dir.path().join("config"),
         Box::new(keystore.clone()),
         Box::new(clipboard.clone()),
-    );
+    ));
     Fixture {
         _dir: dir,
         desktop,
@@ -194,12 +233,12 @@ fn a_lost_keyring_item_is_replaced_after_a_master_password_unlock() {
     let fixture = fixture(true);
     fixture.desktop.create_vault(password()).unwrap();
     fixture.desktop.lock();
-    fixture.keystore.remove();
+    fixture.keystore.forget_all();
     assert_eq!(
         fixture.desktop.unlock(password()).unwrap(),
         Protection::DesktopKeyring
     );
-    assert!(fixture.keystore.secret.lock().unwrap().is_some());
+    assert_eq!(fixture.keystore.count(), 1);
     fixture.desktop.lock();
     assert_eq!(
         fixture.desktop.unlock(password()).unwrap(),
@@ -212,7 +251,7 @@ fn a_keyring_only_vault_without_its_key_reports_the_key_missing() {
     let fixture = fixture(true);
     fixture.desktop.create_vault(None).unwrap();
     fixture.desktop.lock();
-    fixture.keystore.remove();
+    fixture.keystore.forget_all();
     assert_eq!(fixture.desktop.unlock(None), Err(UiError::KeyMissing));
 }
 
@@ -225,25 +264,269 @@ fn a_failed_create_leaves_no_keyring_item_and_no_file() {
             .create_vault(Some(Zeroizing::new("aaaaaaaaaaaaaaaaaaaa".to_owned()))),
         Err(UiError::WeakPassword)
     );
-    assert!(fixture.keystore.secret.lock().unwrap().is_none());
+    assert_eq!(fixture.keystore.count(), 0);
     assert!(!fixture.desktop.status().unwrap().exists);
 }
 
 #[test]
-fn the_recovery_key_is_handed_out_once_and_copied_from_rust() {
+fn the_recovery_key_stays_pending_until_the_person_confirms_saving_it() {
     let fixture = fixture(true);
     fixture.desktop.create_vault(None).unwrap();
     let groups = fixture.desktop.take_recovery_key().unwrap().unwrap();
     assert_eq!(groups.len(), 14);
     assert!(groups.iter().all(|group| group.len() == 4));
-    assert_eq!(fixture.desktop.take_recovery_key().unwrap(), None);
     assert_eq!(fixture.desktop.copy_recovery_key().unwrap(), 30);
     assert_eq!(
         fixture.clipboard.copied.lock().unwrap()[0].0,
         groups.join("-")
     );
-    fixture.desktop.finish_recovery_key().unwrap();
+    fixture.desktop.lock();
+    assert!(!fixture.desktop.status().unwrap().recovery_pending);
+    fixture.desktop.unlock(None).unwrap();
+    assert!(fixture.desktop.status().unwrap().recovery_pending);
+    assert_eq!(fixture.desktop.take_recovery_key().unwrap(), Some(groups));
+    fixture.desktop.finish_recovery_key(true).unwrap();
+    assert_eq!(fixture.desktop.take_recovery_key().unwrap(), None);
     assert_eq!(fixture.desktop.copy_recovery_key(), Err(UiError::NotFound));
+    fixture.desktop.lock();
+    fixture.desktop.unlock(None).unwrap();
+    assert!(!fixture.desktop.status().unwrap().recovery_pending);
+    assert_eq!(fixture.desktop.take_recovery_key().unwrap(), None);
+}
+
+#[test]
+fn a_skipped_recovery_key_is_dropped_and_never_marked_as_saved() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    fixture.desktop.take_recovery_key().unwrap().unwrap();
+    fixture.desktop.finish_recovery_key(false).unwrap();
+    assert_eq!(fixture.desktop.take_recovery_key().unwrap(), None);
+    let displayed = fixture
+        .desktop
+        .with(|session| Ok(session.store.recovery_key_displayed()))
+        .unwrap();
+    assert!(!displayed);
+}
+
+#[test]
+fn two_creates_at_once_make_one_vault_and_one_keyring_item() {
+    let fixture = fixture(true);
+    let runs: Vec<_> = (0..4)
+        .map(|_| {
+            let desktop = fixture.desktop.clone();
+            std::thread::spawn(move || desktop.create_vault(None))
+        })
+        .collect();
+    let results: Vec<_> = runs.into_iter().map(|run| run.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert!(
+        results
+            .iter()
+            .filter(|result| result.is_err())
+            .all(|result| *result == Err(UiError::Exists))
+    );
+    assert_eq!(fixture.keystore.count(), 1);
+    fixture.desktop.lock();
+    assert_eq!(
+        fixture.desktop.unlock(None).unwrap(),
+        Protection::DesktopKeyring
+    );
+}
+
+#[test]
+fn each_vault_has_its_own_keyring_item() {
+    let keystore = Arc::new(MemoryKeystore {
+        present: true,
+        ..MemoryKeystore::default()
+    });
+    let first = fixture_with(keystore.clone());
+    let second = fixture_with(keystore.clone());
+    first.desktop.create_vault(None).unwrap();
+    second.desktop.create_vault(None).unwrap();
+    assert_eq!(keystore.count(), 2);
+    for desktop in [&first.desktop, &second.desktop] {
+        desktop.lock();
+        assert_eq!(desktop.unlock(None).unwrap(), Protection::DesktopKeyring);
+    }
+}
+
+#[test]
+fn a_refused_keyring_prompt_is_a_keyring_error_not_a_missing_key() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    fixture.desktop.lock();
+    fixture.keystore.failing.store(true, Ordering::SeqCst);
+    assert_eq!(fixture.desktop.unlock(None), Err(UiError::Keyring));
+    fixture.keystore.failing.store(false, Ordering::SeqCst);
+    assert_eq!(
+        fixture.desktop.unlock(None).unwrap(),
+        Protection::DesktopKeyring
+    );
+}
+
+#[test]
+fn a_keyring_failure_with_a_master_password_unlocks_without_replacing_the_key() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(password()).unwrap();
+    fixture.desktop.lock();
+    fixture.keystore.failing.store(true, Ordering::SeqCst);
+    assert_eq!(
+        fixture.desktop.unlock(password()).unwrap(),
+        Protection::PasswordOnly
+    );
+    assert_eq!(fixture.keystore.count(), 1);
+}
+
+#[test]
+fn a_lock_during_unlock_discards_the_unlocked_store() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    fixture.desktop.lock();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    *fixture.keystore.gate.lock().unwrap() = Some((started_tx, go_rx));
+    let desktop = fixture.desktop.clone();
+    let unlocking = std::thread::spawn(move || desktop.unlock(None));
+    started_rx.recv().unwrap();
+    fixture.desktop.lock();
+    go_tx.send(()).unwrap();
+    assert_eq!(unlocking.join().unwrap(), Err(UiError::Locked));
+    assert!(!fixture.desktop.is_unlocked());
+}
+
+#[test]
+fn a_lock_clears_what_astra_put_on_the_clipboard() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    fixture.desktop.lock();
+    assert_eq!(fixture.clipboard.owned_clears.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_recovery_key_opens_a_vault_whose_keyring_item_is_gone_and_re_enrols() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    let groups = fixture.desktop.take_recovery_key().unwrap().unwrap();
+    fixture.desktop.finish_recovery_key(true).unwrap();
+    fixture.desktop.lock();
+    fixture.keystore.forget_all();
+    assert_eq!(fixture.desktop.unlock(None), Err(UiError::KeyMissing));
+    assert_eq!(
+        fixture.desktop.unlock_with_recovery_key("AAAA-BBBB"),
+        Err(UiError::RecoveryKeyMistyped)
+    );
+    let other = astra_crypto::RecoveryKey::generate().unwrap().encode();
+    assert_eq!(
+        fixture.desktop.unlock_with_recovery_key(&other),
+        Err(UiError::RecoveryKeyWrong)
+    );
+    assert_eq!(
+        fixture
+            .desktop
+            .unlock_with_recovery_key(&groups.join(" ").to_lowercase())
+            .unwrap(),
+        Protection::DesktopKeyring
+    );
+    assert_eq!(fixture.keystore.count(), 1);
+    fixture.desktop.lock();
+    assert_eq!(
+        fixture.desktop.unlock(None).unwrap(),
+        Protection::DesktopKeyring
+    );
+}
+
+#[test]
+fn a_master_password_is_set_with_the_recovery_key_and_then_asked_for() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    let groups = fixture.desktop.take_recovery_key().unwrap().unwrap();
+    fixture.desktop.finish_recovery_key(true).unwrap();
+    let recovery_key = groups.join("-");
+    assert_eq!(
+        fixture
+            .desktop
+            .set_master_password(&recovery_key, Zeroizing::new("short".to_owned())),
+        Err(UiError::WeakPassword)
+    );
+    let other = astra_crypto::RecoveryKey::generate().unwrap().encode();
+    assert_eq!(
+        fixture
+            .desktop
+            .set_master_password(&other, password().unwrap()),
+        Err(UiError::RecoveryKeyWrong)
+    );
+    fixture
+        .desktop
+        .set_master_password(&recovery_key, password().unwrap())
+        .unwrap();
+    fixture.desktop.lock();
+    assert!(fixture.desktop.status().unwrap().password);
+    assert_eq!(fixture.desktop.unlock(None), Err(UiError::PasswordRequired));
+    assert_eq!(
+        fixture.desktop.unlock(password()).unwrap(),
+        Protection::DesktopKeyring
+    );
+}
+
+#[test]
+fn a_counter_code_is_made_only_by_next_code_and_kept_until_lock() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    let added = fixture
+        .desktop
+        .add_account(NewAccount {
+            setup: format!("otpauth://hotp/Bank:mira?secret={SECRET}&counter=0&issuer=Bank"),
+            issuer: Some("Bank".to_owned()),
+            account: "mira".to_owned(),
+            vault: personal(&fixture.desktop),
+            folder: None,
+            second_account: false,
+        })
+        .unwrap();
+    let pair = added_ref(&added);
+    assert_eq!(fixture.desktop.codes(&[entry(&pair)]).unwrap(), vec![None]);
+    assert_eq!(
+        fixture.desktop.copy_code(&entry(&pair)),
+        Err(UiError::CodeHidden)
+    );
+    fixture.desktop.next_code(&entry(&pair)).unwrap();
+    let first = fixture.desktop.codes(&[entry(&pair)]).unwrap()[0]
+        .clone()
+        .unwrap()
+        .code;
+    fixture.desktop.copy_code(&entry(&pair)).unwrap();
+    fixture.desktop.copy_code(&entry(&pair)).unwrap();
+    let copied: Vec<String> = fixture
+        .clipboard
+        .copied
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(text, _)| text.clone())
+        .collect();
+    assert_eq!(
+        copied[copied.len() - 3..],
+        [first.clone(), first.clone(), first.clone()]
+    );
+    fixture.desktop.next_code(&entry(&pair)).unwrap();
+    let second = fixture.desktop.codes(&[entry(&pair)]).unwrap()[0]
+        .clone()
+        .unwrap()
+        .code;
+    assert_ne!(first, second);
+    fixture.desktop.lock();
+    fixture.desktop.unlock(None).unwrap();
+    assert_eq!(fixture.desktop.codes(&[entry(&pair)]).unwrap(), vec![None]);
+}
+
+#[test]
+fn the_quick_search_command_is_copied_as_plain_text() {
+    let fixture = fixture(true);
+    fixture.desktop.copy_quick_search_command();
+    assert_eq!(
+        fixture.clipboard.text.lock().unwrap()[0],
+        "astra-desktop --quick-search"
+    );
 }
 
 #[test]

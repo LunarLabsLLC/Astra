@@ -6,7 +6,9 @@ pub mod view;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -14,7 +16,7 @@ use astra_crypto::{Argon2Profile, RecoveryKey};
 use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Secret};
 use astra_vault::{
     AddOutcome, Entry, EntryEdit, Existing, ID_LEN, ItemId, PasswordStrength, Protection as Lock,
-    Unlock, VaultId, VaultKind, VaultStore,
+    Unlock, VaultError, VaultId, VaultKind, VaultStore,
 };
 use data_encoding::HEXLOWER;
 use zeroize::Zeroizing;
@@ -31,20 +33,30 @@ pub trait Clipboard: Send + Sync {
     fn copy_secret(&self, text: Zeroizing<String>, clear_after: u32);
 
     fn clear_if_holds(&self, text: Zeroizing<String>);
+
+    fn clear_owned(&self);
+
+    fn copy_text(&self, text: &str);
 }
+
+pub const QUICK_SEARCH_COMMAND: &str = "astra-desktop --quick-search";
 
 struct Session {
     store: VaultStore,
     protection: Protection,
-    recovery_key: Option<RecoveryKey>,
+    shown: BTreeMap<(VaultId, ItemId), Zeroizing<String>>,
 }
 
 pub struct Desktop {
     vault_path: PathBuf,
+    binding_path: PathBuf,
     settings_path: PathBuf,
     keystore: Box<dyn Keystore>,
     clipboard: Box<dyn Clipboard>,
     session: Mutex<Option<Session>>,
+    creating: Mutex<()>,
+    locks: AtomicU64,
+    pending_recovery: Mutex<Option<RecoveryKey>>,
     settings: Mutex<Settings>,
     activity: Mutex<Instant>,
 }
@@ -61,17 +73,27 @@ impl Desktop {
         let settings_path = config_dir.join("settings.json");
         Self {
             vault_path: data_dir.join("vault.sqlite"),
+            binding_path: data_dir.join("vault.keyring"),
             settings: Mutex::new(Settings::load(&settings_path)),
             settings_path,
             keystore,
             clipboard,
             session: Mutex::new(None),
+            creating: Mutex::new(()),
+            locks: AtomicU64::new(0),
+            pending_recovery: Mutex::new(None),
             activity: Mutex::new(Instant::now()),
         }
     }
 
     pub fn status(&self) -> Outcome<Status> {
-        let session = self.session();
+        let (unlocked, protection) = {
+            let session = self.session();
+            (
+                session.is_some(),
+                session.as_ref().map(|session| session.protection),
+            )
+        };
         let exists = self.vault_path.exists();
         let methods = if exists {
             Some(VaultStore::unlock_methods(&self.vault_path)?)
@@ -80,13 +102,15 @@ impl Desktop {
         };
         Ok(Status {
             exists,
-            unlocked: session.is_some(),
+            unlocked,
             keyring: match methods {
                 Some(methods) => methods.device,
                 None => self.keystore.available(),
             },
             password: methods.is_some_and(|methods| methods.password),
-            protection: session.as_ref().map(|session| session.protection),
+            recovery_key: methods.is_some_and(|methods| methods.recovery_key),
+            protection,
+            recovery_pending: unlocked && self.pending().is_some(),
         })
     }
 
@@ -95,6 +119,8 @@ impl Desktop {
     }
 
     pub fn create_vault(&self, password: Option<Zeroizing<String>>) -> Outcome<Protection> {
+        let _creating = self.creating.lock().unwrap_or_else(|e| e.into_inner());
+        let epoch = self.locks.load(Ordering::SeqCst);
         if self.vault_path.exists() {
             return Err(UiError::Exists);
         }
@@ -107,15 +133,30 @@ impl Desktop {
             std::fs::create_dir_all(parent).map_err(|_| UiError::Storage)?;
         }
         let (mut store, protection) = if self.keystore.available() {
-            let key = self.keystore.create().map_err(|_| UiError::Keyring)?;
-            let created = VaultStore::create(&self.vault_path, Lock::Device(&key));
-            let mut store = created.inspect_err(|_| self.keystore.remove())?;
-            if let Some(password) = &password
-                && let Err(error) = store.set_master_password(password.as_bytes(), PROFILE)
+            let binding = new_binding()?;
+            let key = self
+                .keystore
+                .create(&binding)
+                .map_err(|_| UiError::Keyring)?;
+            let mut store = match VaultStore::create(&self.vault_path, Lock::Device(&key)) {
+                Ok(store) => store,
+                Err(VaultError::AlreadyExists) => return Err(UiError::Exists),
+                Err(error) => {
+                    self.keystore.remove(&binding);
+                    return Err(error.into());
+                }
+            };
+            let password_set = match &password {
+                Some(password) => store.set_master_password(password.as_bytes(), PROFILE),
+                None => Ok(()),
+            };
+            if let Err(error) = password_set
+                .map_err(UiError::from)
+                .and_then(|()| self.write_binding(&binding))
             {
                 store.discard();
-                self.keystore.remove();
-                return Err(error.into());
+                self.keystore.remove(&binding);
+                return Err(error);
             }
             (store, Protection::DesktopKeyring)
         } else {
@@ -128,13 +169,8 @@ impl Desktop {
         };
         let recovery_key = RecoveryKey::generate().map_err(|_| UiError::Internal)?;
         store.install_recovery_key(&recovery_key, false)?;
-        *self.session() = Some(Session {
-            store,
-            protection,
-            recovery_key: Some(recovery_key),
-        });
-        self.touch();
-        Ok(protection)
+        *self.pending() = Some(recovery_key);
+        self.install(store, protection, epoch)
     }
 
     pub fn take_recovery_key(&self) -> Outcome<Option<Vec<String>>> {
@@ -142,39 +178,47 @@ impl Desktop {
             if session.store.recovery_key_displayed() {
                 return Ok(None);
             }
-            let Some(recovery_key) = &session.recovery_key else {
-                return Ok(None);
-            };
-            let encoded = recovery_key.encode();
-            session.store.mark_recovery_key_displayed()?;
-            Ok(Some(encoded.split('-').map(str::to_owned).collect()))
+            Ok(self.pending().as_ref().map(|recovery_key| {
+                recovery_key
+                    .encode()
+                    .split('-')
+                    .map(str::to_owned)
+                    .collect()
+            }))
         })
     }
 
     pub fn copy_recovery_key(&self) -> Outcome<u32> {
         let clear_after = self.settings().clear_after;
-        self.with(|session| {
-            let recovery_key = session.recovery_key.as_ref().ok_or(UiError::NotFound)?;
+        self.with(|_| {
+            let pending = self.pending();
+            let recovery_key = pending.as_ref().ok_or(UiError::NotFound)?;
             self.clipboard
                 .copy_secret(recovery_key.encode(), clear_after);
             Ok(clear_after)
         })
     }
 
-    pub fn finish_recovery_key(&self) -> Outcome<()> {
+    pub fn finish_recovery_key(&self, saved: bool) -> Outcome<()> {
         self.with(|session| {
-            session.recovery_key = None;
+            if saved {
+                session.store.mark_recovery_key_displayed()?;
+            }
+            *self.pending() = None;
             Ok(())
         })
     }
 
     pub fn unlock(&self, password: Option<Zeroizing<String>>) -> Outcome<Protection> {
+        let epoch = self.locks.load(Ordering::SeqCst);
         if !self.vault_path.exists() {
             return Err(UiError::NoVault);
         }
         let methods = VaultStore::unlock_methods(&self.vault_path)?;
         let device_key = if methods.device {
-            self.keystore.load()
+            self.binding()
+                .ok_or(KeystoreError::Missing)
+                .and_then(|binding| self.keystore.load(&binding))
         } else {
             Err(KeystoreError::Missing)
         };
@@ -197,46 +241,132 @@ impl Desktop {
                 }
                 Err(error) => return Err(device_failure(error)),
             },
-            Err(missing) if methods.password => {
+            Err(failure) if methods.password => {
                 let password = password.ok_or(UiError::PasswordRequired)?;
                 let mut store =
                     VaultStore::unlock(&self.vault_path, Unlock::Password(password.as_bytes()))?;
-                let protection = if missing == KeystoreError::Missing
-                    && methods.device
-                    && self.keystore.available()
-                {
-                    self.enrol(&mut store, &password)
+                let protection = if failure == KeystoreError::Missing && methods.device {
+                    self.enrol(&mut store, Unlock::Password(password.as_bytes()))
                 } else {
                     Protection::PasswordOnly
                 };
                 (store, protection)
             }
-            Err(_) => return Err(UiError::KeyMissing),
+            Err(KeystoreError::Missing) => return Err(UiError::KeyMissing),
+            Err(_) => return Err(UiError::Keyring),
         };
-        *self.session() = Some(Session {
+        self.install(store, protection, epoch)
+    }
+
+    pub fn unlock_with_recovery_key(&self, text: &str) -> Outcome<Protection> {
+        let epoch = self.locks.load(Ordering::SeqCst);
+        if !self.vault_path.exists() {
+            return Err(UiError::NoVault);
+        }
+        let recovery_key = recovery_key(text)?;
+        let mut store = VaultStore::unlock(&self.vault_path, Unlock::RecoveryKey(&recovery_key))
+            .map_err(wrong_recovery_key)?;
+        let protection = if VaultStore::unlock_methods(&self.vault_path)?.device {
+            self.enrol(&mut store, Unlock::RecoveryKey(&recovery_key))
+        } else {
+            Protection::PasswordOnly
+        };
+        self.install(store, protection, epoch)
+    }
+
+    pub fn set_master_password(
+        &self,
+        recovery_key_text: &str,
+        password: Zeroizing<String>,
+    ) -> Outcome<()> {
+        if Self::password_strength(&password) == PasswordStrength::Weak {
+            return Err(UiError::WeakPassword);
+        }
+        let recovery_key = recovery_key(recovery_key_text)?;
+        self.with(|session| {
+            session
+                .store
+                .reauthenticate(Unlock::RecoveryKey(&recovery_key))
+                .map_err(wrong_recovery_key)?;
+            Ok(session
+                .store
+                .set_master_password(password.as_bytes(), PROFILE)?)
+        })
+    }
+
+    fn install(
+        &self,
+        store: VaultStore,
+        protection: Protection,
+        epoch: u64,
+    ) -> Outcome<Protection> {
+        let mut session = self.session();
+        if self.locks.load(Ordering::SeqCst) != epoch {
+            return Err(UiError::Locked);
+        }
+        *session = Some(Session {
             store,
             protection,
-            recovery_key: None,
+            shown: BTreeMap::new(),
         });
+        drop(session);
         self.touch();
         Ok(protection)
     }
 
-    fn enrol(&self, store: &mut VaultStore, password: &str) -> Protection {
-        let Ok(key) = self.keystore.create() else {
+    fn enrol(&self, store: &mut VaultStore, credential: Unlock<'_>) -> Protection {
+        if !self.keystore.available() {
+            return Protection::PasswordOnly;
+        }
+        let Ok(binding) = new_binding() else {
             return Protection::PasswordOnly;
         };
-        match store.set_device_key(&key, Some(Unlock::Password(password.as_bytes()))) {
+        let Ok(key) = self.keystore.create(&binding) else {
+            return Protection::PasswordOnly;
+        };
+        let enrolled = store
+            .set_device_key(&key, Some(credential))
+            .map_err(UiError::from)
+            .and_then(|()| self.write_binding(&binding));
+        match enrolled {
             Ok(()) => Protection::DesktopKeyring,
             Err(_) => {
-                self.keystore.remove();
+                self.keystore.remove(&binding);
                 Protection::PasswordOnly
             }
         }
     }
 
+    fn binding(&self) -> Option<String> {
+        std::fs::read_to_string(&self.binding_path)
+            .ok()
+            .map(|text| text.trim().to_owned())
+            .filter(|binding| {
+                binding.len() == 2 * ID_LEN && HEXLOWER.decode(binding.as_bytes()).is_ok()
+            })
+    }
+
+    fn write_binding(&self, binding: &str) -> Outcome<()> {
+        let temporary = self.binding_path.with_extension("keyring.new");
+        std::fs::write(&temporary, binding)
+            .and_then(|()| std::fs::rename(&temporary, &self.binding_path))
+            .map_err(|_| UiError::Storage)
+    }
+
+    fn pending(&self) -> MutexGuard<'_, Option<RecoveryKey>> {
+        self.pending_recovery
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn lock(&self) -> bool {
+        self.locks.fetch_add(1, Ordering::SeqCst);
+        self.clipboard.clear_owned();
         self.session().take().is_some()
+    }
+
+    pub fn copy_quick_search_command(&self) {
+        self.clipboard.copy_text(QUICK_SEARCH_COMMAND);
     }
 
     pub fn is_unlocked(&self) -> bool {
@@ -350,16 +480,22 @@ impl Desktop {
         self.with(|session| {
             refs.iter()
                 .map(|entry| {
-                    let entry = session
-                        .store
-                        .entry(vault_id(&entry.vault)?, item_id(&entry.id)?)?;
+                    let key = (vault_id(&entry.vault)?, item_id(&entry.id)?);
+                    let entry = session.store.entry(key.0, key.1)?;
+                    if entry.trashed().is_some() {
+                        return Ok(None);
+                    }
                     Ok(match entry.kind() {
-                        OtpKind::Totp { period } if entry.trashed().is_none() => Some(Code {
+                        OtpKind::Totp { period } => Some(Code {
                             code: entry.code(now)?,
                             remaining: astra_otp::seconds_remaining(now, period),
                             period: period.seconds(),
                         }),
-                        _ => None,
+                        OtpKind::Hotp { .. } => session.shown.get(&key).map(|code| Code {
+                            code: code.as_str().to_owned(),
+                            remaining: 0,
+                            period: 0,
+                        }),
                     })
                 })
                 .collect()
@@ -368,17 +504,30 @@ impl Desktop {
 
     pub fn copy_code(&self, entry: &EntryRef) -> Outcome<u32> {
         let clear_after = self.settings().clear_after;
-        let (vault, item) = (vault_id(&entry.vault)?, item_id(&entry.id)?);
+        let key = (vault_id(&entry.vault)?, item_id(&entry.id)?);
         self.with(|session| {
-            if matches!(
-                session.store.entry(vault, item)?.kind(),
-                OtpKind::Hotp { .. }
-            ) {
-                session.store.advance_counter(vault, item)?;
-            }
-            let code = session.store.entry(vault, item)?.code(unix_now())?;
-            self.clipboard
-                .copy_secret(Zeroizing::new(code), clear_after);
+            let entry = session.store.entry(key.0, key.1)?;
+            let code = match entry.kind() {
+                OtpKind::Totp { .. } => Zeroizing::new(entry.code(unix_now())?),
+                OtpKind::Hotp { .. } => session
+                    .shown
+                    .get(&key)
+                    .cloned()
+                    .ok_or(UiError::CodeHidden)?,
+            };
+            self.clipboard.copy_secret(code, clear_after);
+            Ok(clear_after)
+        })
+    }
+
+    pub fn next_code(&self, entry: &EntryRef) -> Outcome<u32> {
+        let clear_after = self.settings().clear_after;
+        let key = (vault_id(&entry.vault)?, item_id(&entry.id)?);
+        self.with(|session| {
+            session.store.advance_counter(key.0, key.1)?;
+            let code = Zeroizing::new(session.store.entry(key.0, key.1)?.code(unix_now())?);
+            session.shown.insert(key, code.clone());
+            self.clipboard.copy_secret(code, clear_after);
             Ok(clear_after)
         })
     }
@@ -463,7 +612,7 @@ impl Desktop {
                 store
                     .edit_entry(vault, item, change)
                     .map_err(|error| match error {
-                        astra_vault::VaultError::InvalidField => UiError::InvalidAccount,
+                        VaultError::InvalidField => UiError::InvalidAccount,
                         other => other.into(),
                     })?;
             }
@@ -503,7 +652,24 @@ impl Desktop {
 
 const PROFILE: Argon2Profile = Argon2Profile::Standard;
 
-fn device_failure(error: astra_vault::VaultError) -> UiError {
+fn new_binding() -> Outcome<String> {
+    astra_crypto::random_bytes::<ID_LEN>()
+        .map(|bytes| hex(&bytes))
+        .map_err(|_| UiError::Internal)
+}
+
+fn recovery_key(text: &str) -> Outcome<RecoveryKey> {
+    RecoveryKey::parse(text).map_err(|_| UiError::RecoveryKeyMistyped)
+}
+
+fn wrong_recovery_key(error: VaultError) -> UiError {
+    match UiError::from(error) {
+        UiError::WrongPassword => UiError::RecoveryKeyWrong,
+        other => other,
+    }
+}
+
+fn device_failure(error: VaultError) -> UiError {
     match UiError::from(error) {
         UiError::WrongPassword => UiError::KeyMissing,
         other => other,

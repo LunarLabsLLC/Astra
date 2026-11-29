@@ -3,8 +3,8 @@ pub mod e2e;
 pub mod ipc;
 pub mod tray;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -22,6 +22,27 @@ pub const QUICK: &str = "quick";
 pub struct Shell {
     focused: AtomicU8,
     tray: AtomicBool,
+    shortcut: AtomicBool,
+    shortcut_keys: Mutex<Option<String>>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortcutState {
+    portal: bool,
+    keys: Option<String>,
+}
+
+pub fn shortcut_state(app: &AppHandle) -> ShortcutState {
+    let shell = app.state::<Shell>();
+    ShortcutState {
+        portal: shell.shortcut.load(Ordering::SeqCst),
+        keys: shell
+            .shortcut_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -57,11 +78,22 @@ pub fn setup(app: &AppHandle, quick_first: bool) -> tauri::Result<()> {
     }));
     if is_wayland() {
         let opener = app.clone();
+        let binder = app.clone();
         tauri::async_runtime::spawn(async move {
-            let shortcut = shortcut::listen(move || {
-                let app = opener.clone();
-                let _ = opener.run_on_main_thread(move || open_quick(&app));
-            });
+            let shortcut = shortcut::listen(
+                move |keys| {
+                    let shell = binder.state::<Shell>();
+                    shell.shortcut.store(true, Ordering::SeqCst);
+                    *shell
+                        .shortcut_keys
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = keys;
+                },
+                move || {
+                    let app = opener.clone();
+                    let _ = opener.run_on_main_thread(move || open_quick(&app));
+                },
+            );
             if let Err(error) = shortcut.await {
                 eprintln!("astra: global shortcut portal unavailable: {error}");
             }
@@ -106,23 +138,46 @@ fn track_focus(window: &WebviewWindow, bit: u8) {
                 shell.focused.fetch_and(!bit, Ordering::SeqCst);
             }
         }
-        tauri::WindowEvent::CloseRequested { api, .. }
-            if label == MAIN && app.state::<Shell>().tray.load(Ordering::SeqCst) =>
-        {
-            api.prevent_close();
-            if let Some(window) = app.get_webview_window(MAIN) {
-                let _ = window.hide();
+        tauri::WindowEvent::Destroyed => {
+            app.state::<Shell>()
+                .focused
+                .fetch_and(!bit, Ordering::SeqCst);
+        }
+        tauri::WindowEvent::CloseRequested { api, .. } if label == MAIN => {
+            let shell = app.state::<Shell>();
+            if shell.tray.load(Ordering::SeqCst) {
+                api.prevent_close();
+                hide_main(&app);
+            } else if shell.shortcut.load(Ordering::SeqCst) {
+                api.prevent_close();
+                if desktop(&app).settings().close_notice_seen {
+                    keep_running(&app);
+                } else {
+                    let _ = app.emit_to(MAIN, "astra://closing", ());
+                }
             }
         }
         _ => {}
     });
 }
 
+fn hide_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let _ = window.hide();
+    }
+}
+
+pub fn keep_running(app: &AppHandle) {
+    close_quick(app);
+    lock(app);
+    hide_main(app);
+}
+
 fn main_window(app: &AppHandle, visible: bool) -> tauri::Result<WebviewWindow> {
     let window = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("Astra")
         .inner_size(960.0, 736.0)
-        .min_inner_size(720.0, 576.0)
+        .min_inner_size(880.0, 576.0)
         .visible(visible)
         .build()?;
     track_focus(&window, 1);
@@ -183,16 +238,19 @@ pub fn activate(app: &AppHandle, quick: bool) {
 
 fn autolock(app: AppHandle) {
     std::thread::spawn(move || {
+        let mut away = 0u32;
         loop {
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(Duration::from_millis(500));
             let desktop = desktop(&app);
             if !desktop.is_unlocked() {
+                away = 0;
                 continue;
             }
-            let lock_after = u64::from(desktop.settings().lock_after);
             let focused = app.state::<Shell>().focused.load(Ordering::SeqCst) != 0;
+            away = if focused { 0 } else { away.saturating_add(1) };
+            let lock_after = u64::from(desktop.settings().lock_after);
             let due = if lock_after == 0 {
-                !focused
+                away >= 2
             } else {
                 desktop.idle_seconds() >= lock_after
             };

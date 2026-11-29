@@ -1,6 +1,8 @@
 {
   "identifier": "main",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
@@ -26,6 +28,13 @@
     "allow-restore",
     "allow-settings",
     "allow-set-theme",
-    "allow-set-lock-after"
+    "allow-set-lock-after",
+    "allow-unlock-with-recovery-key",
+    "allow-set-master-password",
+    "allow-next-code",
+    "allow-quit",
+    "allow-keep-running",
+    "allow-shortcut",
+    "allow-copy-command"
   ]
 }

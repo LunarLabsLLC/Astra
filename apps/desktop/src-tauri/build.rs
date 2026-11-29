@@ -6,6 +6,8 @@ const COMMANDS: &[&str] = &[
     "copy_recovery_key",
     "finish_recovery_key",
     "unlock",
+    "unlock_with_recovery_key",
+    "set_master_password",
     "lock",
     "activity",
     "library",
@@ -13,6 +15,7 @@ const COMMANDS: &[&str] = &[
     "search",
     "codes",
     "copy_code",
+    "next_code",
     "inspect_setup",
     "add_account",
     "edit_account",
@@ -24,6 +27,10 @@ const COMMANDS: &[&str] = &[
     "set_lock_after",
     "open_main",
     "close_quick",
+    "quit",
+    "keep_running",
+    "shortcut",
+    "copy_command",
     "e2e_report",
 ];
 

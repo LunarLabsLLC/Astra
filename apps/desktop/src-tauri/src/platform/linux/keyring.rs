@@ -10,11 +10,18 @@ const PROMPT: Duration = Duration::from_secs(120);
 
 pub struct SecretService;
 
-fn attributes() -> HashMap<&'static str, &'static str> {
+fn attributes(binding: &str) -> HashMap<&'static str, &str> {
     HashMap::from([
         ("application", "gg.scala.astra"),
         ("purpose", "device-wrapping-key"),
+        ("vault", binding),
     ])
+}
+
+enum Found {
+    None,
+    One(oo7::Secret),
+    Several,
 }
 
 fn run<T>(
@@ -41,45 +48,62 @@ impl Keystore for SecretService {
         run(PROBE, oo7::Keyring::new()).is_ok()
     }
 
-    fn create(&self) -> Result<DeviceKey, KeystoreError> {
+    fn create(&self, binding: &str) -> Result<DeviceKey, KeystoreError> {
         let secret = DeviceKey::generate_secret()?;
         let stored = secret.to_vec();
+        let attributes = attributes(binding);
         let read = run(PROMPT, async move {
             let keyring = open().await?;
-            keyring
-                .create_item(LABEL, &attributes(), stored, true)
-                .await?;
-            let items = keyring.search_items(&attributes()).await?;
-            match items.as_slice() {
-                [item] => Ok(Some(item.secret().await?)),
-                _ => Ok(None),
+            if !keyring.search_items(&attributes).await?.is_empty() {
+                return Ok(None);
             }
+            keyring
+                .create_item(LABEL, &attributes, stored, false)
+                .await?;
+            find(&keyring, &attributes).await.map(Some)
         })?;
         match read {
-            Some(read) if read.as_ref() == secret.as_slice() => DeviceKey::from_secret(&read),
-            _ => {
-                self.remove();
+            None => Err(KeystoreError::Exists),
+            Some(Found::One(read)) if read.as_ref() == secret.as_slice() => {
+                DeviceKey::from_secret(&read)
+            }
+            Some(_) => {
+                self.remove(binding);
                 Err(KeystoreError::Failed)
             }
         }
     }
 
-    fn load(&self) -> Result<DeviceKey, KeystoreError> {
-        let secret = run(PROMPT, async {
+    fn load(&self, binding: &str) -> Result<DeviceKey, KeystoreError> {
+        let attributes = attributes(binding);
+        let found = run(PROMPT, async move {
             let keyring = open().await?;
-            let items = keyring.search_items(&attributes()).await?;
-            match items.first() {
-                Some(item) => Ok(Some(item.secret().await?)),
-                None => Ok(None),
-            }
+            find(&keyring, &attributes).await
         })?;
-        DeviceKey::from_secret(&secret.ok_or(KeystoreError::Missing)?)
+        match found {
+            Found::One(secret) => DeviceKey::from_secret(&secret),
+            Found::None => Err(KeystoreError::Missing),
+            Found::Several => Err(KeystoreError::Failed),
+        }
     }
 
-    fn remove(&self) {
-        let _ = run(PROMPT, async {
+    fn remove(&self, binding: &str) {
+        let attributes = attributes(binding);
+        let _ = run(PROMPT, async move {
             let keyring = open().await?;
-            keyring.delete(&attributes()).await
+            keyring.delete(&attributes).await
         });
     }
+}
+
+async fn find(
+    keyring: &oo7::Keyring,
+    attributes: &HashMap<&'static str, &str>,
+) -> Result<Found, oo7::Error> {
+    let items = keyring.search_items(attributes).await?;
+    Ok(match items.as_slice() {
+        [] => Found::None,
+        [item] => Found::One(item.secret().await?),
+        _ => Found::Several,
+    })
 }

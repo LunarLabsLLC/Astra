@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::gdk;
@@ -13,6 +13,10 @@ const HINT_TARGET: &str = "x-kde-passwordManagerHint";
 const HINT_INFO: u32 = 3;
 
 pub struct GtkClipboard(pub AppHandle);
+
+thread_local! {
+    static OWNED: RefCell<Option<Rc<Cell<bool>>>> = const { RefCell::new(None) };
+}
 
 struct Ownership(Rc<Cell<bool>>);
 
@@ -32,6 +36,7 @@ fn copy(text: Zeroizing<String>, clear_after: u32) {
     ];
     let owned = Rc::new(Cell::new(true));
     let ownership = Ownership(owned.clone());
+    OWNED.with(|slot| slot.replace(Some(owned.clone())));
     let accepted = clipboard.set_with_data(&targets, move |_, selection, info| {
         let _ = &ownership;
         if info == HINT_INFO {
@@ -53,6 +58,23 @@ fn copy(text: Zeroizing<String>, clear_after: u32) {
 impl Clipboard for GtkClipboard {
     fn copy_secret(&self, text: Zeroizing<String>, clear_after: u32) {
         let _ = self.0.run_on_main_thread(move || copy(text, clear_after));
+    }
+
+    fn copy_text(&self, text: &str) {
+        let text = text.to_owned();
+        let _ = self.0.run_on_main_thread(move || {
+            gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(&text);
+        });
+    }
+
+    fn clear_owned(&self) {
+        let _ = self.0.run_on_main_thread(|| {
+            if let Some(owned) = OWNED.with(|slot| slot.borrow_mut().take())
+                && owned.get()
+            {
+                gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).clear();
+            }
+        });
     }
 
     fn clear_if_holds(&self, text: Zeroizing<String>) {

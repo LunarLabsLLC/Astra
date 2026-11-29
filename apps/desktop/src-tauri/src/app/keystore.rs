@@ -8,17 +8,18 @@ use zeroize::Zeroizing;
 pub enum KeystoreError {
     Unavailable,
     Missing,
+    Exists,
     Failed,
 }
 
 pub trait Keystore: Send + Sync {
     fn available(&self) -> bool;
 
-    fn create(&self) -> Result<DeviceKey, KeystoreError>;
+    fn create(&self, binding: &str) -> Result<DeviceKey, KeystoreError>;
 
-    fn load(&self) -> Result<DeviceKey, KeystoreError>;
+    fn load(&self, binding: &str) -> Result<DeviceKey, KeystoreError>;
 
-    fn remove(&self);
+    fn remove(&self, binding: &str);
 }
 
 pub struct DeviceKey(SubKey);
