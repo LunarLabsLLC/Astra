@@ -17,6 +17,10 @@ pub enum WrapContext {
         device: DeviceId,
         store: StoreId,
     },
+    DeviceSlot {
+        device: DeviceId,
+        store: StoreId,
+    },
     UserKeyByRecovery,
     UserKeyByPassword {
         salt: [u8; SALT_LEN],
@@ -64,6 +68,11 @@ impl WrapContext {
         match *self {
             Self::UserKeyByDevice { device, store } => {
                 aad.kind = "user-key-device";
+                aad.device = Some(ByteArray::new(device.0));
+                aad.store = Some(ByteArray::new(store.0));
+            }
+            Self::DeviceSlot { device, store } => {
+                aad.kind = "device-slot";
                 aad.device = Some(ByteArray::new(device.0));
                 aad.store = Some(ByteArray::new(store.0));
             }
@@ -283,6 +292,10 @@ mod tests {
                 device: DeviceId(array(&case.device_id_hex)),
                 store: StoreId(array(&case.store_id_hex)),
             },
+            "device-slot" => WrapContext::DeviceSlot {
+                device: DeviceId(array(&case.device_id_hex)),
+                store: StoreId(array(&case.store_id_hex)),
+            },
             "signer-chain" => WrapContext::SignerChain {
                 store: StoreId(array(&case.store_id_hex)),
                 generation: case.generation.unwrap(),
@@ -327,7 +340,7 @@ mod tests {
             .derive(Purpose::KeyWrap);
         let key: [u8; 32] = array(&Some(vectors.key_hex.clone()));
         let nonce = Nonce::from_bytes(array(&Some(vectors.nonce_hex.clone())));
-        assert_eq!(vectors.cases.len(), 10);
+        assert_eq!(vectors.cases.len(), 11);
         let mut aads = std::collections::HashSet::new();
         for case in &vectors.cases {
             let context = context(case);

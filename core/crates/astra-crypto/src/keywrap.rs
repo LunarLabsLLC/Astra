@@ -75,6 +75,34 @@ pub fn unwrap_with_device(
     SymmetricKey::from_slice(&device.unwrap(aad, wrapped)?)
 }
 
+pub fn wrap_pair_with_device(
+    device: &dyn DeviceWrappingKey,
+    aad: &[u8],
+    first: &SymmetricKey,
+    second: &SymmetricKey,
+) -> Result<Vec<u8>, CryptoError> {
+    let mut pair = zeroize::Zeroizing::new([0u8; 2 * KEY_LEN]);
+    pair[..KEY_LEN].copy_from_slice(first.expose());
+    pair[KEY_LEN..].copy_from_slice(second.expose());
+    device.wrap(aad, pair.as_slice())
+}
+
+pub fn unwrap_pair_with_device(
+    device: &dyn DeviceWrappingKey,
+    aad: &[u8],
+    wrapped: &[u8],
+) -> Result<(SymmetricKey, SymmetricKey), CryptoError> {
+    let pair = device.unwrap(aad, wrapped)?;
+    if pair.len() != 2 * KEY_LEN {
+        return Err(CryptoError::DeviceKey);
+    }
+    let (first, second) = pair.split_at(KEY_LEN);
+    Ok((
+        SymmetricKey::from_slice(first)?,
+        SymmetricKey::from_slice(second)?,
+    ))
+}
+
 fn require_key_wrap(key: &SubKey) -> Result<(), CryptoError> {
     if key.purpose() == Purpose::KeyWrap {
         Ok(())

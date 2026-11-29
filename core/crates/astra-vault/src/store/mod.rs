@@ -199,8 +199,12 @@ impl VaultStore {
         let password_slot = db::slot(&connection, PASSWORD_SLOT)?
             .map(|slot| PasswordSlot::from_cbor(&slot))
             .transpose()?;
-        let (user_key, device_session) = open_user_key(&connection, store, unlock)?;
-        Self::open_unlocked(
+        let device_key = match &unlock {
+            Unlock::Device(device_key) => Some(*device_key),
+            Unlock::RecoveryKey(_) | Unlock::Password(_) => None,
+        };
+        let (user_key, device_session, legacy) = open_user_key(&connection, store, unlock)?;
+        let mut vault_store = Self::open_unlocked(
             connection,
             store,
             identity_slot,
@@ -208,7 +212,25 @@ impl VaultStore {
             user_key,
             device_session,
         )
-        .map_err(damage)
+        .map_err(damage)?;
+        if legacy && let Some(device_key) = device_key {
+            let _ = vault_store.migrate_device_slot(device_key);
+        }
+        Ok(vault_store)
+    }
+
+    fn migrate_device_slot(
+        &mut self,
+        device_key: &dyn DeviceWrappingKey,
+    ) -> Result<(), VaultError> {
+        let slots = device_slots(
+            device_key,
+            self.store,
+            self.device,
+            &self.signer,
+            &self.user_key,
+        )?;
+        self.apply(slots)
     }
 
     fn open_unlocked(
@@ -292,7 +314,7 @@ impl VaultStore {
     }
 
     pub fn reauthenticate(&self, unlock: Unlock<'_>) -> Result<(), VaultError> {
-        let (user_key, device_session) = open_user_key(&self.connection, self.store, unlock)?;
+        let (user_key, device_session, _) = open_user_key(&self.connection, self.store, unlock)?;
         if user_key.recovery_id() != self.user_key.recovery_id() {
             return Err(VaultError::Crypto(CryptoError::Decrypt));
         }
@@ -1434,25 +1456,33 @@ fn open_recovery_public(
     Ok(SealingPublicKey::from_bytes(public)?)
 }
 
+type OpenedUserKey = (SymmetricKey, Option<(DeviceId, SigningKey)>, bool);
+
 fn open_user_key(
     connection: &Connection,
     store: StoreId,
     unlock: Unlock<'_>,
-) -> Result<(SymmetricKey, Option<(DeviceId, SigningKey)>), VaultError> {
+) -> Result<OpenedUserKey, VaultError> {
     let required = |name| db::slot(connection, name)?.ok_or(VaultError::NotFound);
     Ok(match unlock {
         Unlock::Device(device_key) => {
             let identity = StoredIdentity::from_cbor(&required(IDENTITY_SLOT)?)?;
-            let user_key = device::open(
-                device_key,
-                &WrapContext::UserKeyByDevice {
-                    device: identity.device,
-                    store,
-                },
-                &required(DEVICE_SLOT)?,
-            )?;
-            let signer = identity.open(device_key)?;
-            (user_key, Some((identity.device, signer)))
+            let slot = required(DEVICE_SLOT)?;
+            if device::slot_version(&slot)? == device::COMBINED_SLOT_VERSION {
+                let keys = device::open_keys(device_key, identity.device, store, &slot)?;
+                (keys.user_key, Some((identity.device, keys.signer)), false)
+            } else {
+                let user_key = device::open_legacy(
+                    device_key,
+                    &WrapContext::UserKeyByDevice {
+                        device: identity.device,
+                        store,
+                    },
+                    &slot,
+                )?;
+                let signer = identity.open_legacy(device_key)?;
+                (user_key, Some((identity.device, signer)), true)
+            }
         }
         Unlock::RecoveryKey(recovery_key) => (
             WrappedKey::from_cbor(&required(RECOVERY_SLOT)?)?.unwrap(
@@ -1460,11 +1490,13 @@ fn open_user_key(
                 &WrapContext::UserKeyByRecovery,
             )?,
             None,
+            false,
         ),
         Unlock::Password(password) => (
             PasswordSlot::from_cbor(&required(PASSWORD_SLOT)?)?
                 .open(password, PasswordTarget::UserKey)?,
             None,
+            false,
         ),
     })
 }
@@ -1476,20 +1508,17 @@ fn device_slots(
     signer: &SigningKey,
     user_key: &SymmetricKey,
 ) -> Result<Vec<Change>, VaultError> {
-    let context = WrapContext::UserKeyByDevice { device, store };
-    let device_slot = device::seal(device_key, &context, user_key)?;
-    let identity_slot = StoredIdentity::seal(device, signer, device_key)?;
-    let round_trips = device::open(device_key, &context, &device_slot)
-        .is_ok_and(|opened| opened.recovery_id() == user_key.recovery_id())
-        && StoredIdentity::from_cbor(&identity_slot)
-            .and_then(|identity| identity.open(device_key))
-            .is_ok_and(|opened| opened.verifying_key() == signer.verifying_key());
+    let slot = device::seal_keys(device_key, device, store, user_key, signer)?;
+    let round_trips = device::open_keys(device_key, device, store, &slot).is_ok_and(|opened| {
+        opened.user_key.recovery_id() == user_key.recovery_id()
+            && opened.signer.verifying_key() == signer.verifying_key()
+    });
     if !round_trips {
         return Err(VaultError::Crypto(CryptoError::DeviceKey));
     }
     Ok(vec![
-        Change::Slot(DEVICE_SLOT, device_slot),
-        Change::Slot(IDENTITY_SLOT, identity_slot),
+        Change::Slot(DEVICE_SLOT, slot),
+        Change::Slot(IDENTITY_SLOT, StoredIdentity::to_cbor(device)),
     ])
 }
 
@@ -1515,6 +1544,135 @@ mod tests {
         ));
         let path = directory.join("vault.sqlite");
         Fixture { directory, path }
+    }
+
+    struct Counting {
+        key: astra_crypto::SubKey,
+        wraps: std::cell::Cell<u32>,
+        unwraps: std::cell::Cell<u32>,
+    }
+
+    impl Counting {
+        fn new() -> Self {
+            Self {
+                key: SymmetricKey::generate().unwrap().derive(Purpose::KeyWrap),
+                wraps: std::cell::Cell::new(0),
+                unwraps: std::cell::Cell::new(0),
+            }
+        }
+
+        fn take(&self) -> (u32, u32) {
+            (self.wraps.take(), self.unwraps.take())
+        }
+    }
+
+    impl DeviceWrappingKey for Counting {
+        fn kind(&self) -> astra_crypto::DeviceKeyKind {
+            astra_crypto::DeviceKeyKind::Wrapping
+        }
+
+        fn wrap(&self, aad: &[u8], key: &[u8]) -> Result<Vec<u8>, CryptoError> {
+            self.wraps.set(self.wraps.get() + 1);
+            let nonce = astra_crypto::Nonce::generate()?;
+            let mut wrapped = nonce.as_bytes().to_vec();
+            wrapped.extend(astra_crypto::encrypt(&self.key, &nonce, aad, key)?);
+            Ok(wrapped)
+        }
+
+        fn unwrap(
+            &self,
+            aad: &[u8],
+            wrapped: &[u8],
+        ) -> Result<zeroize::Zeroizing<Vec<u8>>, CryptoError> {
+            self.unwraps.set(self.unwraps.get() + 1);
+            let (nonce, ciphertext) = wrapped
+                .split_first_chunk::<{ astra_crypto::NONCE_LEN }>()
+                .ok_or(CryptoError::DeviceKey)?;
+            let plaintext = astra_crypto::decrypt(
+                &self.key,
+                &astra_crypto::Nonce::from_bytes(*nonce),
+                aad,
+                ciphertext,
+            )?;
+            Ok(zeroize::Zeroizing::new(plaintext.as_bytes().to_vec()))
+        }
+    }
+
+    fn write_legacy_slots(store: &VaultStore, key: &Counting) {
+        let kind = key.kind();
+        let legacy = |context: &WrapContext, secret: &SymmetricKey| {
+            let aad = device::slot_aad(crate::FORMAT_VERSION, context, kind);
+            let blob = astra_crypto::wrap_with_device(key, &aad, secret).unwrap();
+            device::slot_to_cbor(crate::FORMAT_VERSION, kind, blob)
+        };
+        let device_slot = legacy(
+            &WrapContext::UserKeyByDevice {
+                device: store.device,
+                store: store.store,
+            },
+            &store.user_key,
+        );
+        let identity_key = legacy(
+            &WrapContext::DeviceSigningKey {
+                device: store.device,
+            },
+            store.signer.seed(),
+        );
+        db::put_slot(&store.connection, DEVICE_SLOT, &device_slot).unwrap();
+        db::put_slot(
+            &store.connection,
+            IDENTITY_SLOT,
+            &StoredIdentity::legacy_to_cbor(store.device, identity_key),
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_two_slot_store_moves_to_one_device_slot_on_the_next_device_unlock() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = fixture();
+        let key = Counting::new();
+        let store = VaultStore::create(&fixture.path, Protection::Device(&key)).unwrap();
+        assert_eq!(key.take(), (1, 1));
+        let device = store.device;
+        write_legacy_slots(&store, &key);
+        let legacy = db::slot(&store.connection, DEVICE_SLOT).unwrap();
+        key.take();
+        drop(store);
+
+        std::fs::set_permissions(&fixture.path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let read_only = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
+        assert_eq!(read_only.device_id(), device);
+        assert!(!read_only.needs_device_enrolment());
+        drop(read_only);
+        std::fs::set_permissions(&fixture.path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let connection = db::open(&fixture.path).unwrap();
+        assert_eq!(db::slot(&connection, DEVICE_SLOT).unwrap(), legacy);
+        drop(connection);
+        key.take();
+
+        let migrated = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
+        assert_eq!(key.take(), (1, 3));
+        assert_eq!(migrated.device_id(), device);
+        assert!(!migrated.needs_device_enrolment());
+        let slot = db::slot(&migrated.connection, DEVICE_SLOT)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            device::slot_version(&slot).unwrap(),
+            device::COMBINED_SLOT_VERSION
+        );
+        let identity = db::slot(&migrated.connection, IDENTITY_SLOT)
+            .unwrap()
+            .unwrap();
+        assert_eq!(identity, StoredIdentity::to_cbor(device));
+        drop(migrated);
+
+        let unlocked = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
+        assert_eq!(key.take(), (0, 1));
+        unlocked.reauthenticate(Unlock::Device(&key)).unwrap();
+        assert_eq!(key.take(), (0, 1));
     }
 
     fn password() -> Protection<'static> {

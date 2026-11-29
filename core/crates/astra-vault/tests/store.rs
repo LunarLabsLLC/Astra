@@ -955,13 +955,13 @@ fn a_grafted_signer_or_restored_old_rows_are_refused() {
 }
 
 #[test]
-fn a_device_unlock_without_the_identity_key_fails_and_keeps_every_slot() {
+fn a_device_unlock_without_the_identity_device_fails_and_keeps_every_slot() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");
     let device_key = MemoryDeviceKey::new();
     drop(VaultStore::create(&path, Protection::Device(&device_key)).unwrap());
     let stripped = edit_map(&slot(&path, "identity"), |map| {
-        map.retain(|(key, _)| key.as_text() != Some("key"));
+        map.retain(|(key, _)| key.as_text() != Some("device"));
     });
     put_slot(&path, "identity", &stripped);
     let before = all_slots(&path);
@@ -1106,7 +1106,7 @@ fn a_damaged_identity_still_allows_recovery_and_reports_enrolment() {
     drop(store);
     let original = slot(&path, "identity");
     let stripped = edit_map(&original, |map| {
-        map.retain(|(key, _)| key.as_text() != Some("key"));
+        map.retain(|(key, _)| key.as_text() != Some("device"));
     });
     let renamed = edit_map(&original, |map| {
         for (key, value) in map.iter_mut() {

@@ -25,46 +25,51 @@ pub(crate) fn store_from_cbor(bytes: &[u8]) -> Result<StoreId, VaultError> {
 
 pub(crate) struct StoredIdentity {
     pub(crate) device: DeviceId,
-    key: Vec<u8>,
+    legacy_key: Option<Vec<u8>>,
 }
 
 impl StoredIdentity {
-    pub(crate) fn seal(
-        device: DeviceId,
-        signer: &SigningKey,
-        device_key: &dyn DeviceWrappingKey,
-    ) -> Result<Vec<u8>, VaultError> {
-        let key = super::device::seal(
-            device_key,
-            &WrapContext::DeviceSigningKey { device },
-            signer.seed(),
-        )?;
-        Ok(encode(&WireIdentity {
-            key: ByteBuf::from(key),
+    pub(crate) fn to_cbor(device: DeviceId) -> Vec<u8> {
+        encode(&WireIdentity {
             device: ByteArray::new(device.0),
-        }))
-    }
-
-    pub(crate) fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
-        let wire: WireIdentity = decode_canonical(bytes, MAX_SLOT_LEN)?;
-        Ok(Self {
-            device: DeviceId(wire.device.into_array()),
-            key: wire.key.into_vec(),
         })
     }
 
-    pub(crate) fn open(
+    pub(crate) fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
+        if let Ok(wire) = decode_canonical::<WireIdentity>(bytes, MAX_SLOT_LEN) {
+            return Ok(Self {
+                device: DeviceId(wire.device.into_array()),
+                legacy_key: None,
+            });
+        }
+        let wire: WireLegacyIdentity = decode_canonical(bytes, MAX_SLOT_LEN)?;
+        Ok(Self {
+            device: DeviceId(wire.device.into_array()),
+            legacy_key: Some(wire.key.into_vec()),
+        })
+    }
+
+    pub(crate) fn open_legacy(
         &self,
         device_key: &dyn DeviceWrappingKey,
     ) -> Result<SigningKey, VaultError> {
-        let seed = super::device::open(
+        let key = self.legacy_key.as_ref().ok_or(VaultError::NotFound)?;
+        let seed = super::device::open_legacy(
             device_key,
             &WrapContext::DeviceSigningKey {
                 device: self.device,
             },
-            &self.key,
+            key,
         )?;
         Ok(SigningKey::from_seed(seed))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn legacy_to_cbor(device: DeviceId, key: Vec<u8>) -> Vec<u8> {
+        encode(&WireLegacyIdentity {
+            key: ByteBuf::from(key),
+            device: ByteArray::new(device.0),
+        })
     }
 }
 
@@ -181,6 +186,11 @@ struct WireStore {
 
 #[derive(Serialize, Deserialize)]
 struct WireIdentity {
+    device: ByteArray<ID_LEN>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireLegacyIdentity {
     key: ByteBuf,
     device: ByteArray<ID_LEN>,
 }

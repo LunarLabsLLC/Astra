@@ -38,6 +38,42 @@ impl DeviceWrappingKey for MemoryDeviceKey {
     }
 }
 
+pub struct CountingKey {
+    key: MemoryDeviceKey,
+    pub wraps: std::cell::Cell<u32>,
+    pub unwraps: std::cell::Cell<u32>,
+}
+
+impl CountingKey {
+    pub fn new() -> Self {
+        Self {
+            key: MemoryDeviceKey::new(),
+            wraps: std::cell::Cell::new(0),
+            unwraps: std::cell::Cell::new(0),
+        }
+    }
+
+    pub fn take(&self) -> (u32, u32) {
+        (self.wraps.take(), self.unwraps.take())
+    }
+}
+
+impl DeviceWrappingKey for CountingKey {
+    fn kind(&self) -> DeviceKeyKind {
+        DeviceKeyKind::Wrapping
+    }
+
+    fn wrap(&self, aad: &[u8], key: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        self.wraps.set(self.wraps.get() + 1);
+        self.key.wrap(aad, key)
+    }
+
+    fn unwrap(&self, aad: &[u8], wrapped: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+        self.unwraps.set(self.unwraps.get() + 1);
+        self.key.unwrap(aad, wrapped)
+    }
+}
+
 pub struct TempDir(PathBuf);
 
 impl TempDir {

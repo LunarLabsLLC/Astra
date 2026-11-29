@@ -19,6 +19,7 @@ struct TestKey {
     key: SubKey,
     level: Result<ProtectionLevel, DeviceKeyError>,
     refuse: Mutex<Option<DeviceKeyError>>,
+    calls: Mutex<(u32, u32)>,
 }
 
 impl TestKey {
@@ -27,11 +28,16 @@ impl TestKey {
             key: SymmetricKey::generate().unwrap().derive(Purpose::KeyWrap),
             level,
             refuse: Mutex::new(None),
+            calls: Mutex::new((0, 0)),
         })
     }
 
     fn refuse_with(&self, error: Option<DeviceKeyError>) {
         *self.refuse.lock().unwrap() = error;
+    }
+
+    fn calls(&self) -> (u32, u32) {
+        std::mem::take(&mut *self.calls.lock().unwrap())
     }
 
     fn check(&self) -> Result<(), DeviceKeyError> {
@@ -41,6 +47,7 @@ impl TestKey {
 
 impl WrappingKey for TestKey {
     fn wrap(&self, aad: Vec<u8>, key: Vec<u8>) -> Result<Vec<u8>, DeviceKeyError> {
+        self.calls.lock().unwrap().0 += 1;
         self.check()?;
         let nonce = Nonce::generate().unwrap();
         let mut wrapped = nonce.as_bytes().to_vec();
@@ -49,6 +56,7 @@ impl WrappingKey for TestKey {
     }
 
     fn unwrap(&self, aad: Vec<u8>, wrapped: Vec<u8>) -> Result<SecretBytes, DeviceKeyError> {
+        self.calls.lock().unwrap().1 += 1;
         self.check()?;
         let (nonce, ciphertext) = wrapped
             .split_first_chunk::<NONCE_LEN>()
@@ -836,6 +844,7 @@ struct EnclaveStandIn {
     secret: p256::SecretKey,
     level: ProtectionLevel,
     refuse: Option<DeviceKeyError>,
+    agreements: Mutex<u32>,
 }
 
 impl EnclaveStandIn {
@@ -844,6 +853,7 @@ impl EnclaveStandIn {
             secret: p256::SecretKey::try_generate().unwrap(),
             level,
             refuse: None,
+            agreements: Mutex::new(0),
         })
     }
 }
@@ -860,6 +870,7 @@ impl AgreementKey for EnclaveStandIn {
     }
 
     fn agree(&self, ephemeral_public_key: Vec<u8>) -> Result<SecretBytes, DeviceKeyError> {
+        *self.agreements.lock().unwrap() += 1;
         self.refuse.map_or(Ok(()), Err)?;
         let public = p256::PublicKey::from_sec1_bytes(&ephemeral_public_key)
             .map_err(|_| DeviceKeyError::Failed)?;
@@ -912,6 +923,7 @@ fn a_key_agreement_device_creates_locks_and_unlocks_the_store() {
         secret: key.secret.clone(),
         level: ProtectionLevel::SecureEnclave,
         refuse: Some(DeviceKeyError::Cancelled),
+        agreements: Mutex::new(0),
     });
     assert_eq!(
         store
@@ -950,6 +962,59 @@ fn a_key_agreement_device_creates_locks_and_unlocks_the_store() {
             .unwrap()
             .contains(&seed_base32())
     );
+}
+
+#[test]
+fn every_device_unlock_is_one_platform_call_for_both_key_kinds() {
+    let directory = TempDir::new();
+    let wrapped = directory.store("wrapped.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::StrongBox));
+    let recovery_key = create(&wrapped, new_device(&key));
+    assert_eq!(key.calls(), (1, 1));
+    let personal = wrapped.vaults().unwrap()[0].id.clone();
+    let entry = added(
+        wrapped
+            .add_from_uri(personal.clone(), uri("GitHub", "luna"), false)
+            .unwrap(),
+    );
+    wrapped.lock();
+    wrapped.unlock(device(&key)).unwrap();
+    assert_eq!(key.calls(), (0, 1));
+    wrapped
+        .export_entry_uri_confirmed(personal, entry, device(&key))
+        .unwrap();
+    assert_eq!(key.calls(), (0, 1));
+    wrapped.lock();
+    wrapped
+        .unlock(Credential::RecoveryKey {
+            recovery_key: recovery_key.grouped().into_bytes().into(),
+        })
+        .unwrap();
+    wrapped.enrol_device(wrapping(&key)).unwrap();
+    assert_eq!(key.calls(), (1, 1));
+
+    let agreed = directory.store("agreed.sqlite");
+    let enclave = EnclaveStandIn::new(ProtectionLevel::SecureEnclave);
+    create(
+        &agreed,
+        NewProtection::Device {
+            key: agreement(&enclave),
+        },
+    );
+    assert_eq!(std::mem::take(&mut *enclave.agreements.lock().unwrap()), 1);
+    agreed.lock();
+    agreed
+        .unlock(Credential::Device {
+            key: agreement(&enclave),
+        })
+        .unwrap();
+    assert_eq!(std::mem::take(&mut *enclave.agreements.lock().unwrap()), 1);
+    agreed
+        .replace_recovery_key(Credential::Device {
+            key: agreement(&enclave),
+        })
+        .unwrap();
+    assert_eq!(std::mem::take(&mut *enclave.agreements.lock().unwrap()), 1);
 }
 
 #[test]
@@ -994,6 +1059,7 @@ fn stand_in() -> EnclaveStandIn {
         secret: p256::SecretKey::try_generate().unwrap(),
         level: ProtectionLevel::SecureEnclave,
         refuse: None,
+        agreements: Mutex::new(0),
     }
 }
 
