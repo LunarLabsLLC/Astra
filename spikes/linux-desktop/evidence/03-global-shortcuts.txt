@@ -1,0 +1,34 @@
+real session, native host app, no installed desktop file:
+SPIKE 1795914085841 display gdk=Some("GdkWaylandDisplay") WAYLAND_DISPLAY=Some("astra-spike-wl") DISPLAY=None GDK_BACKEND=Some("wayland,x11")
+SPIKE 1795914085843 portal-register-host-app Err(Zbus(MethodError(OwnedErrorName("org.freedesktop.portal.Error.Failed"), Some("Could not register app ID: App info not found for 'gg.scala.astra.spike'"), Msg { type: Error, serial: 72687, sender: UniqueName(":1.41"), reply-serial: 6, body: Str, fds: [] })))
+SPIKE 1795914085844 portal-shortcuts-version 2
+SPIKE 1795914085845 portal-shortcut-error Portal request failed: org.freedesktop.portal.Error.NotAllowed: An app id is required
+SPIKE 1795914085857 main-focus true
+
+real session, desktop file installed temporarily in ~/.local/share/applications:
+SPIKE 1795914129474 display gdk=Some("GdkWaylandDisplay") WAYLAND_DISPLAY=Some("astra-spike-wl") DISPLAY=None GDK_BACKEND=Some("wayland,x11")
+SPIKE 1795914129476 portal-register-host-app Ok(())
+SPIKE 1795914129477 portal-shortcuts-version 2
+SPIKE 1795914129481 portal-session created
+SPIKE 1795914129490 main-focus true
+SPIKE 1795914174485 portal-bind-timeout 45s, no response (dialog unanswered?)
+SPIKE 1795914174486 portal-listening Activated
+
+nested KWin with its own kglobalaccel and portal (private bus):
+SPIKE 1795914256375 display gdk=Some("GdkWaylandDisplay") WAYLAND_DISPLAY=Some("astra-spike-wl") DISPLAY=None GDK_BACKEND=Some("wayland,x11")
+SPIKE 1795914256379 portal-register-host-app Ok(())
+SPIKE 1795914256380 portal-shortcuts-version 2
+SPIKE 1795914256383 portal-session created
+SPIKE 1795914256385 portal-bound id=quick-search trigger=""
+SPIKE 1795914256386 portal-listening Activated
+SPIKE 1795914256393 main-focus true
+SPIKE 1795914286949 portal-activated id=quick-search ts=0ns
+SPIKE 1795914286964 quick-created ok
+SPIKE 1795914286984 main-focus false
+SPIKE 1795914288464 quick-geometry outer_position=Ok(PhysicalPosition { x: 0, y: 0 }) inner_size=Ok(PhysicalSize { width: 560, height: 360 }) always_on_top=Ok(false) focused=Ok(true)
+SPIKE 1795914288464 quick-set-position Ok(()) now=Ok(PhysicalPosition { x: 0, y: 0 })
+
+X11 plugin path on Wayland with no X server:
+SPIKE 1795914786990 display gdk=Some("GdkWaylandDisplay") WAYLAND_DISPLAY=Some("astra-spike-wl") DISPLAY=None GDK_BACKEND=Some("wayland,x11")
+SPIKE 1795914786990 plugin-shortcut-register Ok(())
+SPIKE 1795914787004 main-focus true

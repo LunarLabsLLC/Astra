@@ -1,0 +1,22 @@
+watcher_total_items 7 astra_items 1
+item :1.1100273 /org/ayatana/NotificationItem/tray_icon_tray_app_astra
+prop Id 'tray-icon tray app astra'
+prop Category 'ApplicationStatus'
+prop Status 'Active'
+prop Title 'astra-linux-spike'
+prop IconName '/run/user/1000/tray-icon/tray-icon-astra-0.png'
+prop IconThemePath '/run/user/1000/tray-icon'
+prop ItemIsMenu None
+prop Menu '/org/ayatana/NotificationItem/tray_icon_tray_app_astra/Menu'
+prop WindowId None
+prop IconPixmap_count 0
+menu_before [(2, 'Open Astra', True), (3, 'Quick search', True), (4, 'Lock', True), (5, 'Settings', True), (6, 'Quit', True)]
+menu_after_lock_click [(8, 'Unlock Astra'), (9, 'Quit')]
+call Activate error GDBus.Error:org.freedesktop.DBus.Error.UnknownMethod: No handler for Activate
+call SecondaryActivate ok
+
+app log:
+SPIKE 1795914047848 tray-built id=astra
+SPIKE 1795914051799 tray-menu-event lock
+SPIKE 1795914051800 tray-menu-swap locked=true Ok(())
+(astra-linux-spike:3351182): libayatana-appindicator-WARNING **: 20:00:47.846: libayatana-appindicator is deprecated. Please use libayatana-appindicator-glib in newly written code.

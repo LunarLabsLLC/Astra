@@ -1,0 +1,29 @@
+date: 2026-11-28
+os: EndeavourOS, kernel 7.3.4-arch1-2
+session: KDE Plasma 6.8.3 on Wayland, KWin 6.8.3
+webkit2gtk-4.1 2.54.2-1
+gtk3 1:3.24.52-2
+xdg-desktop-portal 1.22.1-2
+xdg-desktop-portal-kde 6.8.3-1
+xdg-desktop-portal-gtk 1.15.3-2
+libayatana-appindicator 0.6.1-1
+at-spi2-core 2.62.1-1
+gnome-keyring 1:51.1-1
+kwallet 6.32.0-1
+flatpak 1:1.18.4-2
+xorg-server-xvfb 21.1.26-1
+wl-clipboard 1:2.3.0-1
+org.gnome.Platform//51 (flatpak runtime, glibc 2.44)
+rustc 1.99.1
+tauri-cli 2.13.0
+ashpd v0.14.3
+gtk v0.18.2
+oo7 v0.7.3
+tauri v2.12.7
+tauri-plugin-global-shortcut v2.4.1
+tauri-plugin-single-instance v2.5.5
+wry v0.57.4
+tao v0.37.3
+tray-icon v0.25.1
+global-hotkey v0.8.0
+libappindicator v0.9.0

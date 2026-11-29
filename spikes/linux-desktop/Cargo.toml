@@ -1,0 +1,28 @@
+[workspace]
+
+[package]
+name = "astra-linux-spike"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+license = "LicenseRef-Proprietary"
+default-run = "astra-linux-spike"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-global-shortcut = "2"
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "global_shortcuts", "secret"] }
+oo7 = { version = "0.7", default-features = false, features = ["tokio", "native_crypto"] }
+gtk = "0.18"
+getrandom = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+futures-util = "0.3"
+x11rb = { version = "0.13", features = ["xtest"] }
+
+[profile.release]
+strip = true

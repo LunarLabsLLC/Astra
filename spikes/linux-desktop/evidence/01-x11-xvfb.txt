@@ -1,0 +1,11 @@
+SPIKE 1795913754070 display gdk=Some("GdkX11Display") WAYLAND_DISPLAY=None DISPLAY=Some(":87") GDK_BACKEND=Some("x11")
+SPIKE 1795913754116 plugin-shortcut-register Ok(())
+SPIKE 1795913754117 main-focus true
+SPIKE 1795913759940 plugin-shortcut HotKey { mods: Modifiers(ALT | CONTROL), key: KeyA, id: 589843 } pressed=true
+SPIKE 1795913759940 plugin-shortcut HotKey { mods: Modifiers(ALT | CONTROL), key: KeyA, id: 589843 } pressed=false
+SPIKE 1795913759946 quick-created ok
+SPIKE 1795913759947 main-focus false
+SPIKE 1795913761447 quick-geometry outer_position=Ok(PhysicalPosition { x: 360, y: 220 }) inner_size=Ok(PhysicalSize { width: 560, height: 360 }) always_on_top=Ok(false) focused=Ok(true)
+SPIKE 1795913761447 quick-set-position Ok(()) now=Ok(PhysicalPosition { x: 360, y: 220 })
+SPIKE 1795913761448 main-focus true
+xtest_key: xtest sent ctrl+alt+a keycodes=[37, 64, 38]
