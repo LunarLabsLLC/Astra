@@ -12,7 +12,7 @@ use crate::{AccountId, FORMAT_VERSION, ID_LEN, VaultError, WrapContext, WrappedK
 pub(crate) const RECOVERY_BLOB_INFO: &[u8] = b"astra/v1/recovery-blob";
 const MAX_BLOB_LEN: usize = 256;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoveryBlob {
     pub(crate) account: AccountId,
     pub(crate) epoch: u64,

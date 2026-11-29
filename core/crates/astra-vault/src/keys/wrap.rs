@@ -53,6 +53,11 @@ pub enum WrapContext {
         account: AccountId,
         epoch: u64,
     },
+    PendingEpoch {
+        store: StoreId,
+        account: AccountId,
+        epoch: u64,
+    },
 }
 
 impl WrapContext {
@@ -121,6 +126,16 @@ impl WrapContext {
             }
             Self::AccountKeyring { account, epoch } => {
                 aad.kind = "account-keyring";
+                aad.account = Some(ByteArray::new(account.0));
+                aad.epoch = Some(epoch);
+            }
+            Self::PendingEpoch {
+                store,
+                account,
+                epoch,
+            } => {
+                aad.kind = "pending-epoch";
+                aad.store = Some(ByteArray::new(store.0));
                 aad.account = Some(ByteArray::new(account.0));
                 aad.epoch = Some(epoch);
             }
@@ -343,6 +358,11 @@ mod tests {
                 account: AccountId(array(&case.account_id_hex)),
                 epoch: case.epoch.unwrap(),
             },
+            "pending-epoch" => WrapContext::PendingEpoch {
+                store: StoreId(array(&case.store_id_hex)),
+                account: AccountId(array(&case.account_id_hex)),
+                epoch: case.epoch.unwrap(),
+            },
             other => panic!("unknown context {other}"),
         }
     }
@@ -361,7 +381,7 @@ mod tests {
             .derive(Purpose::KeyWrap);
         let key: [u8; 32] = array(&Some(vectors.key_hex.clone()));
         let nonce = Nonce::from_bytes(array(&Some(vectors.nonce_hex.clone())));
-        assert_eq!(vectors.cases.len(), 11);
+        assert_eq!(vectors.cases.len(), 12);
         let mut aads = std::collections::HashSet::new();
         for case in &vectors.cases {
             let context = context(case);

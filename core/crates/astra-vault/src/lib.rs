@@ -25,7 +25,9 @@ pub use model::{
     Entry, EntryEdit, Folder, MAX_LIST_LEN, MAX_RECORD_LEN, MAX_VAULT_ENTRIES, Match, Vault,
     VaultKind, classify,
 };
-pub use store::{AddOutcome, Existing, Protection, Unlock, UnlockMethods, VaultStore};
+pub use store::{
+    AddOutcome, Existing, Protection, Rotation, RotationRecovery, Unlock, UnlockMethods, VaultStore,
+};
 
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing {

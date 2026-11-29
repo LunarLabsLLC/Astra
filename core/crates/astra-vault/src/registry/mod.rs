@@ -100,6 +100,11 @@ pub(crate) enum EntryKind {
     Keyring {
         keyring: SealedKeyring,
     },
+    Epoch {
+        user_key: Hash,
+        keyring: SealedKeyring,
+        recovery_blob: Option<Hash>,
+    },
     VaultAdd {
         vault: VaultId,
         kind: VaultKind,
@@ -118,6 +123,7 @@ impl EntryKind {
             Self::ReplaceDevice { .. } => "replace-device",
             Self::SetRecovery { .. } => "set-recovery",
             Self::Keyring { .. } => "keyring",
+            Self::Epoch { .. } => "epoch",
             Self::VaultAdd { .. } => "vault-add",
             Self::VaultDelete { .. } => "vault-delete",
         }
@@ -164,11 +170,15 @@ impl EntryKind {
             Self::SetRecovery { recovery } => {
                 wire.recovery = recovery.as_deref().map(WireRecovery::from_info);
             }
-            Self::Keyring { keyring } => {
-                wire.keyring = Some(WireSealed {
-                    ct: ByteBuf::from(keyring.ciphertext.clone()),
-                    nonce: ByteArray::new(*keyring.nonce.as_bytes()),
-                });
+            Self::Keyring { keyring } => wire.keyring = Some(WireSealed::from_keyring(keyring)),
+            Self::Epoch {
+                user_key,
+                keyring,
+                recovery_blob,
+            } => {
+                wire.uk_id = Some(ByteArray::new(*user_key));
+                wire.keyring = Some(WireSealed::from_keyring(keyring));
+                wire.recovery_blob_hash = recovery_blob.map(ByteArray::new);
             }
             Self::VaultAdd { vault, kind } => {
                 wire.vault = Some(ByteArray::new(vault.0));
@@ -238,18 +248,14 @@ impl EntryKind {
             "set-recovery" => Self::SetRecovery {
                 recovery: recovery()?,
             },
-            "keyring" => {
-                let sealed = wire.keyring.as_ref().ok_or(VaultError::Malformed)?;
-                if sealed.ct.len() < TAG_LEN {
-                    return Err(VaultError::Malformed);
-                }
-                Self::Keyring {
-                    keyring: SealedKeyring {
-                        nonce: Nonce::from_bytes(sealed.nonce.into_array()),
-                        ciphertext: sealed.ct.to_vec(),
-                    },
-                }
-            }
+            "keyring" => Self::Keyring {
+                keyring: sealed_keyring(wire)?,
+            },
+            "epoch" if version != LEGACY_REGISTRY_VERSION => Self::Epoch {
+                user_key: wire.uk_id.ok_or(VaultError::Malformed)?.into_array(),
+                keyring: sealed_keyring(wire)?,
+                recovery_blob: wire.recovery_blob_hash.map(ByteArray::into_array),
+            },
             "vault-add" => Self::VaultAdd {
                 vault: VaultId(id(&wire.vault)?),
                 kind: VaultKind::from_name(wire.kind.as_deref().ok_or(VaultError::Malformed)?)
@@ -398,6 +404,7 @@ pub(crate) struct Registry {
     retired: BTreeSet<VaultId>,
     superseded: BTreeMap<DeviceId, u64>,
     keyring: Option<SealedKeyring>,
+    user_key: Option<Hash>,
 }
 
 impl Registry {
@@ -476,6 +483,7 @@ impl Registry {
             retired: BTreeSet::new(),
             superseded: BTreeMap::new(),
             keyring: None,
+            user_key: None,
         })
     }
 
@@ -496,12 +504,13 @@ impl Registry {
         keys: &[&SigningKey],
     ) -> Result<Vec<u8>, VaultError> {
         let (seq, prev) = self.head();
+        let epoch = self.epoch_after(&kind)?;
         let entry = Entry::sign(
             version,
             self.account,
             seq.checked_add(1).ok_or(VaultError::InvalidField)?,
             prev,
-            self.epoch,
+            epoch,
             kind,
             signer,
             keys,
@@ -518,7 +527,7 @@ impl Registry {
         if entry.seq != seq + 1 || entry.prev != prev {
             return Err(VaultError::Tampered);
         }
-        if entry.epoch != self.epoch {
+        if entry.epoch != self.epoch_after(&entry.kind)? {
             return Err(VaultError::UnsupportedVersion);
         }
         if entry.version < self.version {
@@ -594,6 +603,13 @@ impl Registry {
         Ok(())
     }
 
+    fn epoch_after(&self, kind: &EntryKind) -> Result<u64, VaultError> {
+        match kind {
+            EntryKind::Epoch { .. } => self.epoch.checked_add(1).ok_or(VaultError::InvalidField),
+            _ => Ok(self.epoch),
+        }
+    }
+
     fn accepts_legacy_self_enrolment(&self, via: Via) -> bool {
         match via {
             Via::PasswordCredential => true,
@@ -649,6 +665,20 @@ impl Registry {
             }
             EntryKind::SetRecovery { recovery } => self.recovery = recovery.as_deref().copied(),
             EntryKind::Keyring { keyring } => self.keyring = Some(keyring.clone()),
+            EntryKind::Epoch {
+                user_key,
+                keyring,
+                recovery_blob,
+            } => {
+                match (&mut self.recovery, recovery_blob) {
+                    (Some(recovery), Some(blob)) => recovery.blob = *blob,
+                    (None, None) => {}
+                    _ => return Err(VaultError::InvalidField),
+                }
+                self.keyring = Some(keyring.clone());
+                self.user_key = Some(*user_key);
+                self.epoch = entry.epoch;
+            }
             EntryKind::VaultAdd { vault, kind } => {
                 if self.vaults.contains_key(vault) || self.retired.contains(vault) {
                     return Err(VaultError::InvalidField);
@@ -729,6 +759,10 @@ impl Registry {
         self.keyring.as_ref()
     }
 
+    pub(crate) fn user_key_id(&self) -> Option<Hash> {
+        self.user_key
+    }
+
     pub(crate) fn vaults(&self) -> &BTreeMap<VaultId, VaultKind> {
         &self.vaults
     }
@@ -790,6 +824,17 @@ impl Registry {
 
 fn signed_message(body: &[u8]) -> Vec<u8> {
     [ENTRY_SIGNATURE_LABEL, body].concat()
+}
+
+fn sealed_keyring(wire: &WireFields) -> Result<SealedKeyring, VaultError> {
+    let sealed = wire.keyring.as_ref().ok_or(VaultError::Malformed)?;
+    if sealed.ct.len() < TAG_LEN {
+        return Err(VaultError::Malformed);
+    }
+    Ok(SealedKeyring {
+        nonce: Nonce::from_bytes(sealed.nonce.into_array()),
+        ciphertext: sealed.ct.to_vec(),
+    })
 }
 
 fn last_to_wire(last: &BTreeMap<VaultId, u64>) -> Vec<WireLast> {
@@ -878,6 +923,8 @@ struct WireFields {
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "final")]
     last: Option<Vec<WireLast>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    uk_id: Option<ByteArray<KEY_LEN>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     vault: Option<ByteArray<ID_LEN>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     device: Option<ByteArray<ID_LEN>>,
@@ -893,6 +940,8 @@ struct WireFields {
     personal: Option<ByteArray<ID_LEN>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recovery: Option<WireRecovery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery_blob_hash: Option<ByteArray<KEY_LEN>>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -905,6 +954,15 @@ struct WireLast {
 struct WireSealed {
     ct: ByteBuf,
     nonce: ByteArray<NONCE_LEN>,
+}
+
+impl WireSealed {
+    fn from_keyring(keyring: &SealedKeyring) -> Self {
+        Self {
+            ct: ByteBuf::from(keyring.ciphertext.clone()),
+            nonce: ByteArray::new(*keyring.nonce.as_bytes()),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -991,6 +1049,8 @@ mod tests {
                 .last()
                 .map_or([0; KEY_LEN], |(_, entry)| entry.hash());
             let seq = entries.len() as u64;
+            let epoch = entries.last().map_or(0, |(_, entry)| entry.epoch)
+                + u64::from(matches!(kind, EntryKind::Epoch { .. }));
             entries.push((
                 name,
                 Entry::sign(
@@ -998,7 +1058,7 @@ mod tests {
                     ACCOUNT,
                     seq,
                     prev,
-                    0,
+                    epoch,
                     kind,
                     signer,
                     signing,
@@ -1129,7 +1189,35 @@ mod tests {
                 Signer::Device(FOURTH),
                 &[&keys.fourth, &keys.second],
             );
+            push(
+                "epoch",
+                REGISTRY_VERSION,
+                EntryKind::Epoch {
+                    user_key: [0x66; KEY_LEN],
+                    keyring: next_keyring(),
+                    recovery_blob: None,
+                },
+                Signer::Device(FOURTH),
+                &[&keys.fourth],
+            );
+            push(
+                "vault-add at epoch 1",
+                REGISTRY_VERSION,
+                EntryKind::VaultAdd {
+                    vault: VaultId([0xa3; ID_LEN]),
+                    kind: VaultKind::Personal,
+                },
+                Signer::Device(FOURTH),
+                &[&keys.fourth],
+            );
         })
+    }
+
+    fn next_keyring() -> SealedKeyring {
+        SealedKeyring {
+            nonce: Nonce::from_bytes([0x25; NONCE_LEN]),
+            ciphertext: vec![0xcd; 48],
+        }
     }
 
     fn legacy_chain(keys: &Keys) -> Vec<(&'static str, Entry)> {
@@ -1217,13 +1305,14 @@ mod tests {
         signer: Signer,
         signing: &[&SigningKey],
     ) -> Entry {
-        let prev = entries[prefix - 1].1.hash();
+        let previous = &entries[prefix - 1].1;
+        let epoch = previous.epoch + u64::from(matches!(kind, EntryKind::Epoch { .. }));
         Entry::sign(
             version,
             ACCOUNT,
             prefix as u64,
-            prev,
-            0,
+            previous.hash(),
+            epoch,
             kind,
             signer,
             signing,
@@ -1482,6 +1571,86 @@ mod tests {
                 .sigs,
         });
         rows.push(("an extra field", "current", 0, extra, "malformed"));
+        let epoch = |recovery_blob| EntryKind::Epoch {
+            user_key: [0x66; KEY_LEN],
+            keyring: next_keyring(),
+            recovery_blob,
+        };
+        rows.extend([
+            (
+                "an epoch entry that keeps the epoch",
+                "current",
+                11,
+                Entry::sign(
+                    REGISTRY_VERSION,
+                    ACCOUNT,
+                    11,
+                    entries[10].1.hash(),
+                    0,
+                    epoch(None),
+                    Signer::Device(FOURTH),
+                    &[&keys.fourth],
+                )
+                .to_cbor(),
+                "unsupported_version",
+            ),
+            (
+                "an entry at the old epoch after an epoch entry",
+                "current",
+                12,
+                Entry::sign(
+                    REGISTRY_VERSION,
+                    ACCOUNT,
+                    12,
+                    entries[11].1.hash(),
+                    0,
+                    vault_add(VaultId([0xa2; ID_LEN])),
+                    Signer::Device(FOURTH),
+                    &[&keys.fourth],
+                )
+                .to_cbor(),
+                "unsupported_version",
+            ),
+            current(
+                "an epoch entry signed by the recovery key",
+                5,
+                epoch(Some([0xbc; KEY_LEN])),
+                Signer::Recovery(keys.recovery_id),
+                &[&keys.recovery],
+                "unknown_signer",
+            ),
+            current(
+                "an epoch entry without a recovery blob while a recovery key is set",
+                5,
+                epoch(None),
+                Signer::Device(SECOND),
+                &[&keys.second],
+                "invalid_field",
+            ),
+            current(
+                "an epoch entry with a recovery blob while no recovery key is set",
+                11,
+                epoch(Some([0xbc; KEY_LEN])),
+                Signer::Device(FOURTH),
+                &[&keys.fourth],
+                "invalid_field",
+            ),
+            (
+                "a version 1 epoch entry",
+                "legacy",
+                2,
+                after(
+                    legacy,
+                    2,
+                    LEGACY_REGISTRY_VERSION,
+                    epoch(None),
+                    Signer::Device(FIRST),
+                    &[&keys.first],
+                )
+                .to_cbor(),
+                "unsupported_version",
+            ),
+        ]);
         rows.push(current(
             "a replace-device co-signed by a key other than the old device",
             10,
@@ -1701,7 +1870,10 @@ mod tests {
         let entries = stored(&vectors, "entries");
         let registry = Registry::from_entries(entries.iter().map(Vec::as_slice)).unwrap();
         let keys = keys();
-        assert_eq!(registry.head().0, 10);
+        assert_eq!(registry.head().0, 12);
+        assert_eq!(registry.epoch(), 1);
+        assert_eq!(registry.user_key_id(), Some([0x66; KEY_LEN]));
+        assert_eq!(registry.keyring(), Some(&next_keyring()));
         assert_eq!(registry.active_devices().collect::<Vec<_>>(), [FOURTH]);
         assert_eq!(registry.encryption_key(FOURTH), Some(dek(0x44)));
         assert_eq!(registry.encryption_key(SECOND), None);
@@ -1714,7 +1886,7 @@ mod tests {
         assert_eq!(registry.recovery(), None);
         assert_eq!(
             registry.vaults().keys().copied().collect::<Vec<_>>(),
-            [PERSONAL]
+            [PERSONAL, VaultId([0xa3; ID_LEN])]
         );
         let at = |seq: usize| (seq as u64, Entry::from_cbor(&entries[seq]).unwrap().hash());
         assert_eq!(
@@ -1755,7 +1927,7 @@ mod tests {
         );
         assert_eq!(
             registry
-                .commit_signer(SECOND, (11, at(10).1), WORK, 1)
+                .commit_signer(SECOND, (13, at(12).1), WORK, 1)
                 .err(),
             Some(VaultError::Tampered)
         );

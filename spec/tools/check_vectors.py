@@ -178,6 +178,11 @@ def check_registry():
             "new": fourth,
             "final": [{"vault": personal, "counter": 2}],
         }),
+        ("epoch", 2, "epoch", device(fourth), {
+            "uk_id": bytes([0x66] * 32),
+            "keyring": {"ct": bytes([0xCD] * 48), "nonce": bytes([0x25] * 24)},
+        }),
+        ("vault-add at epoch 1", 2, "vault-add", device(fourth), {"vault": bytes([0xA3] * 16), "kind": "personal"}),
     ]
     legacy = [
         ("version 1 genesis without an encryption key", 1, "genesis", device(first), {
@@ -216,14 +221,16 @@ def check_registry():
     ):
         expect(f"{label}: entry count", len(stored), len(rows))
         prev = bytes(32)
+        epoch = 0
         for seq, ((name, version, kind, signer, fields), entry) in enumerate(zip(rows, stored)):
+            epoch += kind == "epoch"
             body = encode({
                 "v": version,
                 "seq": seq,
                 "body": fields,
                 "prev": prev,
                 "type": kind,
-                "epoch": 0,
+                "epoch": epoch,
                 "signer": signer,
                 "account": account,
             })
@@ -325,7 +332,16 @@ def check_commits():
     genesis = body(0, bytes(32), first, [(first, 1)], (1, 0x77), [change(leaf) for leaf in leaves], 0x24,
                    {"vault_key": opaque[0]["vault_key"]})
     following = body(1, sha256(genesis), second, [(first, 1), (second, 1)], (2, 0x78), [], 0x26, {})
-    for built, commit in zip((genesis, following), stored):
+    rekeyed_preimage = encode(["astra/v1/record-set", vault, 1, leaves])
+    rekeyed = body(2, sha256(following), first, [(first, 2), (second, 1)], (3, 0x79), [], 0x28, {
+        "epoch": 1,
+        "rekey": True,
+        "counter": 2,
+        "records": {"count": 3, "digest": sha256(rekeyed_preimage)},
+        "vault_key": opaque[2]["vault_key"],
+    })
+    expect("commit: count", len(stored), 3)
+    for built, commit in zip((genesis, following, rekeyed), stored):
         name = commit["name"]
         expect(f"commit: {name}: body", built, unhex(commit["body_hex"]))
         expect(f"commit: {name}: hash", sha256(built), unhex(commit["hash_hex"]))
@@ -334,6 +350,7 @@ def check_commits():
         canonical(f"commit: {name}: canonical commit", unhex(commit["commit_hex"]))
         canonical(f"commit: {name}: canonical body", unhex(commit["body_hex"]))
     canonical("commit: wrapped vault key", opaque[0]["vault_key"])
+    canonical("commit: rekeyed vault key", opaque[2]["vault_key"])
     for commit in vectors["chain_failures"]:
         canonical(f"commit: {commit['name']}: canonical", unhex(commit["commit_hex"]))
 

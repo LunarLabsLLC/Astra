@@ -3,6 +3,7 @@ mod db;
 mod device;
 mod identity;
 mod recovery;
+mod rotation;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -27,6 +28,7 @@ use crate::registry::{
 use crate::store::account::{AccountState, Keyring, RecoveryPublic};
 use crate::store::identity::{Identity, StoredIdentity, store_from_cbor, store_to_cbor};
 use crate::store::recovery::{RecoveryBlob, RecoverySlot};
+pub use crate::store::rotation::{Rotation, RotationRecovery};
 use crate::{
     AccountId, DeviceId, Entry, EntryEdit, EnvelopeError, Folder, ItemId, KeyId, Match,
     PasswordSlot, PasswordTarget, RecordContext, StoreId, Vault, VaultError, VaultId, VaultKind,
@@ -43,7 +45,8 @@ const RECOVERY_PUBLIC_SLOT: &str = "recovery-public";
 const RECOVERY_DISPLAYED_SLOT: &str = "recovery-displayed";
 const RECOVERY_PENDING_SLOT: &str = "recovery-pending";
 const PASSWORD_IDENTITY_SLOT: &str = "password-identity";
-const BOUND_SLOTS: [&str; 8] = [
+const PENDING_EPOCH_SLOT: &str = "pending-epoch";
+const BOUND_SLOTS: [&str; 9] = [
     DEVICE_SLOT,
     PASSWORD_SLOT,
     PASSWORD_IDENTITY_SLOT,
@@ -52,6 +55,7 @@ const BOUND_SLOTS: [&str; 8] = [
     RECOVERY_DISPLAYED_SLOT,
     RECOVERY_PENDING_SLOT,
     IDENTITY_SLOT,
+    PENDING_EPOCH_SLOT,
 ];
 const PERSONAL_NAME: &str = "Personal";
 
@@ -301,6 +305,10 @@ impl VaultStore {
         let password_slot = db::slot(&connection, PASSWORD_SLOT)?
             .map(|slot| PasswordSlot::from_cbor(&slot))
             .transpose()?;
+        let password = match &unlock {
+            Unlock::Password(password) => Some(*password),
+            _ => None,
+        };
         let (device_key, fallback) = match &unlock {
             Unlock::Device(device_key) => (Some(*device_key), None),
             Unlock::RecoveryKey(recovery_key) => (
@@ -349,6 +357,7 @@ impl VaultStore {
             {
                 vault_store.read_only = Some(VaultError::NotEnrolled);
             }
+            vault_store.resume_rotation(device_key, password)?;
         }
         Ok(vault_store)
     }
@@ -547,6 +556,12 @@ impl VaultStore {
         let entries = db::registry(&connection)?;
         let mut registry = Registry::from_entries(entries.iter().map(Vec::as_slice))?;
         check_account(&registry, &account)?;
+        if registry
+            .user_key_id()
+            .is_some_and(|id| id != user_key.user_key_id())
+        {
+            return Err(VaultError::Tampered);
+        }
         let mut digests = slot_digests(&connection)?;
         if registry.is_legacy() && !account.slots.contains_key(DEVICE_SLOT) {
             digests.remove(DEVICE_SLOT);
@@ -726,6 +741,14 @@ impl VaultStore {
             if header.vault != *vault || Some(&header.kind) != self.registry.vaults().get(vault) {
                 return Err(VaultError::InvalidField);
             }
+            if header.epoch != self.registry.epoch() {
+                return Err(VaultError::Tampered);
+            }
+            let keyed = commits
+                .iter()
+                .rev()
+                .find(|commit| commit.header().vault_key.is_some())
+                .unwrap_or(genesis);
             let leaves = db::leaves(&self.connection, *vault)?;
             if header.records
                 != (
@@ -735,10 +758,10 @@ impl VaultStore {
             {
                 return Err(VaultError::Tampered);
             }
-            verified.push((*vault, genesis.clone(), head.clone()));
+            verified.push((*vault, keyed.clone(), head.clone()));
         }
-        for (vault, genesis, head) in verified {
-            let key = genesis
+        for (vault, keyed, head) in verified {
+            let key = keyed
                 .header()
                 .vault_key
                 .ok_or(VaultError::InvalidField)?
@@ -956,12 +979,29 @@ impl VaultStore {
         displayed: bool,
         pending: bool,
     ) -> Result<(), VaultError> {
+        let mut registry = self.registry.clone();
+        let (changes, keyring, public) =
+            self.recovery_changes(&mut registry, recovery_key, displayed, pending)?;
+        self.apply(changes)?;
+        self.keyring = keyring;
+        self.recovery_public = Some(public);
+        self.recovery_displayed = displayed;
+        Ok(())
+    }
+
+    fn recovery_changes(
+        &self,
+        registry: &mut Registry,
+        recovery_key: &RecoveryKey,
+        displayed: bool,
+        pending: bool,
+    ) -> Result<(Vec<Change>, Keyring, SealingPublicKey), VaultError> {
         let public = recovery_key.sealing_key()?.public_key();
         let recovery_slot = RecoveryBlob::seal(
             &public,
-            self.registry.account(),
+            registry.account(),
             recovery_key.recovery_id().as_bytes(),
-            self.registry.epoch(),
+            registry.epoch(),
             &self.user_key,
         )?;
         let sealed_public = WrappedKey::seal_bytes(
@@ -974,7 +1014,6 @@ impl VaultStore {
             seal: public,
             sign: recovery_signer.verifying_key(),
         }));
-        let mut registry = self.registry.clone();
         let set = registry.append(
             EntryKind::SetRecovery {
                 recovery: Some(Box::new(RecoveryInfo {
@@ -1012,11 +1051,7 @@ impl VaultStore {
         } else {
             Change::DeleteSlot(RECOVERY_PENDING_SLOT)
         });
-        self.apply(changes)?;
-        self.keyring = keyring;
-        self.recovery_public = Some(public);
-        self.recovery_displayed = displayed;
-        Ok(())
+        Ok((changes, keyring, public))
     }
 
     pub fn mark_recovery_key_displayed(&mut self) -> Result<(), VaultError> {
@@ -1031,7 +1066,6 @@ impl VaultStore {
         self.recovery_displayed
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn require_confirmed_recovery_key(&self) -> Result<(), VaultError> {
         let unconfirmed = self.recovery_public.is_some()
             && (!self.recovery_displayed
@@ -2459,9 +2493,9 @@ fn password_identity_slot(
 mod tests {
     use super::*;
 
-    struct Fixture {
-        directory: std::path::PathBuf,
-        path: std::path::PathBuf,
+    pub(super) struct Fixture {
+        pub(super) directory: std::path::PathBuf,
+        pub(super) path: std::path::PathBuf,
     }
 
     impl Drop for Fixture {
@@ -2470,7 +2504,7 @@ mod tests {
         }
     }
 
-    fn fixture() -> Fixture {
+    pub(super) fn fixture() -> Fixture {
         let directory = std::env::temp_dir().join(format!(
             "astra-store-{}",
             hex::encode(astra_crypto::random_bytes::<8>().unwrap())
@@ -2479,12 +2513,12 @@ mod tests {
         Fixture { directory, path }
     }
 
-    struct FixedKey {
-        key: astra_crypto::SubKey,
+    pub(super) struct FixedKey {
+        pub(super) key: astra_crypto::SubKey,
     }
 
     impl FixedKey {
-        fn fixed() -> Self {
+        pub(super) fn fixed() -> Self {
             Self {
                 key: SymmetricKey::from_bytes([7; 32]).derive(Purpose::KeyWrap),
             }
@@ -2938,6 +2972,38 @@ mod tests {
     }
 
     #[test]
+    fn a_store_whose_fallback_was_retired_after_it_wrote_still_opens_and_rotates() {
+        let recovery_key = RecoveryKey::from_key(SymmetricKey::from_bytes([0x3c; 32]));
+        let fixture = fixture();
+        copy_fixture(&fixture, "v2-retired-fallback.sqlite");
+        for unlock in [
+            Unlock::Password(FIXTURE_PASSWORD),
+            Unlock::RecoveryKey(&recovery_key),
+        ] {
+            let store = VaultStore::unlock(&fixture.path, unlock).unwrap();
+            assert_eq!(store.vaults().len(), 3);
+        }
+        let mut store =
+            VaultStore::unlock(&fixture.path, Unlock::Password(FIXTURE_PASSWORD)).unwrap();
+        assert_eq!(store.active_devices(), [store.device_id()]);
+        store
+            .rotate_keys(Rotation {
+                recovery: RotationRecovery::Entered(&recovery_key),
+                device_key: None,
+                password: Some(FIXTURE_PASSWORD),
+                profile: None,
+            })
+            .unwrap();
+        drop(store);
+        assert_eq!(
+            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key))
+                .unwrap()
+                .epoch(),
+            1
+        );
+    }
+
+    #[test]
     fn a_new_recovery_slot_is_an_hpke_seal_bound_to_the_account_and_epoch() {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
@@ -3234,7 +3300,7 @@ mod tests {
         VaultStore::unlock(path, Unlock::Password(b"correct horse battery")).unwrap()
     }
 
-    fn add_devices(store: &mut VaultStore, count: usize) -> Vec<DeviceId> {
+    pub(super) fn add_devices(store: &mut VaultStore, count: usize) -> Vec<DeviceId> {
         let mut registry = store.registry.clone();
         let mut changes = Vec::new();
         let mut added = Vec::new();
