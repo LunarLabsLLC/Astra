@@ -2048,9 +2048,12 @@ fn check_recovery(
     recovery_slot: Option<&[u8]>,
     fallback: Option<&Fallback>,
 ) -> Result<(), VaultError> {
-    if let Some(Fallback::Recovery(_, _, seal)) = fallback
+    if let Some(Fallback::Recovery(signer, id, seal)) = fallback
         && (recovery_public.is_some_and(|public| public != *seal)
-            || keyring.recovery.is_some_and(|public| public.seal != *seal))
+            || keyring.recovery.is_some_and(|public| public.seal != *seal)
+            || registry
+                .recovery()
+                .is_some_and(|info| info.id != *id || info.sign != signer.verifying_key()))
     {
         return Err(VaultError::Tampered);
     }
@@ -2493,14 +2496,29 @@ mod tests {
                 .apply(swapped_recovery_signer(&store, new_id))
                 .unwrap();
             drop(store);
-            assert!(
-                unlock_with_password(&fixture.path)
-                    .registry
-                    .recovery()
-                    .is_some()
+            let session = unlock_with_password(&fixture.path);
+            let fallback = Fallback::Recovery(
+                Box::new(recovery_key.signing_key()),
+                *recovery_key.recovery_id().as_bytes(),
+                recovery_key.sealing_key().unwrap().public_key(),
             );
-            assert!(
-                VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).is_err(),
+            assert_eq!(
+                check_recovery(
+                    &session.registry,
+                    &session.keyring,
+                    session.recovery_public,
+                    db::slot(&session.connection, RECOVERY_SLOT)
+                        .unwrap()
+                        .as_deref(),
+                    Some(&fallback),
+                ),
+                Err(VaultError::Tampered),
+                "new id: {new_id}"
+            );
+            drop(session);
+            assert_eq!(
+                VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).err(),
+                Some(VaultError::Tampered),
                 "new id: {new_id}"
             );
         }
