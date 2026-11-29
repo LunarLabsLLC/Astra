@@ -30,10 +30,14 @@ impl Secret {
 
     pub fn from_base32(text: &str) -> Result<Self, SecretError> {
         let unpadded = text.trim_end_matches('=');
+        let padding = text.len() - unpadded.len();
+        if padding != 0 && padding != (8 - unpadded.len() % 8) % 8 {
+            return Err(SecretError::InvalidBase32);
+        }
         if unpadded.len() > Self::MAX_LEN.div_ceil(5) * 8 {
             return Err(SecretError::InvalidLength);
         }
-        let encoding = lenient_base32();
+        let encoding = base32();
         let capacity = encoding
             .decode_len(unpadded.len())
             .map_err(|_| SecretError::InvalidBase32)?;
@@ -62,12 +66,11 @@ impl PartialEq for Secret {
 
 impl Eq for Secret {}
 
-fn lenient_base32() -> Encoding {
+fn base32() -> Encoding {
     let mut spec = Specification::new();
     spec.symbols.push_str("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567");
     spec.translate.from.push_str("abcdefghijklmnopqrstuvwxyz");
     spec.translate.to.push_str("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
-    spec.check_trailing_bits = false;
     spec.encoding().expect("the base32 specification is valid")
 }
 
@@ -88,5 +91,48 @@ mod tests {
             Secret::from_base32("GEZDGNBV").err(),
             Some(SecretError::InvalidLength)
         );
+    }
+
+    #[test]
+    fn base32_padding_must_match_the_input_length() {
+        let expected = b"12345678901";
+        assert_eq!(
+            Secret::from_base32("GEZDGNBVGY3TQOJQGE").unwrap().expose(),
+            expected
+        );
+        assert_eq!(
+            Secret::from_base32("GEZDGNBVGY3TQOJQGE======")
+                .unwrap()
+                .expose(),
+            expected
+        );
+        for wrong in [
+            "GEZDGNBVGY3TQOJQGE=",
+            "GEZDGNBVGY3TQOJQGE=====",
+            "GEZDGNBVGY3TQOJQGE=======",
+            "GEZDGNBVGY3TQOJQ========",
+        ] {
+            assert_eq!(
+                Secret::from_base32(wrong).err(),
+                Some(SecretError::InvalidBase32),
+                "{wrong}"
+            );
+        }
+    }
+
+    #[test]
+    fn base32_trailing_bits_must_be_zero() {
+        assert!(Secret::from_base32("GEZDGNBVGY3TQOJQGE").is_ok());
+        for wrong in [
+            "GEZDGNBVGY3TQOJQGF",
+            "GEZDGNBVGY3TQOJQGH",
+            "gezdgnbvgy3tqojqgf",
+        ] {
+            assert_eq!(
+                Secret::from_base32(wrong).err(),
+                Some(SecretError::InvalidBase32),
+                "{wrong}"
+            );
+        }
     }
 }

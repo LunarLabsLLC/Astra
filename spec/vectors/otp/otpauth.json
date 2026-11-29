@@ -35,7 +35,18 @@
       "canonical": "otpauth://hotp/bob?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA512&digits=10&counter=42"
     },
     {
-      "uri": "OTPAUTH://TOTP/Example%3A%20alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ====&image=https%3A%2F%2Fexample.com%2Fi.png",
+      "uri": "otpauth://totp/Example:bob?secret=GEZDGNBVGY3TQOJQGE======",
+      "kind": "totp",
+      "period": 30,
+      "algorithm": "SHA1",
+      "digits": 6,
+      "issuer": "Example",
+      "account": "bob",
+      "secret_hex": "3132333435363738393031",
+      "canonical": "otpauth://totp/Example:bob?secret=GEZDGNBVGY3TQOJQGE&issuer=Example&algorithm=SHA1&digits=6&period=30"
+    },
+    {
+      "uri": "OTPAUTH://TOTP/Example%3A%20alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&image=https%3A%2F%2Fexample.com%2Fi.png",
       "kind": "totp",
       "period": 30,
       "algorithm": "SHA1",
@@ -80,6 +91,18 @@
     },
     {
       "uri": "otpauth://totp/a?secret=ABC1DEFG",
+      "error": "invalid_secret"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ====",
+      "error": "invalid_secret"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGE===",
+      "error": "invalid_secret"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGF",
       "error": "invalid_secret"
     },
     {
