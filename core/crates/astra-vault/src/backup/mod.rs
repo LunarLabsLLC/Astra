@@ -529,6 +529,7 @@ impl VaultStore {
                         .collect()
                 })
                 .unwrap_or_default();
+            let stored = present.len();
             let mut next_order = self.next_entry_order(target)?;
             let mut entries: Vec<_> = backup.entries.iter().collect();
             entries.sort_by_key(|(id, entry)| (entry.order(), *id));
@@ -541,7 +542,7 @@ impl VaultStore {
                     let duplicate = present
                         .iter()
                         .find(|(_, other)| classify(other.otp(), entry.otp()) == Match::Duplicate);
-                    let swaps: Vec<Existing> = present
+                    let swaps: Vec<Existing> = present[..stored]
                         .iter()
                         .filter(|(_, other)| {
                             classify(other.otp(), entry.otp()) == Match::PossibleSeedSwap

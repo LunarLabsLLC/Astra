@@ -417,3 +417,46 @@ fn a_damaged_backup_is_told_apart_from_a_wrong_secret() {
         Some(VaultError::Crypto(astra_crypto::CryptoError::Decrypt))
     );
 }
+
+#[test]
+fn a_pair_kept_on_purpose_restores_as_a_pair() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut source = VaultStore::create(
+        &directory.path("source.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    let personal = source.personal_vault();
+    added(
+        source
+            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .unwrap(),
+    );
+    added(
+        source
+            .add_entry(personal, otp("GitHub", "luna", b"a different seed"), true)
+            .unwrap(),
+    );
+    let contents = open_with_password(
+        &source
+            .create_backup(BackupProtection::Password(b"backup password"))
+            .unwrap(),
+        b"backup password",
+    );
+    let mut target = VaultStore::create(
+        &directory.path("target.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    let report = target.restore_backup(&contents).unwrap();
+    assert_eq!((report.added, report.seed_swaps), (2, 0));
+    assert_eq!(target.entries(target.personal_vault()).unwrap().len(), 2);
+    assert_eq!(
+        target
+            .possible_seed_swaps(target.personal_vault())
+            .unwrap()
+            .len(),
+        2
+    );
+}
