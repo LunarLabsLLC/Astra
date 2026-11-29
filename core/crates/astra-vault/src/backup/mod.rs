@@ -470,7 +470,7 @@ impl VaultStore {
             }
             let existing = self.vaults.get(&target);
             if existing.is_some_and(|state| state.vault.kind() != VaultKind::Personal) {
-                continue;
+                return Err(VaultError::OrganisationVault);
             }
             let vault_name = existing
                 .map_or(backup.vault.name(), |state| state.vault.name())
@@ -874,8 +874,14 @@ mod tests {
                 entries: Vec::new(),
             }],
         };
-        let report = store.restore_backup(&crafted).unwrap();
-        assert_eq!(report, RestoreReport::default());
+        assert_eq!(
+            store.preview_restore(&crafted).err(),
+            Some(VaultError::OrganisationVault)
+        );
+        assert_eq!(
+            store.restore_backup(&crafted).err(),
+            Some(VaultError::OrganisationVault)
+        );
         assert!(store.folders(organisation).unwrap().is_empty());
         assert_eq!(
             store.vault(organisation).unwrap().kind(),
