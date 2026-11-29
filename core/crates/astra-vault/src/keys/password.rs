@@ -27,6 +27,9 @@ impl PasswordSlot {
         target: PasswordTarget,
         key: &SymmetricKey,
     ) -> Result<Self, VaultError> {
+        if password.is_empty() {
+            return Err(VaultError::InvalidField);
+        }
         let salt = astra_crypto::random_bytes()?;
         let password_key = derive_password_key(password, &salt, profile)?;
         let wrapped = WrappedKey::wrap(

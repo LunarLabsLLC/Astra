@@ -120,6 +120,58 @@ fn a_weaker_master_password_profile_is_refused() {
 }
 
 #[test]
+fn a_rolled_back_password_slot_with_a_weaker_profile_is_refused() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    store
+        .set_master_password(b"old constrained password", Argon2Profile::Constrained)
+        .unwrap();
+    let slot = || -> Vec<u8> {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row(
+                "SELECT data FROM slots WHERE name = 'password'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let old = slot();
+    store
+        .set_master_password(b"new standard password", Argon2Profile::Standard)
+        .unwrap();
+    assert_ne!(slot(), old);
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE slots SET data = ?1 WHERE name = 'password'", [old])
+        .unwrap();
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Password(b"old constrained password")).err(),
+        Some(VaultError::Downgrade)
+    );
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Downgrade)
+    );
+}
+
+#[test]
+fn an_empty_password_is_refused() {
+    let directory = TempDir::new();
+    assert_eq!(
+        VaultStore::create(
+            &directory.path("vault.sqlite"),
+            Protection::Password(b"", Argon2Profile::Constrained)
+        )
+        .err(),
+        Some(VaultError::InvalidField)
+    );
+}
+
+#[test]
 fn vaults_folders_favourites_and_order_survive_a_restart() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");

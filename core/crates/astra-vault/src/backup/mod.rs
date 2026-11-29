@@ -17,7 +17,6 @@ pub const BACKUP_LABEL: &str = "astra/v1/backup";
 pub const BACKUP_SEAL_INFO: &[u8] = b"astra/v1/backup-recovery-seal";
 pub const MAX_BACKUP_LEN: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackupProtection<'a> {
     RecoveryKey,
     Password(&'a [u8]),
