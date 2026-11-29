@@ -43,19 +43,42 @@ CREATE TABLE records (
 ";
 
 pub(crate) fn create(path: &Path) -> Result<Connection, VaultError> {
-    if path.exists() {
-        return Err(VaultError::AlreadyExists);
-    }
+    create_private_file(path)?;
     let connection = Connection::open_with_flags(
         path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     configure(&connection)?;
     connection.execute_batch(SCHEMA)?;
     connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(connection)
+}
+
+fn create_private_file(path: &Path) -> Result<(), VaultError> {
+    let mut directory = std::fs::DirBuilder::new();
+    let mut file = std::fs::OpenOptions::new();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        directory.mode(0o700);
+        file.mode(0o600);
+    }
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        directory
+            .recursive(true)
+            .create(parent)
+            .map_err(|_| VaultError::Storage)?;
+    }
+    file.open(path)
+        .map(drop)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => VaultError::AlreadyExists,
+            _ => VaultError::Storage,
+        })
 }
 
 pub(crate) fn open(path: &Path) -> Result<Connection, VaultError> {

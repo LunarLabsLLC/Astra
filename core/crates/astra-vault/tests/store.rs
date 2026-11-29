@@ -627,3 +627,29 @@ fn a_rolled_back_manifest_or_floor_is_refused() {
         Some(VaultError::Downgrade)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn the_directory_file_and_journal_are_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = TempDir::new();
+    let folder = directory.path("nested").join("astra");
+    let path = folder.join("vault.sqlite");
+    drop(VaultStore::create(&path, Protection::Device(&MemoryDeviceKey::new())).unwrap());
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&folder), 0o700);
+    assert_eq!(mode(&path), 0o600);
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute_batch("BEGIN IMMEDIATE; DELETE FROM slots;")
+        .unwrap();
+    let journal = folder.join("vault.sqlite-journal");
+    assert_eq!(mode(&journal), 0o600);
+    connection.execute_batch("ROLLBACK;").unwrap();
+    assert!(!journal.exists());
+    assert_eq!(
+        VaultStore::create(&path, Protection::Device(&MemoryDeviceKey::new())).err(),
+        Some(VaultError::AlreadyExists)
+    );
+}
