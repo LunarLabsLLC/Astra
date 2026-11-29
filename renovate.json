@@ -32,14 +32,6 @@
       ]
     },
     {
-      "matchUpdateTypes": [
-        "patch",
-        "pin"
-      ],
-      "matchCurrentVersion": "!/^v?0\\./",
-      "automerge": true
-    },
-    {
       "matchManagers": [
         "github-actions",
         "custom.regex"
