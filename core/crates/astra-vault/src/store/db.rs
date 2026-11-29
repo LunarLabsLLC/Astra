@@ -222,7 +222,19 @@ pub(crate) fn put_vault(
     Ok(())
 }
 
-pub(crate) fn delete_vault(connection: &Connection, vault: VaultId) -> Result<(), VaultError> {
+pub(crate) fn delete_vault(
+    connection: &Connection,
+    vault: VaultId,
+    known_records: usize,
+) -> Result<(), VaultError> {
+    let stored: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM records WHERE vault_id = ?1",
+        [vault.0],
+        |row| row.get(0),
+    )?;
+    if usize::try_from(stored).ok() != Some(known_records) {
+        return Err(VaultError::Stale);
+    }
     for table in ["records", "manifest_counters", "manifest_floors", "vaults"] {
         connection.execute(
             &format!("DELETE FROM {table} WHERE vault_id = ?1"),

@@ -1530,6 +1530,50 @@ fn setting_a_master_password_needs_a_verified_credential() {
 }
 
 #[test]
+fn a_second_handle_on_the_same_file_never_repeats_a_counter_code() {
+    let directory = TempDir::new();
+    let first = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    first.create(new_device(&key)).unwrap();
+    let personal = first.vaults().unwrap()[0].id.clone();
+    let counter = added(
+        first
+            .add_manual(
+                personal.clone(),
+                ManualEntry {
+                    issuer: Some("Bank".to_owned()),
+                    label: "luna".to_owned(),
+                    kind: EntryKind::Hotp { counter: 0 },
+                    algorithm: OtpAlgorithm::Sha1,
+                    digits: 6,
+                },
+                BASE32_NOPAD
+                    .encode(b"12345678901234567890")
+                    .into_bytes()
+                    .into(),
+                false,
+            )
+            .unwrap(),
+    );
+    let second = directory.store("vault.sqlite");
+    second.unlock(device(&key)).unwrap();
+    assert_eq!(
+        first
+            .next_code(personal.clone(), counter.clone())
+            .unwrap()
+            .code,
+        "287082"
+    );
+    assert_eq!(
+        second.next_code(personal.clone(), counter.clone()).err(),
+        Some(AstraError::Stale)
+    );
+    assert!(second.is_locked());
+    second.unlock(device(&key)).unwrap();
+    assert_eq!(second.next_code(personal, counter).unwrap().code, "359152");
+}
+
+#[test]
 fn counters_selections_and_trash_matches_cross_the_boundary() {
     let directory = TempDir::new();
     let store = directory.store("vault.sqlite");

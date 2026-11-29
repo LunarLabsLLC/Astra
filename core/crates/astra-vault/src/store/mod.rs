@@ -219,6 +219,7 @@ impl VaultStore {
         user_key: SymmetricKey,
         device_session: Option<(DeviceId, SigningKey)>,
     ) -> Result<Self, VaultError> {
+        connection.execute_batch("BEGIN DEFERRED")?;
         let chain_slot = db::slot(&connection, CHAIN_SLOT)?.ok_or(VaultError::NotFound)?;
         let chain = Chain::open(&user_key, store, &chain_slot)?;
         let (identity, device, signer) = match device_session {
@@ -279,6 +280,7 @@ impl VaultStore {
             revision: 0,
         };
         vault_store.load()?;
+        vault_store.connection.execute_batch("COMMIT")?;
         if vault_store
             .vaults
             .values()
@@ -1127,19 +1129,13 @@ impl VaultStore {
             let counter = history.counter(device).ok_or(VaultError::InvalidField)?;
             chain.heads.insert(*vault, (device, counter));
         }
-        let mut sealed = None;
-        if chain != self.chain {
-            chain.generation = next_position(chain.generation)?;
-            let bytes = chain.seal(&self.user_key, self.store)?;
-            db::put_slot(&tx, CHAIN_SLOT, &bytes)?;
-            sealed = Some(bytes);
-        }
+        chain.generation = next_position(chain.generation)?;
+        let sealed = chain.seal(&self.user_key, self.store)?;
+        db::put_slot(&tx, CHAIN_SLOT, &sealed)?;
         tx.commit()?;
         self.revision = self.revision.wrapping_add(1);
         self.chain = chain;
-        if sealed.is_some() {
-            self.chain_slot = sealed;
-        }
+        self.chain_slot = Some(sealed);
         self.absorb(changes, staged);
         Ok(())
     }
@@ -1183,7 +1179,13 @@ impl VaultStore {
                 db::put_vault(connection, *id, wrapped, &manifest, &history)?;
                 staged.histories.insert(*id, history);
             }
-            Change::DeleteVault(id) => db::delete_vault(connection, *id)?,
+            Change::DeleteVault(id) => {
+                let known = self
+                    .vaults
+                    .get(id)
+                    .map_or(0, |state| state.entries.len() + state.folders.len());
+                db::delete_vault(connection, *id, known)?;
+            }
             Change::Entry(vault, item, entry) => self.write_record(
                 connection,
                 staged,
