@@ -122,6 +122,28 @@ pub fn random_bytes<const N: usize>() -> Result<[u8; N], CryptoError> {
 }
 
 impl SubKey {
+    pub(crate) fn from_agreement(
+        shared: &[u8; KEY_LEN],
+        ephemeral_public: &[u8],
+        device_public: &[u8],
+    ) -> Self {
+        let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
+        Hkdf::<Sha256>::new(None, shared)
+            .expand_multi_info(
+                &[
+                    crate::DEVICE_AGREEMENT_LABEL.as_bytes(),
+                    ephemeral_public,
+                    device_public,
+                ],
+                bytes.as_mut_slice(),
+            )
+            .expect("32 bytes is a valid HKDF-SHA-256 output length");
+        Self {
+            bytes,
+            purpose: Purpose::KeyWrap,
+        }
+    }
+
     pub fn purpose(&self) -> Purpose {
         self.purpose
     }
