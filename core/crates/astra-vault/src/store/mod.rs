@@ -808,6 +808,10 @@ impl VaultStore {
         self.device
     }
 
+    pub fn active_devices(&self) -> Vec<DeviceId> {
+        self.registry.active_devices().collect()
+    }
+
     pub fn set_device_key(
         &mut self,
         device_key: &dyn DeviceWrappingKey,
@@ -862,6 +866,7 @@ impl VaultStore {
         &mut self,
         password: &[u8],
         profile: Argon2Profile,
+        device_key: Option<&dyn DeviceWrappingKey>,
     ) -> Result<(), VaultError> {
         crate::keys::require_strength(password)?;
         if self
@@ -870,6 +875,10 @@ impl VaultStore {
             .any(|state| profile.is_weaker_than(state.head.header().argon2))
         {
             return Err(VaultError::Downgrade);
+        }
+        let rotate = self.has_master_password()?;
+        if rotate && device_key.is_none() && db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
+            return Err(VaultError::CredentialRequired);
         }
         let (slot, identity_key) = PasswordSlot::seal_deriving(
             password,
@@ -880,11 +889,11 @@ impl VaultStore {
         let mut extra = vec![Change::Slot(PASSWORD_SLOT, slot.to_cbor())];
         extra.extend(self.resign_all());
         let seals = Seals {
-            device: None,
+            device: device_key.filter(|_| rotate),
             password: Some(&identity_key),
         };
         let previous = std::mem::replace(&mut self.argon2, profile);
-        self.reseal(seals, Via::PasswordCredential, false, extra)
+        self.reseal(seals, Via::PasswordCredential, rotate, extra)
             .inspect_err(|_| self.argon2 = previous)
     }
 
@@ -2639,7 +2648,7 @@ mod tests {
         let mut store =
             VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
         store
-            .set_master_password(FIXTURE_PASSWORD, Argon2Profile::Constrained)
+            .set_master_password(FIXTURE_PASSWORD, Argon2Profile::Constrained, None)
             .unwrap();
         assert_one_enrolled_device(&store);
         drop(store);

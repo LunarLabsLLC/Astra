@@ -344,7 +344,7 @@ fn a_backup_sealed_with_both_secrets_opens_with_each() {
     let mut source = populated(&directory, &device_key);
     let recovery_key = source.create_recovery_key().unwrap();
     source
-        .set_master_password(b"long master password", Argon2Profile::Constrained)
+        .set_master_password(b"long master password", Argon2Profile::Constrained, None)
         .unwrap();
     let bytes = source
         .create_backup(
@@ -418,7 +418,7 @@ fn a_backup_password_is_checked_before_anything_is_sealed() {
         Some(VaultError::WeakPassword)
     );
     source
-        .set_master_password(b"long master password", Argon2Profile::Constrained)
+        .set_master_password(b"long master password", Argon2Profile::Constrained, None)
         .unwrap();
     let wrong = Some(VaultError::Crypto(astra_crypto::CryptoError::Decrypt));
     assert_eq!(

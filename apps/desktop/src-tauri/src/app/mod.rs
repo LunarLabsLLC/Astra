@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use astra_crypto::{Argon2Profile, RecoveryKey};
+use astra_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
 use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Secret};
 use astra_vault::{
     AddOutcome, Entry, EntryEdit, Existing, ID_LEN, ItemId, PasswordStrength, Protection as Lock,
@@ -174,7 +174,7 @@ impl Desktop {
                 }
             };
             let password_set = match &password {
-                Some(password) => store.set_master_password(password.as_bytes(), PROFILE),
+                Some(password) => store.set_master_password(password.as_bytes(), PROFILE, None),
                 None => Ok(()),
             };
             if let Err(error) = password_set
@@ -325,14 +325,17 @@ impl Desktop {
             return Err(UiError::WeakPassword);
         }
         let recovery_key = recovery_key(recovery_key_text)?;
+        let device_key = self.sealed_device_key()?;
         self.write(|session| {
             session
                 .store
                 .reauthenticate(Unlock::RecoveryKey(&recovery_key))
                 .map_err(wrong_recovery_key)?;
-            Ok(session
-                .store
-                .set_master_password(password.as_bytes(), PROFILE)?)
+            Ok(session.store.set_master_password(
+                password.as_bytes(),
+                PROFILE,
+                device_key.as_ref().map(|key| key as &dyn DeviceWrappingKey),
+            )?)
         })
     }
 
@@ -341,15 +344,18 @@ impl Desktop {
             return Err(UiError::WeakPassword);
         }
         let now = self.now();
+        let device_key = self.sealed_device_key()?;
         self.with(|session| {
             session
                 .recovered
                 .take()
                 .filter(|since| now.saturating_duration_since(*since) < RECOVERED_FOR)
                 .ok_or(UiError::CredentialRequired)?;
-            Ok(session
-                .store
-                .set_master_password(password.as_bytes(), PROFILE)?)
+            Ok(session.store.set_master_password(
+                password.as_bytes(),
+                PROFILE,
+                device_key.as_ref().map(|key| key as &dyn DeviceWrappingKey),
+            )?)
         })
     }
 
@@ -408,6 +414,17 @@ impl Desktop {
                 Protection::PasswordOnly
             }
         }
+    }
+
+    fn sealed_device_key(&self) -> Outcome<Option<DeviceKey>> {
+        if !VaultStore::unlock_methods(&self.vault_path)?.device {
+            return Ok(None);
+        }
+        let binding = self.binding().ok_or(UiError::KeyMissing)?;
+        self.keystore
+            .load(&binding)
+            .map(Some)
+            .map_err(|_| UiError::Keyring)
     }
 
     fn binding(&self) -> Option<String> {

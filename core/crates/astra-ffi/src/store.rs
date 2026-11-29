@@ -196,14 +196,21 @@ impl AstraStore {
             return Err(AstraError::PasswordTooWeak);
         }
         self.with_released_write(|session| {
-            reauthenticate(session, credential)?;
-            session
-                .store
-                .set_master_password(password.bytes(), argon2(profile))
-                .map_err(|error| match error {
-                    VaultError::Downgrade => AstraError::NotAllowed,
-                    other => other.into(),
-                })
+            require_hardware(session, &credential)?;
+            let (set, _) = with_credential(credential, |unlock| {
+                let device_key = match unlock {
+                    Unlock::Device(key) => Some(key),
+                    _ => None,
+                };
+                session.store.reauthenticate(unlock)?;
+                Ok(session
+                    .store
+                    .set_master_password(password.bytes(), argon2(profile), device_key))
+            })?;
+            set.map_err(|error| match error {
+                VaultError::Downgrade => AstraError::NotAllowed,
+                other => other.into(),
+            })
         })
     }
 
