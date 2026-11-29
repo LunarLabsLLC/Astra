@@ -7,6 +7,14 @@ pub const MAX_URI_LEN: usize = 4096;
 pub const MAX_TEXT_LEN: usize = 256;
 
 const SCHEME: &str = "otpauth://";
+const KNOWN_PARAMETERS: [&str; 6] = [
+    "secret",
+    "issuer",
+    "algorithm",
+    "digits",
+    "period",
+    "counter",
+];
 const MAX_SERIALIZED_LEN: usize = SCHEME.len()
     + "hotp/".len()
     + 3 * 3 * MAX_TEXT_LEN
@@ -43,6 +51,8 @@ pub enum UriError {
     IssuerMismatch,
     #[error("a parameter appears more than once")]
     DuplicateParameter,
+    #[error("a parameter name differs from a known name only by case or encoding")]
+    AmbiguousParameter,
     #[error("a parameter does not apply to this OTP type")]
     ParameterNotAllowed,
     #[error("secret parameter is missing")]
@@ -267,6 +277,9 @@ impl Parameters {
                     continue;
                 }
                 _ => {
+                    if KNOWN_PARAMETERS.contains(&decode(name)?.to_lowercase().as_str()) {
+                        return Err(UriError::AmbiguousParameter);
+                    }
                     decode(value)?;
                     continue;
                 }

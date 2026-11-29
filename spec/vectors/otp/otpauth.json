@@ -118,6 +118,30 @@
       "error": "duplicate_parameter"
     },
     {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&SECRET=GEZDGNBVGY3TQOJQGE",
+      "error": "ambiguous_parameter"
+    },
+    {
+      "uri": "otpauth://totp/a?Secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "ambiguous_parameter"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&%73ecret=GEZDGNBVGY3TQOJQGE",
+      "error": "ambiguous_parameter"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&Digits=8",
+      "error": "ambiguous_parameter"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&ISSUER=Evil",
+      "error": "ambiguous_parameter"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&%50eriod=60",
+      "error": "ambiguous_parameter"
+    },
+    {
       "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=MD5",
       "error": "invalid_algorithm"
     },
