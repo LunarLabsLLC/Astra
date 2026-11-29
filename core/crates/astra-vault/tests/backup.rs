@@ -564,3 +564,36 @@ fn a_preview_names_the_folder_as_it_is_called_here_now() {
         ("Personal", Some("Office"))
     );
 }
+
+#[test]
+fn a_backup_restores_into_the_store_after_its_vault_was_deleted() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let path = directory.path("vault.sqlite");
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    let work = store.create_vault("Work").unwrap();
+    store
+        .add_entry(work, support::otp("Cloud", "ops", b"a seed in work"), false)
+        .unwrap();
+    let bytes = store
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
+    store.delete_vault(work, true).unwrap();
+    store.delete_forever_selection(&store.trash()).unwrap();
+    assert!(store.vault(work).is_none());
+    let contents = BackupFile::from_bytes(&bytes)
+        .unwrap()
+        .open(BackupUnlock::RecoveryKey(&recovery_key))
+        .unwrap();
+    store.restore_backup(&contents).unwrap();
+    drop(store);
+    let store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    let restored: Vec<&str> = store
+        .vaults()
+        .iter()
+        .flat_map(|(vault, _)| store.entries(*vault).unwrap())
+        .filter_map(|(_, entry)| entry.issuer())
+        .collect();
+    assert_eq!(restored, ["Cloud"]);
+}
