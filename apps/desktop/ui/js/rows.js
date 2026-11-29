@@ -126,6 +126,14 @@ export class Board {
     entry.row = row;
     entry.views.push(parts);
     this.items.set(key(row), entry);
+    if (this.latest.has(key(row))) {
+      const code = this.latest.get(key(row));
+      if (parts.code) paintCode(parts.code, code);
+      if (parts.countdown) {
+        parts.countdown.style.setProperty("--t", "0");
+        paintCountdown(parts.countdown, code);
+      }
+    }
   }
 
 
