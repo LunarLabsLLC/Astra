@@ -52,6 +52,17 @@
       "groupName": "ci actions and tools"
     },
     {
+      "matchFileNames": [
+        ".github/node/package.json"
+      ],
+      "automerge": false,
+      "groupName": "ci actions and tools",
+      "labels": [
+        "dependencies",
+        "ci-review"
+      ]
+    },
+    {
       "matchManagers": [
         "cargo"
       ],
