@@ -350,7 +350,8 @@ impl Entry {
         }
         let message = signed_message(&self.body);
         for (key, signature) in keys.iter().zip(&self.signatures) {
-            key.verify(&message, signature)?;
+            key.verify(&message, signature)
+                .map_err(|_| VaultError::Tampered)?;
         }
         Ok(())
     }
@@ -999,7 +1000,7 @@ mod tests {
                 .to_cbor(),
                 "unknown_signer",
             ),
-            ("a forged signature", 5, forged.to_cbor(), "crypto"),
+            ("a forged signature", 5, forged.to_cbor(), "tampered"),
             (
                 "a self-signed device-credential enrolment",
                 5,

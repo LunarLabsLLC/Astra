@@ -181,7 +181,9 @@ impl Commit {
     }
 
     pub(crate) fn verify(&self, signer: &VerifyingKey) -> Result<(), VaultError> {
-        Ok(signer.verify(&signed_message(&self.body), &self.signature)?)
+        signer
+            .verify(&signed_message(&self.body), &self.signature)
+            .map_err(|_| VaultError::Tampered)
     }
 
     pub(crate) fn open_meta(&self, vault_key: &SymmetricKey) -> Result<Vault, VaultError> {
@@ -747,7 +749,7 @@ mod tests {
         next.verify(&signer(2).verifying_key()).unwrap();
         assert_eq!(
             genesis.verify(&signer(2).verifying_key()).err(),
-            Some(VaultError::Crypto(astra_crypto::CryptoError::Signature))
+            Some(VaultError::Tampered)
         );
         assert_eq!(next.open_meta(&vault_key()).unwrap().name(), "Personal");
         assert!(

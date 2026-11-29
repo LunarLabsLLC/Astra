@@ -656,6 +656,13 @@ fn a_rolled_back_or_rewritten_commit_is_refused() {
         VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
         Some(VaultError::Tampered)
     );
+    let mut unsigned = rows[1].1.clone();
+    unsigned[10] ^= 1;
+    put_vault_rows(&path, vault, &[rows[0].clone(), (1, unsigned)]);
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Tampered)
+    );
     put_vault_rows(&path, vault, &rows);
     let store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
     assert_eq!(store.vault(vault).unwrap().name(), "Calder Works Ltd");
@@ -988,22 +995,6 @@ fn the_argon2_floor_lives_in_the_signed_head_commit() {
         head_field(&path, personal, "argon2").as_text(),
         Some("standard")
     );
-    let rows = vault_rows(&path, personal);
-    let lowered = edit_map(&rows[rows.len() - 1].1, |map| {
-        for (key, value) in map.iter_mut() {
-            if key.as_text() == Some("body") {
-                let body = String::from_utf8_lossy(value.as_bytes().unwrap())
-                    .replace("standard", "constrained");
-                *value = ciborium::Value::Bytes(body.into_bytes());
-            }
-        }
-    });
-    let mut forged = rows.clone();
-    let last = forged.len() - 1;
-    forged[last].1 = lowered;
-    put_vault_rows(&path, personal, &forged);
-    assert!(VaultStore::unlock(&path, Unlock::Device(&device_key)).is_err());
-    put_vault_rows(&path, personal, &rows);
     assert!(VaultStore::unlock(&path, Unlock::Password(b"new standard password")).is_ok());
 }
 

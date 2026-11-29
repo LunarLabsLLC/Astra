@@ -340,6 +340,16 @@ fn old_recovery_and_password_slots_restored_into_the_current_file_are_refused() 
         );
         restore(&current);
     }
+    restore(&old_slots);
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::RecoveryKey(&old_key)).err(),
+        Some(VaultError::Tampered)
+    );
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Password(b"old master password here")).err(),
+        Some(VaultError::Tampered)
+    );
+    restore(&current);
     let store = VaultStore::unlock(&path, Unlock::RecoveryKey(&new_key)).unwrap();
     assert_eq!(store.entries(store.personal_vault()).unwrap().len(), 1);
 }
