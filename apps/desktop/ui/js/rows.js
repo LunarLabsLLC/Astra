@@ -108,6 +108,7 @@ export class Board {
     this.items = new Map();
     this.latest = new Map();
     this.timer = null;
+    this.onCounter = null;
   }
 
   speak(row, node) {
@@ -146,10 +147,12 @@ export class Board {
     const entries = [...this.items.values()];
     if (!entries.length) return;
     const codes = await invoke("codes", { entries: entries.map((entry) => ref(entry.row)) });
+    let counterChanged = false;
     entries.forEach((entry, index) => {
       const code = codes[index];
       const previous = this.latest.get(key(entry.row));
       const changed = previous?.code !== code?.code || !this.latest.has(key(entry.row));
+      if (changed && !entry.row.period && this.latest.has(key(entry.row))) counterChanged = true;
       this.latest.set(key(entry.row), code);
       for (const view of entry.views) {
         if (view.code) paintCode(view.code, code);
@@ -157,5 +160,6 @@ export class Board {
         if (view.node && changed) view.node.setAttribute("aria-label", spoken(entry.row, code));
       }
     });
+    if (counterChanged) this.onCounter?.();
   }
 }

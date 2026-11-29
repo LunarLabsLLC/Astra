@@ -6,6 +6,7 @@ import { passwordField, strengthMeter, unlockErrors } from "./forms.js";
 const root = document.getElementById("app");
 const announcer = document.getElementById("announce");
 const board = new Board();
+board.onCounter = () => paintDetail();
 const LOCK_CHOICES = [
   [0, "Immediately", "As soon as you switch to another window"],
   [30, "30 seconds"],
@@ -27,7 +28,6 @@ const state = {
   pane: "security",
   notice: null,
   screen: null,
-  shown: new Set(),
   shortcut: null,
 };
 
@@ -123,7 +123,6 @@ function locked() {
   state.rows = [];
   state.library = null;
   state.selected = null;
-  state.shown = new Set();
   route();
 }
 
@@ -202,7 +201,7 @@ function passwordStep() {
       column(
         h("div", { class: "nbar" }, h("span", { class: "cap", text: "Step 1 of 2" }), skip),
         h("h1", { class: "t1", text: "Add a master password?" }),
-        h("p", { text: "It's optional. With one, Astra asks for it every time you unlock on this computer, and it can open your backup files. Without one, anyone signed in to this computer account can open Astra." }),
+        h("p", { text: "It's optional. With one, Astra asks for it every time you unlock on this computer. Without one, anyone signed in to this computer account can open Astra." }),
         first.label, first.field, meter.node, weak, again.label, again.field, mismatch,
         h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Nobody can reset it" }), "Not Astra, not Scala Studios. It doesn't bring back a lost vault either. The Recovery Key and backup files do that.")),
         submit,
@@ -256,6 +255,7 @@ async function recoveryStep() {
       sentences: [
         "If you lose every device and have no Recovery Key and no backup file you can open, your vault is gone.",
         "A master password doesn't bring it back from a server, and Scala Studios can't recover it.",
+        "Without the key you can't set a master password later.",
       ],
       cancel: { label: "Skip anyway", run: (close) => { close(false); finish(false); } },
       confirm: { label: "Save the key", key: true, focus: true, run: (close) => close() },
@@ -265,7 +265,7 @@ async function recoveryStep() {
     column(
       h("div", { class: "nbar" }, h("span", { class: "cap", text: "Step 2 of 2" }), skip),
       h("h1", { class: "t1", text: "Save your Recovery Key" }),
-      h("p", { text: "It opens your backup files, and this vault if this computer loses its key. Astra never stores it, so it is shown only once." }),
+      h("p", { text: "It opens your backup files, and this vault if this computer loses its key. Astra keeps a copy in this vault and shows it each time you unlock, until you confirm you've saved it or skip. Then Astra deletes its copy and can't show the key again." }),
       keyNode,
       copy,
       copied,
@@ -303,7 +303,14 @@ function ready(kept) {
         fact("Recovery Key", kept ? "Saved today" : "Not saved"),
         fact("Backup file", "None yet"),
       ),
-      status.password ? null : h("span", { class: "help", text: "Anyone signed in to this computer account can open Astra. Set a master password in Settings to stop that." }),
+      status.password
+        ? null
+        : h("span", {
+            class: "help",
+            text: kept
+              ? "Anyone signed in to this computer account can open Astra. Set a master password in Settings to stop a person at this computer from opening it. A master password doesn't stop a program running in this account."
+              : "Anyone signed in to this computer account can open Astra. Setting a master password needs a saved Recovery Key, and this vault has none.",
+          }),
       add,
     ),
   );
@@ -368,6 +375,21 @@ function unlockScreen(error = null) {
 }
 
 function keyMissingScreen() {
+  if (!state.status.recoveryKeySaved) {
+    const quit = h("button", { class: "btn sec d start", type: "button", onclick: () => invoke("quit") }, "Quit Astra", kbd("Ctrl Q"));
+    show(
+      column(
+        mark(48),
+        h("h1", { class: "t1", text: "Vault locked" }),
+        unlockErrors.keyMissing(),
+        h("p", { class: "help", text: "Without your Recovery Key or a backup file, the vault can't be recovered. Scala Studios can't recover it either." }),
+        quit,
+      ),
+    );
+    state.screen = "unlock";
+    quit.focus();
+    return;
+  }
   const input = h("input", { id: "recovery-key", type: "text", spellcheck: "false", autocomplete: "off", "aria-describedby": "recovery-help recovery-error" });
   const field = h("div", { class: "dfield keyf" }, icon("i-key"), input);
   const message = errorLine("recovery-error", "");
@@ -737,7 +759,7 @@ function newCode(row) {
 }
 
 function hidden(row) {
-  return !row.period && !row.trashed && !state.shown.has(key(row));
+  return !row.period && !row.trashed && !board.latest.get(key(row));
 }
 
 function paintDetail() {
@@ -756,7 +778,7 @@ function paintDetail() {
     ? [h("button", { class: "btn pri d", type: "button", onclick: () => restore(row) }, "Restore", kbd("Enter"))]
     : [
         hidden(row)
-          ? h("button", { class: "btn pri d", type: "button", onclick: () => nextCode(row) }, "Next code", kbd("Enter"))
+          ? h("button", { class: "btn pri d", type: "button", onclick: () => primary(row) }, "Next code", kbd("Enter"))
           : h("button", { class: "btn pri d", type: "button", onclick: () => copy(row) }, "Copy code", kbd("Enter")),
         counter && !hidden(row) ? h("button", { class: "btn sec d", type: "button", onclick: () => nextCode(row) }, "Next code") : null,
         h("button", { class: "btn sec d", type: "button", onclick: (event) => openEdit(row, event.currentTarget) }, "Edit"),
@@ -816,19 +838,24 @@ async function nextCode(row) {
   if (!row || row.trashed || row.period) return;
   try {
     const seconds = await invoke("next_code", { entry: ref(row) });
-    state.shown.add(key(row));
-    showToast(COPIED(seconds));
     await board.tick();
+    showToast(COPIED(seconds));
   } catch (error) {
     if (error === "locked") route();
   }
 }
 
-function primary(row) {
+async function primary(row) {
   if (!row) return;
   if (row.trashed) return restore(row);
-  if (hidden(row)) return nextCode(row);
-  return copy(row);
+  if (row.period) return copy(row);
+  try {
+    const seconds = await invoke("copy_code", { entry: ref(row) });
+    showToast(COPIED(seconds));
+  } catch (error) {
+    if (error === "codeHidden") return nextCode(row);
+    if (error === "locked") route();
+  }
 }
 
 
@@ -1181,7 +1208,7 @@ function securityPane() {
   change.addEventListener("click", () => openLockAfter(change));
   const status = state.status;
   const keyringOnly = status.keyring && !status.password;
-  const canSet = keyringOnly && status.recoveryKey;
+  const canSet = keyringOnly && status.recoveryKeySaved;
   const setOne = canSet ? h("button", { class: "btn sec d", type: "button" }, "Set one") : null;
   setOne?.addEventListener("click", () => openSetPassword(setOne));
   return [
@@ -1196,8 +1223,8 @@ function securityPane() {
             {},
             h("b", { text: "No master password is set" }),
             canSet
-              ? "Anyone signed in to this computer account can open Astra. Set a master password to stop that."
-              : "Anyone signed in to this computer account can open Astra. A master password stops that. Setting one after the vault is made isn't built yet.",
+              ? "Anyone signed in to this computer account can open Astra. Set a master password to stop a person at this computer from opening it. A master password doesn't stop a program running in this account."
+              : "Anyone signed in to this computer account can open Astra. Setting a master password needs a saved Recovery Key, and this vault has none.",
           ),
         )
       : null,
@@ -1255,7 +1282,7 @@ function openSetPassword(opener) {
       h(
         "div",
         { class: "pbody" },
-        h("p", { text: "With one, Astra asks for it every time you unlock on this computer, and it can open your backup files. Nobody can reset it, not Astra and not Scala Studios." }),
+        h("p", { text: "With one, Astra asks for it every time you unlock on this computer. Nobody can reset it, not Astra and not Scala Studios." }),
         recovery.label,
         recovery.field,
         h("span", { class: "help", id: "set-recovery-help", text: "Astra asks for your Recovery Key to check it's you." }),

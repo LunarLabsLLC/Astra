@@ -80,8 +80,12 @@ function choose(index) {
 async function copyAndClose(index = selected) {
   const row = rows[index];
   if (!row) return;
-  const counterHidden = !row.period && !board.latest.get(`${row.vault}:${row.id}`);
-  await invoke(counterHidden ? "next_code" : "copy_code", { entry: ref(row) });
+  try {
+    await invoke("copy_code", { entry: ref(row) });
+  } catch (error) {
+    if (error !== "codeHidden") throw error;
+    await invoke("next_code", { entry: ref(row) });
+  }
   await close();
 }
 
