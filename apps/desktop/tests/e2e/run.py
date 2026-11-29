@@ -84,10 +84,7 @@ class Run:
         env["DBUS_SESSION_BUS_ADDRESS"] = bus.stdout.readline().strip()
         env["DBUS_SYSTEM_BUS_ADDRESS"] = env["DBUS_SESSION_BUS_ADDRESS"]
         if self.args.keyring:
-            keyring = self.spawn(["gnome-keyring-daemon", "--foreground", "--unlock", "--components=secrets"], env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            keyring.stdin.write(b"e2e-only-keyring-password")
-            keyring.stdin.close()
-            time.sleep(2)
+            self.keyring = self.start_keyring(env)
         if self.args.a11y:
             self.spawn(["/usr/lib/at-spi-bus-launcher", "--launch-immediately"], env, stderr=subprocess.DEVNULL)
             time.sleep(1.5)
@@ -99,6 +96,13 @@ class Run:
         settings.write_text(json.dumps({"theme": self.args.theme, "lockAfter": 300, "clearAfter": 30}))
         self.env = env
         return env
+
+    def start_keyring(self, env):
+        keyring = self.spawn(["gnome-keyring-daemon", "--foreground", "--unlock", "--components=secrets"], env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        keyring.stdin.write(b"e2e-only-keyring-password")
+        keyring.stdin.close()
+        time.sleep(2)
+        return keyring
 
     def ack(self, name):
         (self.root / f"ack-{name}").touch()
@@ -155,6 +159,18 @@ class Run:
         elif name == "a11y":
             if self.args.a11y:
                 self.accessibility()
+        elif name == "lockcleared":
+            deadline = time.time() + 5
+            while time.time() < deadline and self.clipboard().get("text"):
+                time.sleep(0.5)
+            self.check(not self.clipboard().get("text"), "a lock clears the code Astra put on the clipboard")
+        elif name == "killkeyring":
+            self.keyring.terminate()
+            self.keyring.wait(timeout=10)
+        elif name == "startkeyring":
+            self.keyring = self.start_keyring(self.env)
+        elif name == "forgetkey":
+            (Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.keyring").unlink()
         elif name == "screenlock":
             subprocess.run(["dbus-send", "--session", "--type=signal", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver.ActiveChanged", "boolean:true"], env=self.env, check=True)
         else:
