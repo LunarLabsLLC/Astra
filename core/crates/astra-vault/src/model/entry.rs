@@ -132,6 +132,10 @@ impl Entry {
         })
     }
 
+    pub fn export_uri(&self) -> Zeroizing<String> {
+        self.otp.to_uri()
+    }
+
     pub(crate) fn otp(&self) -> &OtpUri {
         &self.otp
     }

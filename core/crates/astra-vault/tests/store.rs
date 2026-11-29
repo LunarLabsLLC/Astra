@@ -1138,3 +1138,60 @@ fn a_stale_second_session_is_refused_instead_of_rewinding_a_head() {
         assert_eq!(store.vaults().len(), 2);
     }
 }
+
+#[test]
+fn reauthentication_checks_every_credential_without_writing() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    store
+        .set_master_password(b"correct horse battery", Argon2Profile::Constrained)
+        .unwrap();
+    let before = all_slots(&path);
+    store.reauthenticate(Unlock::Device(&device_key)).unwrap();
+    store
+        .reauthenticate(Unlock::RecoveryKey(&recovery_key))
+        .unwrap();
+    store
+        .reauthenticate(Unlock::Password(b"correct horse battery"))
+        .unwrap();
+    assert!(store.reauthenticate(Unlock::Password(b"wrong")).is_err());
+    assert!(
+        store
+            .reauthenticate(Unlock::Device(&MemoryDeviceKey::new()))
+            .is_err()
+    );
+    let other_key = astra_crypto::RecoveryKey::generate().unwrap();
+    assert!(
+        store
+            .reauthenticate(Unlock::RecoveryKey(&other_key))
+            .is_err()
+    );
+    assert_eq!(all_slots(&path), before);
+    store.create_vault("Work").unwrap();
+}
+
+#[test]
+fn reauthentication_refuses_a_credential_for_another_store() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut first = VaultStore::create(
+        &directory.path("first.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    let mut second = VaultStore::create(
+        &directory.path("second.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    let first_recovery = first.create_recovery_key().unwrap();
+    second.create_recovery_key().unwrap();
+    assert!(
+        second
+            .reauthenticate(Unlock::RecoveryKey(&first_recovery))
+            .is_err()
+    );
+}

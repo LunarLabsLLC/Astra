@@ -173,38 +173,7 @@ impl VaultStore {
         let password_slot = db::slot(&connection, PASSWORD_SLOT)?
             .map(|slot| PasswordSlot::from_cbor(&slot))
             .transpose()?;
-        let (user_key, device_session) = match unlock {
-            Unlock::Device(device_key) => {
-                let identity = StoredIdentity::from_cbor(
-                    identity_slot.as_deref().ok_or(VaultError::NotFound)?,
-                )?;
-                let user_key = unwrap_with_device(
-                    device_key,
-                    &WrapContext::UserKeyByDevice {
-                        device: identity.device,
-                        store,
-                    }
-                    .aad(),
-                    &required(DEVICE_SLOT)?,
-                )?;
-                let signer = identity.open(device_key)?;
-                (user_key, Some((identity.device, signer)))
-            }
-            Unlock::RecoveryKey(recovery_key) => (
-                WrappedKey::from_cbor(&required(RECOVERY_SLOT)?)?.unwrap(
-                    &recovery_key.wrapping_key(),
-                    &WrapContext::UserKeyByRecovery,
-                )?,
-                None,
-            ),
-            Unlock::Password(password) => (
-                password_slot
-                    .as_ref()
-                    .ok_or(VaultError::NotFound)?
-                    .open(password, PasswordTarget::UserKey)?,
-                None,
-            ),
-        };
+        let (user_key, device_session) = open_user_key(&connection, store, unlock)?;
         let chain_slot = required(CHAIN_SLOT)?;
         let chain = Chain::open(&user_key, store, &chain_slot)?;
         let (identity, device, signer) = match device_session {
@@ -256,6 +225,19 @@ impl VaultStore {
             return Err(VaultError::Downgrade);
         }
         Ok(vault_store)
+    }
+
+    pub fn reauthenticate(&self, unlock: Unlock<'_>) -> Result<(), VaultError> {
+        let (user_key, device_session) = open_user_key(&self.connection, self.store, unlock)?;
+        if user_key.recovery_id() != self.user_key.recovery_id() {
+            return Err(VaultError::Crypto(astra_crypto::CryptoError::Decrypt));
+        }
+        if let Some((device, signer)) = device_session
+            && self.identity != Some((device, signer.verifying_key()))
+        {
+            return Err(VaultError::UnknownSigner);
+        }
+        Ok(())
     }
 
     pub fn needs_device_enrolment(&self) -> bool {
@@ -1294,6 +1276,42 @@ fn open_recovery_public(
         &WrapContext::RecoveryPublicKey,
     )?;
     Ok(SealingPublicKey::from_bytes(public)?)
+}
+
+fn open_user_key(
+    connection: &Connection,
+    store: StoreId,
+    unlock: Unlock<'_>,
+) -> Result<(SymmetricKey, Option<(DeviceId, SigningKey)>), VaultError> {
+    let required = |name| db::slot(connection, name)?.ok_or(VaultError::NotFound);
+    Ok(match unlock {
+        Unlock::Device(device_key) => {
+            let identity = StoredIdentity::from_cbor(&required(IDENTITY_SLOT)?)?;
+            let user_key = unwrap_with_device(
+                device_key,
+                &WrapContext::UserKeyByDevice {
+                    device: identity.device,
+                    store,
+                }
+                .aad(),
+                &required(DEVICE_SLOT)?,
+            )?;
+            let signer = identity.open(device_key)?;
+            (user_key, Some((identity.device, signer)))
+        }
+        Unlock::RecoveryKey(recovery_key) => (
+            WrappedKey::from_cbor(&required(RECOVERY_SLOT)?)?.unwrap(
+                &recovery_key.wrapping_key(),
+                &WrapContext::UserKeyByRecovery,
+            )?,
+            None,
+        ),
+        Unlock::Password(password) => (
+            PasswordSlot::from_cbor(&required(PASSWORD_SLOT)?)?
+                .open(password, PasswordTarget::UserKey)?,
+            None,
+        ),
+    })
 }
 
 fn device_slots(
