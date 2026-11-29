@@ -1,0 +1,44 @@
+== nested KWin, kdialog active, second launch (no quick search in between)
+SPIKE 1795915148970 display gdk=Some("GdkWaylandDisplay") WAYLAND_DISPLAY=Some("astra-spike-wl") DISPLAY=None GDK_BACKEND=Some("wayland,x11")
+SPIKE 1795915148984 main-focus true
+SPIKE 1795915151954 main-focus false
+t=5-other-app-opened {"caption":"Astra spike","app":"astra-linux-spike","x":10,"y":10,"w":1260,"h":780,"active":false,"keepAbove":false,"skipTaskbar":false}
+t=5-other-app-opened {"caption":"Other app","app":"org.kde.kdialog","x":543,"y":351,"w":193,"h":97,"active":true,"keepAbove":true,"skipTaskbar":false}
+t=9 {"caption":"Astra spike","app":"astra-linux-spike","x":10,"y":10,"w":1260,"h":780,"active":false,"keepAbove":false,"skipTaskbar":false}
+t=9 {"caption":"Other app","app":"org.kde.kdialog","x":543,"y":351,"w":193,"h":97,"active":true,"keepAbove":true,"skipTaskbar":false}
+SPIKE 1795915159460 single-instance argv=["$SPIKE_TMP/target/debug/astra-linux-spike", "--second-instance"]
+SPIKE 1795915159460 single-instance-focus Ok(())
+second instance exit=0
+SPIKE 1795915159461 main-focus true
+t=12-after-second-instance {"caption":"Astra spike","app":"astra-linux-spike","x":10,"y":10,"w":1260,"h":780,"active":true,"keepAbove":false,"skipTaskbar":false}
+t=12-after-second-instance {"caption":"Other app","app":"org.kde.kdialog","x":543,"y":351,"w":193,"h":97,"active":false,"keepAbove":true,"skipTaskbar":false}
+
+== nested KWin, quick search opened by timer while kdialog was active, then second launch
+SPIKE 1795913884955 display gdk=Some("GdkWaylandDisplay") WAYLAND_DISPLAY=Some("astra-spike-wl") DISPLAY=None GDK_BACKEND=Some("wayland,x11")
+SPIKE 1795913884969 main-focus true
+SPIKE 1795913887950 main-focus false
+t=5-other-app-opened {"caption":"KDialog","app":"org.kde.kdialog","x":587,"y":351,"w":105,"h":97,"active":false,"keepAbove":true,"skipTaskbar":false}
+t=5-other-app-opened {"caption":"Astra spike","app":"astra-linux-spike","x":10,"y":10,"w":1260,"h":780,"active":false,"keepAbove":false,"skipTaskbar":false}
+t=5-other-app-opened {"caption":"Other app","app":"org.kde.kdialog","x":613.6666666666666,"y":367.6666666666667,"w":193,"h":97,"active":true,"keepAbove":true,"skipTaskbar":false}
+SPIKE 1795913890959 quick-created ok
+SPIKE 1795913892459 quick-geometry outer_position=Ok(PhysicalPosition { x: 0, y: 0 }) inner_size=Ok(PhysicalSize { width: 560, height: 360 }) always_on_top=Ok(false) focused=Ok(true)
+SPIKE 1795913892459 quick-set-position Ok(()) now=Ok(PhysicalPosition { x: 0, y: 0 })
+t=9-quick-search-opened {"caption":"KDialog","app":"org.kde.kdialog","x":587,"y":351,"w":105,"h":97,"active":false,"keepAbove":true,"skipTaskbar":false}
+t=9-quick-search-opened {"caption":"Astra spike","app":"astra-linux-spike","x":10,"y":10,"w":1260,"h":780,"active":false,"keepAbove":false,"skipTaskbar":false}
+t=9-quick-search-opened {"caption":"Other app","app":"org.kde.kdialog","x":613.6666666666666,"y":367.6666666666667,"w":193,"h":97,"active":false,"keepAbove":true,"skipTaskbar":false}
+t=9-quick-search-opened {"caption":"Astra quick search","app":"astra-linux-spike","x":640.3333333333333,"y":384.33333333333337,"w":560,"h":360,"active":true,"keepAbove":true,"skipTaskbar":false}
+SPIKE 1795913895455 single-instance argv=["$SPIKE_TMP/target/debug/astra-linux-spike", "--second-instance"]
+SPIKE 1795913895455 single-instance-focus Ok(())
+second instance exit=0
+SPIKE 1795913895457 main-focus true
+t=12-after-second-instance {"caption":"KDialog","app":"org.kde.kdialog","x":587,"y":351,"w":105,"h":97,"active":false,"keepAbove":true,"skipTaskbar":false}
+t=12-after-second-instance {"caption":"Astra spike","app":"astra-linux-spike","x":10,"y":10,"w":1260,"h":780,"active":true,"keepAbove":false,"skipTaskbar":false}
+t=12-after-second-instance {"caption":"Other app","app":"org.kde.kdialog","x":613.6666666666666,"y":367.6666666666667,"w":193,"h":97,"active":false,"keepAbove":true,"skipTaskbar":false}
+t=12-after-second-instance {"caption":"Astra quick search","app":"astra-linux-spike","x":640.3333333333333,"y":384.33333333333337,"w":560,"h":360,"active":false,"keepAbove":true,"skipTaskbar":false}
+
+== real desktop (two outputs: DP-1 0,0 1920x1080; DP-2 1920,0 1920x1080)
+SPIKE 1795914012727 quick-created ok
+SPIKE 1795914014227 quick-geometry outer_position=Ok(PhysicalPosition { x: 0, y: 0 }) inner_size=Ok(PhysicalSize { width: 560, height: 360 }) always_on_top=Ok(false) focused=Ok(true)
+SPIKE 1795914014227 quick-set-position Ok(()) now=Ok(PhysicalPosition { x: 0, y: 0 })
+t=8-real-desktop {"caption":"Astra spike","app":"astra-linux-spike","x":2885,"y":520,"w":945,"h":500,"active":false,"keepAbove":false,"skipTaskbar":false}
+t=8-real-desktop {"caption":"Astra quick search","app":"astra-linux-spike","x":2600,"y":335,"w":560,"h":360,"active":true,"keepAbove":true,"skipTaskbar":false}

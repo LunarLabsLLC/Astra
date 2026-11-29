@@ -1,0 +1,84 @@
+== nested KWin, mode=alone (wl-paste observations)
+t=4.5 types:
+text/plain;charset=utf-8
+text/plain;charset=utf-8
+UTF8_STRING
+text/plain
+x-kde-passwordManagerHint
+t=4.5 text: SPIKEMARKER424242
+t=4.5 hint: secret
+t=13 types after clear deadline:
+Nothing is copied
+t=13 text: Nothing is copied
+-- app log
+SPIKE 1795913797925 display gdk=Some("GdkWaylandDisplay") WAYLAND_DISPLAY=Some("astra-spike-wl") DISPLAY=None GDK_BACKEND=Some("wayland,x11")
+SPIKE 1795913797939 main-focus true
+SPIKE 1795913800926 copy-request hint=true focused=Some(true)
+SPIKE 1795913800926 clipboard-set accepted=true hint=true clear_after_s=8
+SPIKE 1795913802321 clipboard-served target=text/plain;charset=utf-8
+SPIKE 1795913802322 clipboard-served target=x-kde-passwordManagerHint
+SPIKE 1795913802477 main-focus false
+SPIKE 1795913809665 clipboard-ownership-lost source released
+SPIKE 1795913809665 clipboard-cleared astra still owned the selection
+
+== nested KWin, mode=other-copies (wl-paste observations)
+t=4.5 types:
+text/plain;charset=utf-8
+text/plain;charset=utf-8
+UTF8_STRING
+text/plain
+x-kde-passwordManagerHint
+t=4.5 text: SPIKEMARKER424242
+t=4.5 hint: secret
+t=6 other client copied OTHERAPPTEXT
+t=13 types after clear deadline:
+text/plain
+text/plain;charset=utf-8
+TEXT
+STRING
+UTF8_STRING
+t=13 text: OTHERAPPTEXT
+-- app log
+SPIKE 1795913814062 display gdk=Some("GdkWaylandDisplay") WAYLAND_DISPLAY=Some("astra-spike-wl") DISPLAY=None GDK_BACKEND=Some("wayland,x11")
+SPIKE 1795913814074 main-focus true
+SPIKE 1795913817062 copy-request hint=true focused=Some(true)
+SPIKE 1795913817062 clipboard-set accepted=true hint=true clear_after_s=8
+SPIKE 1795913818451 clipboard-served target=text/plain;charset=utf-8
+SPIKE 1795913818452 clipboard-served target=x-kde-passwordManagerHint
+SPIKE 1795913818565 main-focus false
+SPIKE 1795913820477 clipboard-ownership-lost source released
+SPIKE 1795913825664 clipboard-clear-skipped another client owns the selection
+
+== KWin window state during the clipboard runs (journal)
+KWINWIN {"caption":"Astra spike","app":"astra-linux-spike","x":10,"y":10,"w":1260,"h":780,"active":false,"keepAbove":false,"skipTaskbar":false}
+KWINWIN {"caption":"Other app","app":"org.kde.kdialog","x":543,"y":351,"w":193,"h":97,"active":true,"keepAbove":true,"skipTaskbar":false}
+KWINWIN {"caption":"Astra spike","app":"astra-linux-spike","x":10,"y":10,"w":1260,"h":780,"active":false,"keepAbove":false,"skipTaskbar":false}
+KWINWIN {"caption":"Other app","app":"org.kde.kdialog","x":543,"y":351,"w":193,"h":97,"active":true,"keepAbove":true,"skipTaskbar":false}
+KWINWIN {"caption":"Astra spike","app":"astra-linux-spike","x":10,"y":10,"w":1260,"h":780,"active":false,"keepAbove":false,"skipTaskbar":false}
+KWINWIN {"caption":"Other app","app":"org.kde.kdialog","x":543,"y":351,"w":193,"h":97,"active":true,"keepAbove":true,"skipTaskbar":false}
+KWINWIN {"caption":"Astra spike","app":"astra-linux-spike","x":10,"y":10,"w":1260,"h":780,"active":false,"keepAbove":false,"skipTaskbar":false}
+KWINWIN {"caption":"Other app","app":"org.kde.kdialog","x":543,"y":351,"w":193,"h":97,"active":true,"keepAbove":true,"skipTaskbar":false}
+
+== real Plasma session with Klipper
+SPIKE 1795914006212 display gdk=Some("GdkWaylandDisplay") WAYLAND_DISPLAY=Some("wayland-1") DISPLAY=Some(":0") GDK_BACKEND=Some("wayland,x11")
+SPIKE 1795914006240 main-focus true
+SPIKE 1795914008713 copy-request hint=true focused=Some(true)
+SPIKE 1795914008713 clipboard-set accepted=true hint=true clear_after_s=6
+SPIKE 1795914008718 clipboard-served target=x-kde-passwordManagerHint
+SPIKE 1795914009622 clipboard-served target=text/plain;charset=utf-8
+t=3.5 after hinted copy: klipper_history_hits_hinted=0 clipboard_now_hinted=1
+SPIKE 1795914011213 copy-request hint=false focused=Some(true)
+SPIKE 1795914011213 clipboard-ownership-lost source released
+SPIKE 1795914011213 clipboard-set accepted=true hint=false clear_after_s=6
+SPIKE 1795914011215 clipboard-served target=text/plain;charset=utf-8
+t=6 after plain copy: klipper_history_hits_hinted=0 klipper_history_hits_plain=1 clipboard_now_plain=1
+SPIKE 1795914012727 quick-created ok
+SPIKE 1795914012749 main-focus false
+SPIKE 1795914014227 quick-geometry outer_position=Ok(PhysicalPosition { x: 0, y: 0 }) inner_size=Ok(PhysicalSize { width: 560, height: 360 }) always_on_top=Ok(false) focused=Ok(true)
+SPIKE 1795914014227 quick-set-position Ok(()) now=Ok(PhysicalPosition { x: 0, y: 0 })
+SPIKE 1795914014835 clipboard-clear-skipped another client owns the selection
+t=8-real-desktop {"caption":"Astra spike","app":"astra-linux-spike","x":2885,"y":520,"w":945,"h":500,"active":false,"keepAbove":false,"skipTaskbar":false}
+t=8-real-desktop {"caption":"Astra quick search","app":"astra-linux-spike","x":2600,"y":335,"w":560,"h":360,"active":true,"keepAbove":true,"skipTaskbar":false}
+SPIKE 1795914017835 clipboard-ownership-lost source released
+SPIKE 1795914017835 clipboard-cleared astra still owned the selection
+t=11 after clear deadline: clipboard_now_hinted=0 clipboard_now_plain=0 klipper_history_hits_plain=1 klipper_history_hits_hinted=0

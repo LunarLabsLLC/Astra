@@ -1,0 +1,9 @@
+SPIKE 1795913730602 display gdk=Some("GdkWaylandDisplay") WAYLAND_DISPLAY=Some("astra-spike-wl") DISPLAY=None GDK_BACKEND=Some("wayland,x11")
+SPIKE 1795913730652 main-focus true
+
+WAYLAND_DEBUG=1 excerpt (main process):
+xdg_toplevel#35.configure(0, 0, array[0])
+xdg_toplevel#35.configure(1260, 780, array[4])
+xdg_toplevel#35.set_app_id("astra-linux-spike")
+xdg_toplevel#35.set_title("Astra spike")
+xdg_wm_base#28.get_xdg_surface

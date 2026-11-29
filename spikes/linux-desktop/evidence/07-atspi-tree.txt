@@ -1,0 +1,34 @@
+registered_apps ['astra-linux-spike']
+[application] 'astra-linux-spike'
+  [frame] 'Astra spike'
+    [filler] ''
+      [filler] ''
+        [filler] ''
+          [scroll pane] '' actions=[''] focusable
+            [document web] 'Astra spike' actions=[''] focusable
+              [landmark] '' actions=['']
+                [heading] 'Codes' actions=['']
+                [section] '' actions=['']
+                  [label] '' actions=['']
+                  [entry] 'Search accounts' actions=[''] focusable
+                [panel] 'Accounts' actions=['']
+                  [list item] 'Example Mail' actions=['select']
+                    [button] 'Copy code' actions=['press'] focusable
+                  [list item] 'Example Forge' actions=['select']
+                    [button] 'Copy without hint' actions=['press'] focusable
+                [section] '' actions=['']
+                  [button] 'Quick search' actions=['press'] focusable
+                [status bar] '' actions=['']
+press Copy code True
+
+app log after AT-SPI press:
+SPIKE 1795914370178 copy-request hint=true focused=Some(true)
+SPIKE 1795914370178 clipboard-set accepted=true hint=true clear_after_s=30
+SPIKE 1795914400050 clipboard-ownership-lost source released
+SPIKE 1795914400050 clipboard-cleared astra still owned the selection
+
+== variant builds of ui/ (not committed), same tree query
+ul without list-style:none:
+                [panel] 'Accounts' actions=['']
+ul with role="list":
+                [list] 'Accounts' actions=['']
