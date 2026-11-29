@@ -66,6 +66,7 @@ impl Drop for NewFile<'_> {
 pub(crate) fn create(path: &Path) -> Result<(Connection, NewFile<'_>), VaultError> {
     create_private_file(path)?;
     let file = NewFile { path, keep: false };
+    check_permissions(path)?;
     let connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,

@@ -1735,3 +1735,21 @@ fn a_store_that_other_users_can_write_is_refused() {
     }
     set(&path, 0o600);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_store_is_never_created_where_other_users_can_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = TempDir::new();
+    let shared = directory.path("shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
+    let path = shared.join("vault.sqlite");
+    assert_eq!(
+        VaultStore::create(&path, Protection::Device(&MemoryDeviceKey::new())).err(),
+        Some(VaultError::InsecurePermissions)
+    );
+    assert!(!path.exists());
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(VaultStore::create(&path, Protection::Device(&MemoryDeviceKey::new())).is_ok());
+}
