@@ -207,7 +207,7 @@ impl VaultStore {
             ),
         };
         let signers = open_signers(&user_key, &required(SIGNERS_SLOT)?)?;
-        let (device, signer, rotate) = match identity.open(&user_key, device_key)? {
+        let (device, signer, rotate) = match identity.open(device_key)? {
             Some(signer) => {
                 if signers.get(&identity.device) != Some(&signer.verifying_key()) {
                     return Err(VaultError::UnknownSigner);
@@ -256,8 +256,7 @@ impl VaultStore {
         &self,
         device_key: Option<&dyn DeviceWrappingKey>,
     ) -> Result<(Vec<Change>, BTreeMap<DeviceId, VerifyingKey>), VaultError> {
-        let mut signers = self.signers.clone();
-        signers.insert(self.device, self.signer.verifying_key());
+        let signers = BTreeMap::from([(self.device, self.signer.verifying_key())]);
         let device_slot = match device_key {
             Some(device_key) => Change::Slot(
                 DEVICE_SLOT,
@@ -277,7 +276,7 @@ impl VaultStore {
             device_slot,
             Change::Slot(
                 IDENTITY_SLOT,
-                StoredIdentity::seal(self.device, &self.signer, &self.user_key, device_key)?,
+                StoredIdentity::seal(self.device, &self.signer, device_key)?,
             ),
             Change::Slot(SIGNERS_SLOT, seal_signers(&self.user_key, &signers)?),
         ];
@@ -1023,6 +1022,7 @@ impl VaultStore {
                     .cloned()
                     .or_else(|| self.vaults.get(id).map(|state| state.history.clone()))
                     .unwrap_or_else(|| ManifestHistory::new(Suite::One.id(), self.argon2));
+                history.keep_only(self.device);
                 let (key, wrapped) = self.vault_key(staged, *id)?;
                 let header = ManifestHeader {
                     vault: *id,
@@ -1246,7 +1246,7 @@ pub(crate) fn next_position(position: u64) -> Result<u64, VaultError> {
     position.checked_add(1).ok_or(VaultError::InvalidField)
 }
 
-fn after_last(positions: impl Iterator<Item = u64>) -> Result<u64, VaultError> {
+pub(crate) fn after_last(positions: impl Iterator<Item = u64>) -> Result<u64, VaultError> {
     positions.max().map_or(Ok(0), next_position)
 }
 
@@ -1271,8 +1271,38 @@ fn open_recovery_public(
 mod tests {
     use super::*;
 
+    fn manifest_bytes(path: &Path, vault: VaultId) -> Vec<u8> {
+        db::open(path)
+            .unwrap()
+            .query_row(
+                "SELECT manifest FROM vaults WHERE vault_id = ?1",
+                [vault.0],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn put_manifest(path: &Path, vault: VaultId, manifest: &[u8]) {
+        db::open(path)
+            .unwrap()
+            .execute(
+                "UPDATE vaults SET manifest = ?1 WHERE vault_id = ?2",
+                rusqlite::params![manifest, vault.0],
+            )
+            .unwrap();
+    }
+
+    fn put_signers(store: &VaultStore, signers: &BTreeMap<DeviceId, VerifyingKey>) {
+        db::put_slot(
+            &store.connection,
+            SIGNERS_SLOT,
+            &seal_signers(&store.user_key, signers).unwrap(),
+        )
+        .unwrap();
+    }
+
     #[test]
-    fn manifests_from_a_previous_signer_in_the_chain_load_and_others_do_not() {
+    fn the_signer_chain_decides_which_manifests_load() {
         let directory = std::env::temp_dir().join(format!(
             "astra-chain-{}",
             hex::encode(astra_crypto::random_bytes::<8>().unwrap())
@@ -1283,30 +1313,46 @@ mod tests {
             Protection::Password(b"pw", Argon2Profile::Constrained),
         )
         .unwrap();
-        let previous = store.device;
+        let personal = store.personal_vault();
+        let previous = (store.device, store.signer.verifying_key());
         store.device = DeviceId(crate::envelope::random_id().unwrap());
         store.signer = SigningKey::generate().unwrap();
-        let current = store.device;
         let (changes, signers) = store.identity_changes(None).unwrap();
+        assert_eq!(signers.keys().copied().collect::<Vec<_>>(), [store.device]);
         store.apply(changes).unwrap();
-        assert_eq!(signers.len(), 2);
-        let only_current: BTreeMap<_, _> = signers
-            .iter()
-            .filter(|(device, _)| **device == current)
-            .map(|(device, key)| (*device, *key))
-            .collect();
-        let pruned = seal_signers(&store.user_key, &only_current).unwrap();
+        put_signers(
+            &store,
+            &BTreeMap::from([previous, (store.device, store.signer.verifying_key())]),
+        );
+        let previous_manifest = manifest_bytes(&path, personal);
         drop(store);
 
         let store = VaultStore::unlock(&path, Unlock::Password(b"pw")).unwrap();
-        assert_eq!(store.device_id(), current);
-        let personal = store.personal_vault();
-        assert_eq!(
-            store.state(personal).unwrap().history.latest(),
-            Some(previous)
+        let rotated = store.device_id();
+        assert_ne!(rotated, previous.0);
+        assert_eq!(store.signers.keys().copied().collect::<Vec<_>>(), [rotated]);
+        let history = &store.state(personal).unwrap().history;
+        assert_eq!(history.latest(), Some(rotated));
+        assert_eq!(history.devices().count(), 1);
+        put_signers(
+            &store,
+            &BTreeMap::from([previous, (rotated, store.signer.verifying_key())]),
         );
         drop(store);
-        db::put_slot(&db::open(&path).unwrap(), SIGNERS_SLOT, &pruned).unwrap();
+        let current_manifest = manifest_bytes(&path, personal);
+        put_manifest(&path, personal, &previous_manifest);
+        assert_eq!(
+            VaultStore::unlock(&path, Unlock::Password(b"pw")).err(),
+            Some(VaultError::Rollback)
+        );
+        put_manifest(&path, personal, &current_manifest);
+
+        let mut store = VaultStore::unlock(&path, Unlock::Password(b"pw")).unwrap();
+        store.device = DeviceId(crate::envelope::random_id().unwrap());
+        store.signer = SigningKey::generate().unwrap();
+        let (changes, _) = store.identity_changes(None).unwrap();
+        store.apply(changes).unwrap();
+        drop(store);
         assert_eq!(
             VaultStore::unlock(&path, Unlock::Password(b"pw")).err(),
             Some(VaultError::UnknownSigner)

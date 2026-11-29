@@ -768,7 +768,7 @@ fn a_manifest_from_an_unknown_or_superseded_signer_is_refused() {
     write(&path, &original);
     assert_eq!(
         VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
-        Some(VaultError::Rollback)
+        Some(VaultError::UnknownSigner)
     );
 }
 
@@ -834,4 +834,47 @@ fn lowering_a_manifest_floor_row_is_refused() {
         manifest_of(&path, personal).unverified_header().argon2,
         Argon2Profile::Standard
     );
+}
+
+#[test]
+fn copies_made_after_a_recovery_unlock_still_become_separate_devices() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let copy = directory.path("copy.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    drop(store);
+    let recovered = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key))
+        .unwrap()
+        .device_id();
+    std::fs::copy(&path, &copy).unwrap();
+    let first = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+    let second = VaultStore::unlock(&copy, Unlock::RecoveryKey(&recovery_key)).unwrap();
+    assert!(first.device_id() != second.device_id());
+    assert!(first.device_id() != recovered && second.device_id() != recovered);
+    let personal = first.personal_vault();
+    assert!(
+        manifest_of(&path, personal).unverified_header().device
+            != manifest_of(&copy, personal).unverified_header().device
+    );
+}
+
+#[test]
+fn a_password_only_store_is_a_new_device_on_every_unlock() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let created = VaultStore::create(
+        &path,
+        Protection::Password(b"long master password", Argon2Profile::Constrained),
+    )
+    .unwrap()
+    .device_id();
+    let first = VaultStore::unlock(&path, Unlock::Password(b"long master password"))
+        .unwrap()
+        .device_id();
+    let second = VaultStore::unlock(&path, Unlock::Password(b"long master password"))
+        .unwrap()
+        .device_id();
+    assert!(created != first && first != second);
 }

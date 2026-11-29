@@ -145,6 +145,10 @@ pub(crate) fn put_vault(
             history.latest().ok_or(VaultError::InvalidField)?.0
         ],
     )?;
+    connection.execute(
+        "DELETE FROM manifest_counters WHERE vault_id = ?1",
+        [vault.0],
+    )?;
     for (device, (counter, body)) in history.devices() {
         connection.execute(
             "INSERT INTO manifest_counters (vault_id, device_id, counter, body) VALUES (?1, ?2, ?3, ?4)

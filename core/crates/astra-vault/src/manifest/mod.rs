@@ -199,6 +199,10 @@ impl ManifestHistory {
         self.counters.iter()
     }
 
+    pub(crate) fn keep_only(&mut self, device: DeviceId) {
+        self.counters.retain(|known, _| *known == device);
+    }
+
     pub(crate) fn restore_latest(&mut self, device: DeviceId) {
         self.latest = Some(device);
     }

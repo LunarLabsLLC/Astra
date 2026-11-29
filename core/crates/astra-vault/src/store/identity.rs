@@ -11,8 +11,6 @@ use crate::cbor::{decode_canonical, encode};
 use crate::{DeviceId, ID_LEN, StoreId, VaultError, VaultId, WrapContext, WrappedKey};
 
 const MAX_SLOT_LEN: usize = 64 * 1024;
-const BY_DEVICE: &str = "device";
-const BY_USER_KEY: &str = "user-key";
 
 pub(crate) struct StoreMeta {
     pub(crate) store: StoreId,
@@ -38,64 +36,53 @@ impl StoreMeta {
 
 pub(crate) struct StoredIdentity {
     pub(crate) device: DeviceId,
-    by_device: bool,
-    key: Vec<u8>,
+    key: Option<Vec<u8>>,
 }
 
 impl StoredIdentity {
     pub(crate) fn seal(
         device: DeviceId,
         signer: &SigningKey,
-        user_key: &SymmetricKey,
         device_key: Option<&dyn DeviceWrappingKey>,
     ) -> Result<Vec<u8>, VaultError> {
-        let context = WrapContext::DeviceSigningKey { device };
-        let (wrapping, key) = match device_key {
-            Some(device_key) => (
-                BY_DEVICE,
-                wrap_with_device(device_key, &context.aad(), signer.seed())?,
-            ),
-            None => (
-                BY_USER_KEY,
-                WrappedKey::wrap(&user_key.derive(Purpose::KeyWrap), &context, signer.seed())?
-                    .to_cbor(),
-            ),
-        };
+        let key = device_key
+            .map(|device_key| {
+                wrap_with_device(
+                    device_key,
+                    &WrapContext::DeviceSigningKey { device }.aad(),
+                    signer.seed(),
+                )
+            })
+            .transpose()?;
         Ok(encode(&WireIdentity {
-            key: ByteBuf::from(key),
+            key: key.map(ByteBuf::from),
             device: ByteArray::new(device.0),
-            wrapping: wrapping.to_owned(),
         }))
     }
 
     pub(crate) fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
         let wire: WireIdentity = decode_canonical(bytes, MAX_SLOT_LEN)?;
-        let by_device = match wire.wrapping.as_str() {
-            BY_DEVICE => true,
-            BY_USER_KEY => false,
-            _ => return Err(VaultError::InvalidField),
-        };
         Ok(Self {
             device: DeviceId(wire.device.into_array()),
-            by_device,
-            key: wire.key.into_vec(),
+            key: wire.key.map(ByteBuf::into_vec),
         })
     }
 
     pub(crate) fn open(
         &self,
-        user_key: &SymmetricKey,
         device_key: Option<&dyn DeviceWrappingKey>,
     ) -> Result<Option<SigningKey>, VaultError> {
-        let context = WrapContext::DeviceSigningKey {
-            device: self.device,
+        let (Some(key), Some(device_key)) = (&self.key, device_key) else {
+            return Ok(None);
         };
-        let seed = match (self.by_device, device_key) {
-            (true, None) => return Ok(None),
-            (true, Some(device_key)) => unwrap_with_device(device_key, &context.aad(), &self.key)?,
-            (false, _) => WrappedKey::from_cbor(&self.key)?
-                .unwrap(&user_key.derive(Purpose::KeyWrap), &context)?,
-        };
+        let seed = unwrap_with_device(
+            device_key,
+            &WrapContext::DeviceSigningKey {
+                device: self.device,
+            }
+            .aad(),
+            key,
+        )?;
         Ok(Some(SigningKey::from_seed(seed)))
     }
 }
@@ -121,7 +108,11 @@ pub(crate) fn seal_signers(
             })
         })
         .collect::<Result<Vec<_>, VaultError>>()?;
-    Ok(encode(&wire))
+    let bytes = encode(&wire);
+    if bytes.len() > MAX_SLOT_LEN {
+        return Err(VaultError::TooLarge);
+    }
+    Ok(bytes)
 }
 
 pub(crate) fn open_signers(
@@ -153,9 +144,9 @@ struct WireStore {
 
 #[derive(Serialize, Deserialize)]
 struct WireIdentity {
-    key: ByteBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<ByteBuf>,
     device: ByteArray<ID_LEN>,
-    wrapping: String,
 }
 
 #[derive(Serialize, Deserialize)]
