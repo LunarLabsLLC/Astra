@@ -1,7 +1,7 @@
 import { h, icon, kbd, mark, replace } from "./dom.js";
 import { applyTheme, invoke, listen, watchActivity } from "./ipc.js";
 import { Board, COPIED, codeNode, countdownNode, key, monogram, place, ref, rowNode, subtitle, title } from "./rows.js";
-import { passwordField, strengthMeter, unlockErrors } from "./forms.js";
+import { passwordField, recoveryKeyField, strengthMeter, unlockErrors } from "./forms.js";
 
 const root = document.getElementById("app");
 const announcer = document.getElementById("announce");
@@ -112,6 +112,7 @@ async function start() {
     if (place === "settings" && main) openSettings();
   });
   window.addEventListener("keydown", onKey);
+  window.addEventListener("focusin", () => paintHints());
   window.addEventListener("contextmenu", (event) => {
     if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
   });
@@ -215,7 +216,7 @@ function passwordStep() {
         h("h1", { class: "t1", text: "Add a master password?" }),
         h("p", { text: "It's optional. With one, Astra asks for it every time you unlock on this computer. Without one, anyone signed in to this computer account can open Astra." }),
         first.label, first.field, meter.node, weak, again.label, again.field, mismatch,
-        h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Nobody can reset it" }), "Not Astra, not Scala Studios. It doesn't bring back a lost vault either. The Recovery Key and backup files do that.")),
+        h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Nobody can reset it" }), "Not Astra, not Scala Studios. It doesn't bring back a lost vault either.")),
         submit,
       ),
     );
@@ -265,8 +266,9 @@ async function recoveryStep() {
       id: "skip-title",
       title: "Skip the Recovery Key?",
       sentences: [
-        "If you lose every device and have no Recovery Key and no backup file you can open, your vault is gone.",
-        "A master password doesn't bring it back from a server, and Scala Studios can't recover it.",
+        state.status.password
+          ? "If you forget your master password and have no Recovery Key, Astra can't open this vault. Scala Studios can't either."
+          : "If this computer loses its key and you have no Recovery Key, Astra can't open this vault. Scala Studios can't either.",
         "Without the key you can't set a master password later.",
       ],
       cancel: { label: "Skip anyway", run: (close) => { close(false); finish(false); } },
@@ -277,11 +279,11 @@ async function recoveryStep() {
     column(
       h("div", { class: "nbar" }, h("span", { class: "cap", text: "Step 2 of 2" }), skip),
       h("h1", { class: "t1", text: "Save your Recovery Key" }),
-      h("p", { text: "It opens your backup files, and this vault if this computer loses its key. Astra keeps a copy in this vault and shows it each time you unlock, until you confirm you've saved it or skip. Then Astra deletes its copy and can't show the key again." }),
+      h("p", { text: "It opens this vault if this computer loses its key. Astra keeps a copy in this vault and shows it each time you unlock, until you confirm you've saved it or skip. Then Astra deletes its copy and can't show the key again." }),
       keyNode,
       copy,
       copied,
-      h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "It doesn't replace a lost computer" }), "This vault lives only on this computer until you make a backup file. Until then the key has nothing else to open.")),
+      h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "It doesn't replace a lost computer" }), "This vault lives only on this computer. The key has nothing else to open.")),
       box,
       next,
     ),
@@ -313,7 +315,6 @@ function ready(kept) {
         fact("Protection on this computer", protectionLabel(state.protection)),
         fact("Unlock", status.password ? "Your master password" : "No master password"),
         fact("Recovery Key", kept ? "Saved today" : "Not saved"),
-        fact("Backup file", "None yet"),
       ),
       status.password
         ? null
@@ -388,18 +389,18 @@ function unlockScreen(error = null) {
 }
 
 function keyMissingScreen() {
-  const input = h("input", { id: "recovery-key", type: "text", spellcheck: "false", autocomplete: "off", "aria-describedby": "recovery-help recovery-error" });
-  const field = h("div", { class: "dfield keyf" }, icon("i-key"), input);
+  const key = recoveryKeyField("recovery-key", "recovery-help recovery-error");
   const message = errorLine("recovery-error", "");
   const submit = h("button", { class: "btn pri d", type: "button" }, "Use your Recovery Key", kbd("Enter"));
+  const password = state.status.password ? h("button", { class: "btn sec d", type: "button", onclick: () => unlockScreen() }, "Use your master password") : null;
   let done = null;
   const run = async () => {
-    if (done || !input.value.trim()) return input.focus();
+    if (done || !key.input.value.trim()) return key.input.focus();
     done = busy(submit);
     state.screen = "unlocking";
     try {
-      state.protection = await invoke("unlock_with_recovery_key", { recoveryKey: input.value });
-      input.value = "";
+      state.protection = await invoke("unlock_with_recovery_key", { recoveryKey: key.input.value });
+      key.clear();
       await route();
     } catch (code) {
       done();
@@ -407,28 +408,38 @@ function keyMissingScreen() {
       state.screen = "unlock";
       if (code === "locked") return route();
       say(message, unlockErrors.words(code));
-      field.classList.add("bad");
-      input.setAttribute("aria-invalid", "true");
-      input.focus();
+      key.bad(true);
+      key.input.focus();
     }
   };
+  key.input.addEventListener("input", () => {
+    key.bad(false);
+    say(message, null);
+  });
   submit.addEventListener("click", run);
-  input.addEventListener("keydown", (event) => event.key === "Enter" && run());
+  key.input.addEventListener("keydown", (event) => event.key === "Enter" && run());
   show(
     column(
       mark(48),
       h("h1", { class: "t1", text: "Vault locked" }),
       unlockErrors.keyMissing(),
-      h("p", { class: "help", text: "Without your Recovery Key or a backup file, the vault can't be recovered. Scala Studios can't recover it either." }),
-      h("label", { class: "flabel", for: "recovery-key", text: "Recovery Key" }),
-      field,
+      key.label,
+      key.box,
+      key.field,
       message,
       h("span", { class: "help", id: "recovery-help", text: "Capitals, spaces and hyphens don't matter. Astra reads I and L as 1, and O as 0." }),
+      h("p", {
+        class: "help",
+        text: state.status.password
+          ? "Without your master password or your Recovery Key, Astra can't open this vault. Scala Studios can't either."
+          : "Without your Recovery Key, Astra can't open this vault. Scala Studios can't either.",
+      }),
       submit,
+      password,
     ),
   );
   state.screen = "unlock";
-  input.focus();
+  key.input.focus();
 }
 
 function keyringScreen() {
@@ -494,15 +505,26 @@ function navButton(label, iconName, count, filter, className = "nav", items = nu
     h("span", { class: "l", text: label }),
     count === null ? null : h("small", { text: String(count) }),
   );
-  if (items) {
-    node.openMenu = () => openMenu(node, node, label, items());
-    node.setAttribute("aria-haspopup", "menu");
-    node.addEventListener("contextmenu", (event) => {
-      event.preventDefault();
-      node.openMenu();
-    });
+  if (!items) return node;
+  const more = h("button", { class: "nmore", type: "button", "aria-label": `More actions for ${label}`, "aria-haspopup": "menu" }, icon("i-more"));
+  const open = (opener) => openMenu(opener, node, label, items());
+  node.openMenu = () => open(node);
+  more.openMenu = () => open(more);
+  more.addEventListener("click", () => open(more));
+  node.setAttribute("aria-describedby", "nav-actions");
+  node.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    open(node);
+  });
+  if (filter.kind === "folder") {
+    const vault = state.library.vaults.find((candidate) => candidate.id === filter.vault);
+    const folder = vault?.folders.find((candidate) => candidate.id === filter.folder);
+    node.folderKeys = more.folderKeys = {
+      F2: () => openFolderForm(vault, folder, null, document.activeElement),
+      Delete: () => confirmDeleteFolder(vault, folder, document.activeElement),
+    };
   }
-  return node;
+  return h("div", { class: ["nrow", filter.kind === "folder" && "fold", on && "on"].filter(Boolean).join(" ") }, node, more);
 }
 
 function vaultMenu(vault) {
@@ -512,9 +534,9 @@ function vaultMenu(vault) {
 function folderMenu(vault, folder) {
   return [
     folder.parent ? null : { label: "New folder inside", run: (opener) => openFolderForm(vault, null, folder, opener) },
-    { label: "Rename", run: (opener) => openFolderForm(vault, folder, null, opener) },
+    { label: "Rename", key: "F2", run: (opener) => openFolderForm(vault, folder, null, opener) },
     "-",
-    { label: "Delete folder", danger: true, run: (opener) => confirmDeleteFolder(vault, folder, opener) },
+    { label: "Delete folder", key: "Delete", danger: true, run: (opener) => confirmDeleteFolder(vault, folder, opener) },
   ].filter(Boolean);
 }
 
@@ -536,6 +558,7 @@ function sidebar() {
   return h(
     "nav",
     { class: "side", "aria-label": "Vaults", "data-pane": "side" },
+    h("span", { id: "nav-actions", hidden: true, text: "Actions available" }),
     navButton("All vaults", "i-all", library.all, { kind: "all" }),
     navButton("Favourites", "i-mark", library.favourites, { kind: "favourites" }),
     h("span", { class: "slabel", text: "Your vaults" }),
@@ -561,7 +584,18 @@ function hints(items) {
 }
 
 function listHints() {
-  if (state.filter.kind === "trash") {
+  if (menu) {
+    return [
+      [["↑", "↓"], "Move"],
+      [["Enter"], "Choose"],
+      [["Esc"], "Close the menu"],
+    ];
+  }
+  const focused = document.activeElement;
+  if (focused?.classList.contains("nav") && focused.closest(".side")) {
+    return [[["Enter"], "Open"], focused.openMenu ? [["Shift F10"], "Folder menu"] : null, [["Ctrl K"], "Search"]].filter(Boolean);
+  }
+  if (selectedRow()?.trashed || (state.filter.kind === "trash" && !selectedRow())) {
     return [
       [["↑", "↓"], "Move"],
       [["Enter"], "Restore"],
@@ -813,9 +847,10 @@ function paintDetail() {
         hidden(row)
           ? h("button", { class: "btn pri d", type: "button", onclick: () => primary(row) }, "Next code", kbd("Enter"))
           : h("button", { class: "btn pri d", type: "button", onclick: () => copy(row) }, "Copy code", kbd("Enter")),
-        counter && !hidden(row) ? h("button", { class: "btn sec d", type: "button", onclick: () => nextCode(row) }, "Next code") : null,
-        h("button", { class: "btn sec d", type: "button", onclick: (event) => openEdit(row, event.currentTarget) }, "Edit"),
-        h("button", { class: "btn sec d", type: "button", "aria-label": "More actions", "aria-haspopup": "menu", onclick: (event) => rowMenu(row, event.currentTarget) }, icon("i-more")),
+        counter && !hidden(row)
+          ? h("button", { class: "btn sec d", type: "button", onclick: () => nextCode(row) }, "Next code")
+          : h("button", { class: "btn sec d", type: "button", onclick: (event) => openEdit(row, event.currentTarget) }, "Edit"),
+        h("button", { class: "btn sec d more", type: "button", "aria-label": "More actions", "aria-haspopup": "menu", onclick: (event) => rowMenu(row, event.currentTarget) }, icon("i-more")),
       ];
   replace(
     main.detail,
@@ -1188,6 +1223,7 @@ function closeMenu(restoreFocus = true) {
   menu = null;
   node.remove();
   if (restoreFocus && opener?.isConnected) opener.focus();
+  paintHints();
 }
 
 function openMenu(opener, anchor, label, items) {
@@ -1239,6 +1275,7 @@ function openMenu(opener, anchor, label, items) {
   node.style.setProperty("top", `${below ? box.bottom : Math.max(8, box.top - node.offsetHeight)}px`);
   menu = { node, opener };
   buttons[0]?.focus();
+  paintHints();
 }
 
 function rowNodeFor(row) {
@@ -1263,6 +1300,19 @@ function rowMenu(row, opener) {
   ]);
 }
 
+function lost(code) {
+  if (code !== "locked" && code !== "stale") return false;
+  state.notice = code === "stale" ? "stale" : null;
+  closeDialog(false);
+  route();
+  return true;
+}
+
+function folderName(filter) {
+  const vault = state.library?.vaults.find((candidate) => candidate.id === filter.vault);
+  return vault?.folders.find((candidate) => candidate.id === filter.folder)?.name ?? "";
+}
+
 async function reorder(row, direction) {
   if (!row || row.trashed || !main || state.query.trim()) return;
   try {
@@ -1275,78 +1325,110 @@ async function reorder(row, direction) {
   await renderList();
   focusSelected();
   const index = state.rows.findIndex((other) => key(other) === key(row));
-  announce(`Position ${index + 1} of ${state.rows.length} in ${filterLabel(state.filter)}.`);
-}
-
-function placeChoices() {
-  return state.library.vaults.flatMap((vault) => {
-    const top = vault.folders.filter((folder) => !folder.parent);
-    return [
-      [`${vault.id}:`, vault.name, vault.name],
-      ...top.flatMap((folder) => [
-        [`${vault.id}:${folder.id}`, `${vault.name} › ${folder.name}`, folder.name],
-        ...vault.folders
-          .filter((child) => child.parent === folder.id)
-          .map((child) => [`${vault.id}:${child.id}`, `${vault.name} › ${folder.name} › ${child.name}`, child.name]),
-      ]),
-    ];
-  });
+  const where = state.filter.kind === "folder" ? folderName(state.filter) : filterLabel(state.filter);
+  announce(`Position ${index + 1} of ${state.rows.length} in ${where}.`);
 }
 
 function openMove(row, opener) {
   if (!row || row.trashed || !main) return;
   openDialog(opener, (close) => {
     const current = `${row.vault}:${row.folder ?? ""}`;
-    const choices = placeChoices();
+    const options = [];
+    const labels = new Map();
     let choice = current;
     const submit = h("button", { type: "button" });
-    const paint = () => replace(submit, kbd("Enter"), `Move to ${choices.find(([value]) => value === choice)?.[2] ?? ""}`);
-    const { group, buttons } = radioGroup(
-      "Move to",
-      choices.map(([value, text]) => [value, text, value === current ? "Current" : null]),
-      choice,
-      (value) => {
-        choice = value;
-        for (const button of buttons) {
-          const on = button.dataset.value === value;
-          button.setAttribute("aria-checked", String(on));
-          button.tabIndex = on ? 0 : -1;
-        }
-        paint();
-      },
-    );
-    paint();
     const error = errorLine("move-error", "");
+    const option = (value, text, place, nested = false) => {
+      labels.set(value, place);
+      const node = h(
+        "div",
+        {
+          class: nested ? "prow in" : "prow",
+          role: "option",
+          tabindex: "-1",
+          "aria-selected": "false",
+          "aria-label": value === current ? `${place}, Current` : place,
+          dataset: { value },
+          onclick: () => pick(value),
+        },
+        text,
+        value === current ? h("small", { text: "Current" }) : null,
+      );
+      options.push(node);
+      return node;
+    };
+    const groups = state.library.vaults.map((vault) => {
+      const top = vault.folders.filter((folder) => !folder.parent);
+      return h(
+        "div",
+        { role: "group", "aria-label": vault.name },
+        h("div", { class: "pv", "aria-hidden": "true" }, icon("i-person"), vault.name),
+        option(`${vault.id}:`, "No folder", `${vault.name} · No folder`),
+        top.map((folder) => [
+          option(`${vault.id}:${folder.id}`, folder.name, `${vault.name} › ${folder.name}`),
+          vault.folders
+            .filter((child) => child.parent === folder.id)
+            .map((child) => option(`${vault.id}:${child.id}`, child.name, `${vault.name} › ${folder.name} › ${child.name}`, true)),
+        ]),
+      );
+    });
+    const list = h("div", { class: "plist", role: "listbox", "aria-label": "Move to" }, groups);
+    function pick(value, focus = true) {
+      choice = value;
+      for (const node of options) {
+        const on = node.dataset.value === value;
+        node.classList.toggle("sel", on);
+        node.setAttribute("aria-selected", String(on));
+        node.tabIndex = on ? 0 : -1;
+        if (on && focus) {
+          node.focus();
+          node.scrollIntoView({ block: "nearest" });
+        }
+      }
+      const place = labels.get(value) ?? "";
+      const name = place.includes(" › ") ? place.split(" › ").pop() : place;
+      replace(submit, kbd("Enter"), `Move to ${name}`);
+      submit.disabled = value === current;
+    }
     const send = async () => {
-      if (choice === current) return close();
+      if (choice === current) return;
       const { vault, folder } = splitPlace(choice);
       let moved;
       try {
         moved = await invoke("move_entry", { entry: ref(row), vault, folder });
       } catch (code) {
-        if (code === "locked") return route();
-        return say(error, "Nothing was moved.");
+        if (lost(code)) return;
+        return say(error, `Astra couldn't move ${title(row)}. Nothing was moved.`);
       }
       close(false);
       state.selected = key(moved);
       await codes("list");
-      showToast(`${title(row)} moved to ${moved.place}.`);
+      showToast(folder ? `${title(row)} moved to ${moved.place}.` : `${title(row)} moved to ${moved.place} with no folder.`);
     };
     submit.addEventListener("click", send);
-    const node = h(
-      "div",
-      { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "move-title" },
-      titleBar("move-title", `Move ${title(row)}`, () => close()),
-      h("div", { class: "pbody" }, h("p", { text: `${row.account} · now in ${place(row)}` }), group, error),
-      h("div", { class: "pfoot" }, submit, h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
-    );
-    node.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && event.target.getAttribute("role") === "radio") {
+    list.addEventListener("keydown", (event) => {
+      const index = options.findIndex((node) => node.dataset.value === choice);
+      const to = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: options.length - 1 }[event.key];
+      if (to !== undefined) {
+        event.preventDefault();
+        pick(options[Math.max(0, Math.min(options.length - 1, to))].dataset.value);
+      } else if (event.key === "Enter") {
         event.preventDefault();
         send();
       }
     });
-    return { node, focus: buttons.find((button) => button.getAttribute("aria-checked") === "true") };
+    pick(current, false);
+    const node = h(
+      "div",
+      { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "move-title" },
+      titleBar("move-title", `Move ${title(row)}`, () => close()),
+      h("div", { class: "pctx" }, h("b", { text: title(row) }), `${row.account} · now in ${place(row)}`),
+      h("div", { class: "plabel", text: "Your vaults" }),
+      list,
+      error,
+      h("div", { class: "pfoot" }, submit, h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
+    );
+    return { node, focus: options.find((option) => option.dataset.value === current) };
   });
 }
 
@@ -1355,7 +1437,7 @@ function confirmDeleteForever(row, opener) {
   confirmDialog(opener, {
     id: "forever-title",
     title: `Delete ${title(row)} forever?`,
-    sentences: ["This can't be undone. Astra erases the setup key from this vault on all your devices."],
+    sentences: ["This can't be undone. Astra deletes the setup key from this vault."],
     cancel: { label: "Cancel" },
     confirm: {
       label: "Delete forever",
@@ -1365,7 +1447,7 @@ function confirmDeleteForever(row, opener) {
           await invoke("delete_forever", { entries: [ref(row)] });
         } catch (error) {
           close(false);
-          if (error === "locked") return route();
+          if (lost(error)) return;
           return codes("list");
         }
         close(false);
@@ -1378,6 +1460,7 @@ function confirmDeleteForever(row, opener) {
 }
 
 function openFolderForm(vault, folder, parent, opener) {
+  if (!vault) return;
   openDialog(opener, (close) => {
     const name = textField("Name", "folder-name", folder?.name ?? "", { "aria-describedby": "folder-error" });
     const error = errorLine("folder-error", "");
@@ -1395,23 +1478,34 @@ function openFolderForm(vault, folder, parent, opener) {
               button.tabIndex = on ? 0 : -1;
             }
           });
+    const refuse = (words) => {
+      name.field.classList.add("bad");
+      name.input.setAttribute("aria-invalid", "true");
+      say(error, words);
+      name.input.focus();
+    };
     const save = async () => {
-      if (!name.input.value.trim()) return name.input.focus();
+      const text = name.input.value.trim();
+      if (!text) return refuse("Give the folder a name.");
       let created = null;
       try {
-        if (folder) await invoke("rename_folder", { vault: vault.id, folder: folder.id, name: name.input.value });
-        else created = await invoke("create_folder", { vault: vault.id, name: name.input.value, parent: where || null });
+        if (folder) await invoke("rename_folder", { vault: vault.id, folder: folder.id, name: text });
+        else created = await invoke("create_folder", { vault: vault.id, name: text, parent: where || null });
       } catch (code) {
-        if (code === "locked") return route();
-        name.field.classList.add("bad");
-        name.input.setAttribute("aria-invalid", "true");
-        return say(error, code === "invalidName" ? "The name has characters Astra can't keep." : "Nothing was changed.");
+        if (lost(code)) return;
+        return refuse(
+          code === "invalidName"
+            ? "Astra can't keep this name. It is too long, or pasted text brought characters that don't show. Type the name again."
+            : "Astra couldn't save the folder. Nothing was changed.",
+        );
       }
       close(false);
       if (created) state.filter = { kind: "folder", vault: vault.id, folder: created };
       state.query = "";
       state.selected = null;
       await codes();
+      const inside = top.find((candidate) => candidate.id === where);
+      showToast(folder ? `${folder.name} renamed to ${text}.` : `${text} added to ${inside ? `${vault.name} › ${inside.name}` : vault.name}.`);
     };
     const node = h(
       "div",
@@ -1425,7 +1519,7 @@ function openFolderForm(vault, folder, parent, opener) {
         error,
         radios ? h("span", { class: "flabel", text: `Where in ${vault.name}` }) : null,
         radios?.group,
-        folder ? null : h("p", { text: "A folder can sit inside one other folder, no deeper." }),
+        radios ? h("span", { class: "help", text: "A folder can sit inside one other folder, no deeper." }) : null,
       ),
       h("div", { class: "pfoot" }, h("button", { type: "button", onclick: save }, kbd("Enter"), folder ? "Save" : "Create folder"), h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
     );
@@ -1435,14 +1529,17 @@ function openFolderForm(vault, folder, parent, opener) {
         save();
       }
     });
+    if (folder) requestAnimationFrame(() => name.input.select());
     return { node, focus: name.input };
   });
 }
 
 function confirmDeleteFolder(vault, folder, opener) {
+  if (!vault || !folder) return;
   const children = vault.folders.filter((candidate) => candidate.parent === folder.id);
+  const count = folder.count + folder.inTrash;
   const sentences = [
-    folder.count ? `Its ${folder.count} ${folder.count === 1 ? "account stays" : "accounts stay"} in ${vault.name} with no folder.` : null,
+    count ? `Its ${count} ${count === 1 ? "account stays" : "accounts stay"} in ${vault.name} with no folder.` : null,
     children.length === 1 ? `The folder inside it, ${children[0].name}, moves to the top level.` : null,
     children.length > 1 ? `The folders inside it, ${AND.format(children.map((child) => child.name))}, move to the top level.` : null,
     "Nothing goes to Trash.",
@@ -1460,7 +1557,7 @@ function confirmDeleteFolder(vault, folder, opener) {
           await invoke("delete_folder", { vault: vault.id, folder: folder.id });
         } catch (error) {
           close(false);
-          if (error === "locked") return route();
+          if (lost(error)) return;
           return codes();
         }
         close(false);
@@ -1469,6 +1566,7 @@ function confirmDeleteFolder(vault, folder, opener) {
         }
         state.selected = null;
         await codes();
+        showToast(count ? `${folder.name} deleted. Its ${count} ${count === 1 ? "account is" : "accounts are"} in ${vault.name} with no folder.` : `${folder.name} deleted.`);
       },
     },
   });
@@ -1476,33 +1574,40 @@ function confirmDeleteFolder(vault, folder, opener) {
 
 function openForgot(opener) {
   openDialog(opener, (close) => {
-    const input = h("input", { id: "forgot-key", type: "text", spellcheck: "false", autocomplete: "off", "aria-describedby": "forgot-help forgot-error" });
-    const field = h("div", { class: "dfield keyf" }, icon("i-key"), input);
+    const key = recoveryKeyField("forgot-key", "forgot-help forgot-error");
     const error = errorLine("forgot-error", "");
-    let working = false;
+    const submit = h("button", { type: "button" }, kbd("Enter"), "Use your Recovery Key");
+    let done = null;
     const run = async () => {
-      if (working || !input.value.trim()) return input.focus();
-      working = true;
+      if (done || !key.input.value.trim()) return key.input.focus();
+      done = busy(submit);
+      submit.disabled = true;
       state.screen = "unlocking";
       try {
-        state.protection = await invoke("unlock_with_recovery_key", { recoveryKey: input.value });
+        state.protection = await invoke("unlock_with_recovery_key", { recoveryKey: key.input.value });
       } catch (code) {
-        working = false;
+        done();
+        done = null;
+        submit.disabled = false;
         state.screen = "unlock";
         if (code === "locked") {
           close(false);
           return route();
         }
         say(error, unlockErrors.words(code));
-        field.classList.add("bad");
-        input.setAttribute("aria-invalid", "true");
-        return input.focus();
+        key.bad(true);
+        return key.input.focus();
       }
       close(false);
       await route();
       openNewPassword();
     };
-    input.addEventListener("keydown", (event) => {
+    key.input.addEventListener("input", () => {
+      key.bad(false);
+      say(error, null);
+    });
+    submit.addEventListener("click", run);
+    key.input.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
         run();
@@ -1517,17 +1622,20 @@ function openForgot(opener) {
         { class: "pbody" },
         h("p", { text: "Nobody can, Scala Studios included." }),
         h("p", { text: "Your Recovery Key opens the vault on this computer. Then you set a new master password." }),
-        h("label", { class: "flabel", for: "forgot-key", text: "Recovery Key" }),
-        field,
+        key.label,
+        key.box,
+        key.field,
         error,
         h("span", { class: "help", id: "forgot-help", text: "Capitals, spaces and hyphens don't matter. Astra reads I and L as 1, and O as 0." }),
-        h("p", { text: "Without your Recovery Key or a backup file, the vault can't be recovered. Scala Studios can't recover it either." }),
+        h("p", { text: "Without your master password or your Recovery Key, Astra can't open this vault. Scala Studios can't either." }),
       ),
-      h("div", { class: "pfoot" }, h("button", { type: "button", onclick: run }, kbd("Enter"), "Use your Recovery Key"), h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
+      h("div", { class: "pfoot" }, submit, h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
     );
-    return { node, focus: input, cleanup: () => (input.value = "") };
+    return { node, focus: key.input, cleanup: () => key.clear() };
   });
 }
+
+const UNCHANGED = "Your master password wasn't changed. To set a new one, lock Astra and use your Recovery Key again.";
 
 function openNewPassword() {
   openDialog(document.activeElement, (close) => {
@@ -1538,8 +1646,9 @@ function openNewPassword() {
     const mismatch = errorLine("new-mismatch", "These don't match. Type the same password in both fields.");
     const error = errorLine("new-error", "");
     first.input.setAttribute("aria-describedby", "new-weak");
-    again.input.setAttribute("aria-describedby", "new-mismatch");
+    again.input.setAttribute("aria-describedby", "new-mismatch new-limit");
     let strength = "weak";
+    let working = false;
     const check = async () => {
       strength = first.input.value ? await invoke("password_strength", { password: first.input.value }) : "weak";
       meter.paint(first.input.value ? strength : null);
@@ -1554,22 +1663,33 @@ function openNewPassword() {
     };
     first.input.addEventListener("input", check);
     again.input.addEventListener("input", check);
+    const tell = (text) => (main ? showToast(text) : announce(text));
+    const cancel = () => {
+      if (working) return;
+      close();
+      invoke("end_replacement").catch(() => {});
+      tell(UNCHANGED);
+    };
     const save = async () => {
+      if (working) return;
       await check();
       if (strength === "weak" || first.input.value !== again.input.value) return first.input.focus();
+      working = true;
       try {
         await invoke("replace_master_password", { password: first.input.value });
       } catch (code) {
-        if (code === "locked") return route();
-        return say(error, code === "weakPassword" ? unlockErrors.words(code) : "Astra couldn't set it. Lock Astra and use your Recovery Key again.");
+        working = false;
+        if (lost(code)) return;
+        return say(error, code === "weakPassword" ? unlockErrors.words(code) : UNCHANGED);
       }
       close();
       await refreshStatus();
+      tell("Master password changed. The old one no longer opens Astra. Your Recovery Key stays the same.");
     };
     const node = h(
       "div",
       { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "new-title" },
-      titleBar("new-title", "Set a new master password", () => close()),
+      titleBar("new-title", "Set a new master password", cancel),
       h(
         "div",
         { class: "pbody" },
@@ -1581,10 +1701,12 @@ function openNewPassword() {
         again.label,
         again.field,
         mismatch,
+        h("span", { class: "help", id: "new-limit", text: "Set it before Astra locks, and within 5 minutes. If you cancel, your old master password stays, and changing it takes your Recovery Key again." }),
         error,
       ),
-      h("div", { class: "pfoot" }, h("button", { type: "button", onclick: save }, kbd("Enter"), "Set master password"), h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
+      h("div", { class: "pfoot" }, h("button", { type: "button", onclick: save }, kbd("Enter"), "Set master password"), h("span", { class: "grow" }), h("button", { type: "button", onclick: cancel }, "Cancel", kbd("Esc"))),
     );
+    node.cancel = cancel;
     node.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && event.target.tagName !== "BUTTON") {
         event.preventDefault();
@@ -1711,8 +1833,7 @@ function securityPane() {
 
 function openSetPassword(opener) {
   openDialog(opener, (close) => {
-    const recovery = textField("Recovery Key", "set-recovery", "", { "aria-describedby": "set-recovery-help set-error" });
-    recovery.field.classList.add("keyf");
+    const recovery = recoveryKeyField("set-recovery", "set-recovery-help set-error");
     const first = passwordField("Master password", "set-password");
     const again = passwordField("Type it again", "set-again");
     const meter = strengthMeter();
@@ -1733,7 +1854,7 @@ function openSetPassword(opener) {
       }
       first.input.value = "";
       again.input.value = "";
-      recovery.input.value = "";
+      recovery.clear();
       close(false);
       await openSettings("security");
     };
@@ -1746,6 +1867,7 @@ function openSetPassword(opener) {
         { class: "pbody" },
         h("p", { text: "With one, Astra asks for it every time you unlock on this computer. Nobody can reset it, not Astra and not Scala Studios." }),
         recovery.label,
+        recovery.box,
         recovery.field,
         h("span", { class: "help", id: "set-recovery-help", text: "Astra asks for your Recovery Key to check it's you." }),
         first.label,
@@ -1767,7 +1889,7 @@ function openSetPassword(opener) {
       node,
       focus: recovery.input,
       cleanup: () => {
-        recovery.input.value = "";
+        recovery.clear();
         first.input.value = "";
         again.input.value = "";
       },
@@ -1929,7 +2051,7 @@ const LIST_KEYS = {
   },
   "Ctrl N": () => state.filter.kind !== "trash" && openAdd(document.activeElement),
   "Ctrl D": () => toggleFavourite(selectedRow()),
-  F2: () => openEdit(selectedRow(), document.activeElement),
+  F2: () => (document.activeElement?.folderKeys ? document.activeElement.folderKeys.F2() : openEdit(selectedRow(), document.activeElement)),
   "Ctrl Shift M": () => openMove(selectedRow(), document.activeElement),
   "Alt ↑": () => reorder(selectedRow(), "up"),
   "Alt ↓": () => reorder(selectedRow(), "down"),
@@ -1937,6 +2059,7 @@ const LIST_KEYS = {
   ContextMenu: menuKey,
   Delete: (typing) => {
     if (typing) return false;
+    if (document.activeElement?.folderKeys) return document.activeElement.folderKeys.Delete();
     confirmTrash(selectedRow(), document.activeElement);
   },
 };
