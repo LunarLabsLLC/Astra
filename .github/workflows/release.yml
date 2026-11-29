@@ -115,7 +115,7 @@ jobs:
           path: dist
       - name: Install release tools from the lockfile
         run: |
-          npm ci --prefix .github/node --ignore-scripts --no-audit --no-fund --allow-remote=all
+          npm ci --prefix .github/node --ignore-scripts --no-audit --no-fund
           echo "$GITHUB_WORKSPACE/.github/node/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Publish release
         env:
