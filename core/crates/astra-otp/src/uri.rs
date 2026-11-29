@@ -310,5 +310,23 @@ fn is_valid_text(text: &str) -> bool {
     text.len() <= MAX_TEXT_LEN
         && text.trim() == text
         && !text.contains(':')
-        && !text.chars().any(char::is_control)
+        && !text
+            .chars()
+            .any(|character| character.is_control() || is_invisible(character))
+}
+
+fn is_invisible(character: char) -> bool {
+    matches!(
+        character,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{FEFF}'
+    )
 }

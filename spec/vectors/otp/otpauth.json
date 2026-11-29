@@ -155,6 +155,381 @@
       "error": "invalid_text"
     },
     {
+      "uri": "otpauth://totp/Example:ali%C2%ADce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+00AD"
+    },
+    {
+      "uri": "otpauth://totp/Ex%C2%ADample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+00AD"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%C2%ADample",
+      "error": "invalid_text",
+      "invisible": "U+00AD"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%D8%9Cce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+061C"
+    },
+    {
+      "uri": "otpauth://totp/Ex%D8%9Cample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+061C"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%D8%9Cample",
+      "error": "invalid_text",
+      "invisible": "U+061C"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E1%A0%8Ece?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+180E"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E1%A0%8Eample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+180E"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E1%A0%8Eample",
+      "error": "invalid_text",
+      "invisible": "U+180E"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%80%8Bce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+200B"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%80%8Bample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+200B"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%80%8Bample",
+      "error": "invalid_text",
+      "invisible": "U+200B"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%80%8Cce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+200C"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%80%8Cample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+200C"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%80%8Cample",
+      "error": "invalid_text",
+      "invisible": "U+200C"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%80%8Dce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+200D"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%80%8Dample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+200D"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%80%8Dample",
+      "error": "invalid_text",
+      "invisible": "U+200D"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%80%8Ece?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+200E"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%80%8Eample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+200E"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%80%8Eample",
+      "error": "invalid_text",
+      "invisible": "U+200E"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%80%8Fce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+200F"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%80%8Fample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+200F"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%80%8Fample",
+      "error": "invalid_text",
+      "invisible": "U+200F"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%80%AAce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+202A"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%80%AAample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+202A"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%80%AAample",
+      "error": "invalid_text",
+      "invisible": "U+202A"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%80%ABce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+202B"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%80%ABample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+202B"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%80%ABample",
+      "error": "invalid_text",
+      "invisible": "U+202B"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%80%ACce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+202C"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%80%ACample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+202C"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%80%ACample",
+      "error": "invalid_text",
+      "invisible": "U+202C"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%80%ADce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+202D"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%80%ADample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+202D"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%80%ADample",
+      "error": "invalid_text",
+      "invisible": "U+202D"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%80%AEce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+202E"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%80%AEample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+202E"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%80%AEample",
+      "error": "invalid_text",
+      "invisible": "U+202E"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%81%A0ce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2060"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%81%A0ample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2060"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%81%A0ample",
+      "error": "invalid_text",
+      "invisible": "U+2060"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%81%A1ce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2061"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%81%A1ample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2061"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%81%A1ample",
+      "error": "invalid_text",
+      "invisible": "U+2061"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%81%A2ce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2062"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%81%A2ample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2062"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%81%A2ample",
+      "error": "invalid_text",
+      "invisible": "U+2062"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%81%A3ce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2063"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%81%A3ample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2063"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%81%A3ample",
+      "error": "invalid_text",
+      "invisible": "U+2063"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%81%A4ce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2064"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%81%A4ample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2064"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%81%A4ample",
+      "error": "invalid_text",
+      "invisible": "U+2064"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%81%A6ce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2066"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%81%A6ample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2066"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%81%A6ample",
+      "error": "invalid_text",
+      "invisible": "U+2066"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%81%A7ce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2067"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%81%A7ample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2067"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%81%A7ample",
+      "error": "invalid_text",
+      "invisible": "U+2067"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%81%A8ce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2068"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%81%A8ample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2068"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%81%A8ample",
+      "error": "invalid_text",
+      "invisible": "U+2068"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%81%A9ce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2069"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%81%A9ample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2069"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%81%A9ample",
+      "error": "invalid_text",
+      "invisible": "U+2069"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%80%A8ce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2028"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%80%A8ample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2028"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%80%A8ample",
+      "error": "invalid_text",
+      "invisible": "U+2028"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%E2%80%A9ce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2029"
+    },
+    {
+      "uri": "otpauth://totp/Ex%E2%80%A9ample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+2029"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%E2%80%A9ample",
+      "error": "invalid_text",
+      "invisible": "U+2029"
+    },
+    {
+      "uri": "otpauth://totp/Example:ali%EF%BB%BFce?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+FEFF"
+    },
+    {
+      "uri": "otpauth://totp/Ex%EF%BB%BFample:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "error": "invalid_text",
+      "invisible": "U+FEFF"
+    },
+    {
+      "uri": "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ex%EF%BB%BFample",
+      "error": "invalid_text",
+      "invisible": "U+FEFF"
+    },
+    {
       "uri": "otpauth://totp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
       "error": "invalid_text"
     },

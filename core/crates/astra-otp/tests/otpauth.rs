@@ -101,7 +101,7 @@ fn errors_never_echo_the_input() {
 }
 
 fn text() -> impl Strategy<Value = String> {
-    "[^:\\p{Cc}]{1,64}".prop_filter("trimmed and within the limit", |text| {
+    "[^:\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]{1,64}".prop_filter("trimmed and within the limit", |text| {
         text.trim() == text && text.len() <= astra_otp::MAX_TEXT_LEN
     })
 }
