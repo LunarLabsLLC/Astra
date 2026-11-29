@@ -269,7 +269,7 @@ fn a_failed_create_leaves_no_keyring_item_and_no_file() {
 }
 
 #[test]
-fn the_recovery_key_stays_pending_until_the_person_confirms_saving_it() {
+fn the_recovery_key_waits_sealed_in_the_store_until_the_person_confirms_saving_it() {
     let fixture = fixture(true);
     fixture.desktop.create_vault(None).unwrap();
     let groups = fixture.desktop.take_recovery_key().unwrap().unwrap();
@@ -281,7 +281,19 @@ fn the_recovery_key_stays_pending_until_the_person_confirms_saving_it() {
         groups.join("-")
     );
     fixture.desktop.lock();
+    assert!(!fixture.desktop.is_unlocked());
     assert!(!fixture.desktop.status().unwrap().recovery_pending);
+    assert_eq!(fixture.desktop.take_recovery_key(), Err(UiError::Locked));
+    let restarted = Desktop::new(
+        fixture._dir.path().join("data"),
+        fixture._dir.path().join("config"),
+        Box::new(fixture.keystore.clone()),
+        Box::new(fixture.clipboard.clone()),
+    );
+    restarted.unlock(None).unwrap();
+    assert!(restarted.status().unwrap().recovery_pending);
+    assert_eq!(restarted.take_recovery_key().unwrap(), Some(groups.clone()));
+    restarted.lock();
     fixture.desktop.unlock(None).unwrap();
     assert!(fixture.desktop.status().unwrap().recovery_pending);
     assert_eq!(fixture.desktop.take_recovery_key().unwrap(), Some(groups));

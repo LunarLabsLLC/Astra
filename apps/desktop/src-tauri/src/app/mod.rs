@@ -56,7 +56,6 @@ pub struct Desktop {
     session: Mutex<Option<Session>>,
     creating: Mutex<()>,
     locks: AtomicU64,
-    pending_recovery: Mutex<Option<RecoveryKey>>,
     settings: Mutex<Settings>,
     activity: Mutex<Instant>,
 }
@@ -81,17 +80,22 @@ impl Desktop {
             session: Mutex::new(None),
             creating: Mutex::new(()),
             locks: AtomicU64::new(0),
-            pending_recovery: Mutex::new(None),
             activity: Mutex::new(Instant::now()),
         }
     }
 
     pub fn status(&self) -> Outcome<Status> {
-        let (unlocked, protection) = {
+        let (unlocked, protection, recovery_pending) = {
             let session = self.session();
             (
                 session.is_some(),
                 session.as_ref().map(|session| session.protection),
+                session.as_ref().is_some_and(|session| {
+                    session
+                        .store
+                        .pending_recovery_key()
+                        .is_ok_and(|pending| pending.is_some())
+                }),
             )
         };
         let exists = self.vault_path.exists();
@@ -110,7 +114,7 @@ impl Desktop {
             password: methods.is_some_and(|methods| methods.password),
             recovery_key: methods.is_some_and(|methods| methods.recovery_key),
             protection,
-            recovery_pending: unlocked && self.pending().is_some(),
+            recovery_pending,
         })
     }
 
@@ -168,17 +172,14 @@ impl Desktop {
             (store, Protection::PasswordOnly)
         };
         let recovery_key = RecoveryKey::generate().map_err(|_| UiError::Internal)?;
-        store.install_recovery_key(&recovery_key, false)?;
-        *self.pending() = Some(recovery_key);
+        store.install_pending_recovery_key(&recovery_key)?;
+        drop(recovery_key);
         self.install(store, protection, epoch)
     }
 
     pub fn take_recovery_key(&self) -> Outcome<Option<Vec<String>>> {
         self.with(|session| {
-            if session.store.recovery_key_displayed() {
-                return Ok(None);
-            }
-            Ok(self.pending().as_ref().map(|recovery_key| {
+            Ok(session.store.pending_recovery_key()?.map(|recovery_key| {
                 recovery_key
                     .encode()
                     .split('-')
@@ -190,9 +191,11 @@ impl Desktop {
 
     pub fn copy_recovery_key(&self) -> Outcome<u32> {
         let clear_after = self.settings().clear_after;
-        self.with(|_| {
-            let pending = self.pending();
-            let recovery_key = pending.as_ref().ok_or(UiError::NotFound)?;
+        self.with(|session| {
+            let recovery_key = session
+                .store
+                .pending_recovery_key()?
+                .ok_or(UiError::NotFound)?;
             self.clipboard
                 .copy_secret(recovery_key.encode(), clear_after);
             Ok(clear_after)
@@ -202,9 +205,10 @@ impl Desktop {
     pub fn finish_recovery_key(&self, saved: bool) -> Outcome<()> {
         self.with(|session| {
             if saved {
-                session.store.mark_recovery_key_displayed()?;
+                session.store.confirm_recovery_key()?;
+            } else {
+                session.store.discard_pending_recovery_key()?;
             }
-            *self.pending() = None;
             Ok(())
         })
     }
@@ -351,12 +355,6 @@ impl Desktop {
         std::fs::write(&temporary, binding)
             .and_then(|()| std::fs::rename(&temporary, &self.binding_path))
             .map_err(|_| UiError::Storage)
-    }
-
-    fn pending(&self) -> MutexGuard<'_, Option<RecoveryKey>> {
-        self.pending_recovery
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn lock(&self) -> bool {
