@@ -353,8 +353,17 @@ impl VaultStore {
 
     fn has_stale_fallback(&self) -> bool {
         self.account.fallback.is_some_and(|fallback| {
-            fallback != self.device && self.registry.active(fallback).is_some()
+            fallback != self.device
+                && self.registry.active(fallback).is_some()
+                && self.retires_itself(&self.registry, fallback, self.device)
         })
+    }
+
+    fn retires_itself(&self, registry: &Registry, old: DeviceId, new: DeviceId) -> bool {
+        registry.is_legacy_device(old)
+            || registry.added(new).is_some_and(|since| {
+                quiet_since(&self.connection, registry, old, since).unwrap_or(false)
+            })
     }
 
     fn needs_identity_upgrade(&self) -> bool {
@@ -437,7 +446,11 @@ impl VaultStore {
         ]
         .into_iter()
         .flatten()
-        .filter(|old| *old != self.device && registry.active(*old).is_some())
+        .filter(|old| {
+            *old != self.device
+                && registry.active(*old).is_some()
+                && self.retires_itself(registry, *old, self.device)
+        })
         .collect();
         for old in stale {
             changes.push(Change::Registry(registry.append(
@@ -471,7 +484,7 @@ impl VaultStore {
                 last: final_counters(&self.vaults, self.device),
             },
             Signer::Device(fresh.device),
-            &[&fresh.signer],
+            &[&fresh.signer, &self.signer],
         )?));
         Ok((Some(fresh), changes))
     }
@@ -1681,6 +1694,13 @@ impl VaultStore {
         if !registry.within_cap() {
             return Err(VaultError::TooLarge);
         }
+        for (old, since) in registry.superseded() {
+            if self.registry.superseded().get(old) != Some(since)
+                && !quiet_since(&tx, &registry, *old, *since)?
+            {
+                return Err(VaultError::InvalidField);
+            }
+        }
         let first = if self.account_slot.is_some() {
             next_position(self.account.registry.0)?
         } else {
@@ -2204,6 +2224,23 @@ fn final_counters(
                 .map(|counter| (*vault, *counter))
         })
         .collect()
+}
+
+fn quiet_since(
+    connection: &Connection,
+    registry: &Registry,
+    old: DeviceId,
+    since: u64,
+) -> Result<bool, VaultError> {
+    for vault in registry.vaults().keys() {
+        for bytes in db::commits(connection, *vault)? {
+            let header = Commit::from_cbor(&bytes)?.header().clone();
+            if header.device == old && header.registry.0 >= since {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 fn check_account(registry: &Registry, account: &AccountState) -> Result<(), VaultError> {
@@ -2827,9 +2864,98 @@ mod tests {
         drop(recovered);
         let store = unlock_with_password(&fixture.path);
         assert_eq!(store.device, genesis);
-        assert!(store.registry.active(session).is_none());
+        assert!(store.registry.active(session).is_some());
         assert!(store.registry.active(paired).is_some());
-        assert_eq!(store.registry.active_devices().count(), 2);
+        assert_eq!(store.registry.active_devices().count(), 3);
+        drop(store);
+        let before = std::fs::read(&fixture.path).unwrap();
+        drop(unlock_with_password(&fixture.path));
+        assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
+        let recovered =
+            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+        let quiet = recovered.device;
+        drop(recovered);
+        let mut recovered =
+            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+        recovered.create_vault("Quiet").unwrap();
+        assert!(recovered.registry.active(session).is_none());
+        assert!(recovered.registry.active(quiet).is_none());
+        assert!(recovered.registry.active(genesis).is_some());
+    }
+
+    fn paired_device(store: &mut VaultStore) -> (DeviceId, SigningKey) {
+        let device = DeviceId(crate::envelope::random_id().unwrap());
+        let key = SigningKey::generate().unwrap();
+        let mut registry = store.registry.clone();
+        let entry = registry
+            .append(
+                EntryKind::AddDevice {
+                    device,
+                    key: key.verifying_key(),
+                    encryption: public_of(&SymmetricKey::generate().unwrap()),
+                    via: Via::Pairing,
+                },
+                Signer::Device(store.device),
+                &[&store.signer],
+            )
+            .unwrap();
+        store.apply(vec![Change::Registry(entry)]).unwrap();
+        (device, key)
+    }
+
+    fn replace(store: &VaultStore, new: (DeviceId, &SigningKey), cosign: bool) -> Vec<u8> {
+        let mut signers = vec![new.1];
+        if cosign {
+            signers.push(&store.signer);
+        }
+        store
+            .registry
+            .clone()
+            .append(
+                EntryKind::ReplaceDevice {
+                    old: store.device,
+                    new: new.0,
+                    last: final_counters(&store.vaults, store.device),
+                },
+                Signer::Device(new.0),
+                &signers,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_device_cannot_retire_another_device_that_wrote_after_it_joined() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let (other, other_key) = paired_device(&mut store);
+        store.create_vault("Still in use").unwrap();
+        let takeover = replace(&store, (other, &other_key), false);
+        assert_eq!(
+            store.apply(vec![Change::Registry(takeover)]).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert!(store.registry.active(store.device).is_some());
+        let consented = replace(&store, (other, &other_key), true);
+        let retired = store.device;
+        store.apply(vec![Change::Registry(consented)]).unwrap();
+        assert!(store.registry.active(retired).is_none());
+        assert!(store.registry.superseded().is_empty());
+    }
+
+    #[test]
+    fn a_device_that_never_wrote_after_the_new_one_joined_can_be_replaced() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        store.create_vault("Before").unwrap();
+        let (other, other_key) = paired_device(&mut store);
+        let retired = store.device;
+        let entry = replace(&store, (other, &other_key), false);
+        store.apply(vec![Change::Registry(entry)]).unwrap();
+        assert!(store.registry.active(retired).is_none());
+        assert_eq!(
+            store.registry.superseded().get(&retired),
+            store.registry.added(other).as_ref()
+        );
     }
 
     #[test]

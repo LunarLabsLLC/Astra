@@ -115,7 +115,7 @@ def check_registry():
     vectors = load("registry.json")
     keys = vectors["keys"]
     account = bytes([0x0A] * 16)
-    first, second, third = (bytes([byte] * 16) for byte in (0x11, 0x22, 0x33))
+    first, second, third, fourth = (bytes([byte] * 16) for byte in (0x11, 0x22, 0x33, 0x44))
     personal, work = bytes([0xA0] * 16), bytes([0xA1] * 16)
     recovery_id = unhex(keys["recovery"]["recovery_id_hex"])
 
@@ -167,6 +167,17 @@ def check_registry():
         }),
         ("vault-delete", 2, "vault-delete", device(second), {"vault": work}),
         ("set-recovery to none", 2, "set-recovery", device(second), {}),
+        ("add-device for a rotated identity", 2, "add-device", device(second), {
+            "device": fourth,
+            "dek_pub": dek("fourth"),
+            "dsk_pub": public("fourth"),
+            "via": "password-credential",
+        }),
+        ("replace-device co-signed by the old device", 2, "replace-device", device(fourth), {
+            "old": second,
+            "new": fourth,
+            "final": [{"vault": personal, "counter": 2}],
+        }),
     ]
     legacy = [
         ("version 1 genesis without an encryption key", 1, "genesis", device(first), {
@@ -198,6 +209,7 @@ def check_registry():
             "final": [],
         }),
     ]
+    cosigned = {"genesis with a recovery key", "replace-device co-signed by the old device"}
     for label, rows, stored in (
         ("registry", chain, vectors["entries"]),
         ("legacy registry", legacy, vectors["legacy_entries"]),
@@ -216,6 +228,7 @@ def check_registry():
                 "account": account,
             })
             sigs = [unhex(signature) for signature in entry["signatures_hex"]]
+            expect(f"{label}: {name}: signature count", len(sigs), 2 if name in cosigned else 1)
             expect(f"{label}: {name}: name", entry["name"], name)
             expect(f"{label}: {name}: version", entry["v"], version)
             expect(f"{label}: {name}: body", body, unhex(entry["body_hex"]))
