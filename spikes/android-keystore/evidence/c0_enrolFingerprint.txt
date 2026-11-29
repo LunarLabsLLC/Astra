@@ -1,0 +1,13 @@
+# c0_enrolFingerprint
+23:40:54.868 enrolment screen: 11:40 | Re-enter your PIN | Enter your PIN to continue
+23:40:56.504 enrolment screen: 11:40 | Set up your fingerprint | Use your fingerprint to unlock your device or verify it’s you, like when you sign in to apps or approve a purchase | How it works | Fingerprint Unlock creates a unique model of your fingerprint to verify it’s you. To create this fingerprint model during setup, you will take images of your fingerprint from different positions. | When you use Pixel Imprint, images are used to update your fingerprint model. Images used to create your fingerprint model are never stored, but the fingerprint model is stored securely on your phone and never leaves the phone. All processing occurs securely on your phone. | MORE
+23:40:58.090 enrolment screen: 11:40 | How it works | Fingerprint Unlock creates a unique model of your fingerprint to verify it’s you. To create this fingerprint model during setup, you will take images of your fingerprint from different positions. | When you use Pixel Imprint, images are used to update your fingerprint model. Images used to create your fingerprint model are never stored, but the fingerprint model is stored securely on your phone and never leaves the phone. All processing occurs securely on your phone. | You’re in control | You can delete your fingerprint images and model, or turn off Fingerprint Unlock at any time in Settings. Fingerprint images and models are stored on the phone until you delete them. | Keep in mind | Your phone can be unlocked when you don’t intend to, like if someone holds it up to your finger. | NOT NOW | I AGREE
+23:41:00.687 enrolment screen: 11:40 | Lift, then touch again | Put your finger on the sensor and lift after you feel a vibration | DO IT LATER
+23:41:02.217 enrolment screen: 11:41 | Lift, then touch again | Keep lifting your finger to add the different parts of your fingerprint | DO IT LATER
+23:41:04.460 enrolment screen: 11:41 | Fingerprint added | Now you can use your fingerprint to unlock your phone or verify it’s you, like when you sign in to apps or approve a purchase | ADD ANOTHER | DONE
+23:41:04.508 fingerprint enrolment: canAuthenticate(strong) before=11 after=0
+
+OK (1 test)
+
+# host steps
+adb emu finger touch 1 / finger remove, every 2 s while the phase ran

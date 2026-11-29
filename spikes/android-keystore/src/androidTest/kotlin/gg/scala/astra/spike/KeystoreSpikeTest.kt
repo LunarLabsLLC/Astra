@@ -253,8 +253,18 @@ class KeystoreSpikeTest {
     fun c2_afterSecondFingerprint() {
         Probe.environment()
         keysAfterChange("after second fingerprint")
-        listOf("biometric-only-2", "per-use-2").forEach { alias ->
-            probe("$alias after second fingerprint, init") { initEncrypt(alias) }
+        ActivityScenario.launch(ProbeActivity::class.java).use { scenario ->
+            val prompts = mapOf(DEVICE_CREDENTIAL to Prompt(scenario), BIOMETRIC_STRONG to Prompt(scenario) {})
+            listOf(
+                "per-use-2" to DEVICE_CREDENTIAL,
+                "per-use-2" to BIOMETRIC_STRONG,
+                "biometric-only-2" to BIOMETRIC_STRONG,
+            ).forEach { (alias, authenticators) ->
+                probe("$alias after second fingerprint, prompt $authenticators") {
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, Keystore.secretKey(alias)) }
+                    "prompt=${prompts.getValue(authenticators).authenticate(authenticators, cipher)} doFinal=${cipher.doFinal(ByteArray(32)).size}"
+                }
+            }
         }
     }
 
