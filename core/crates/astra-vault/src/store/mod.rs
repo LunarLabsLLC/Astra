@@ -114,24 +114,27 @@ impl VaultStore {
         let device = DeviceId(crate::envelope::random_id()?);
         let personal = VaultId(crate::envelope::random_id()?);
         let signer = SigningKey::generate()?;
-        let argon2 = match protection {
-            Protection::Device(device_key) => {
-                db::put_slot(
-                    &connection,
+        let (slot, argon2) = match protection {
+            Protection::Device(device_key) => (
+                Change::Slot(
                     DEVICE_SLOT,
-                    &wrap_with_device(device_key, &WrapContext::UserKeyByDevice.aad(), &user_key)?,
-                )?;
-                Argon2Profile::Constrained
-            }
-            Protection::Password(password, profile) => {
-                let slot =
-                    PasswordSlot::seal(password, profile, PasswordTarget::UserKey, &user_key)?;
-                db::put_slot(&connection, PASSWORD_SLOT, &slot.to_cbor())?;
-                profile
-            }
+                    wrap_with_device(device_key, &WrapContext::UserKeyByDevice.aad(), &user_key)?,
+                ),
+                Argon2Profile::Constrained,
+            ),
+            Protection::Password(password, profile) => (
+                Change::Slot(
+                    PASSWORD_SLOT,
+                    PasswordSlot::seal(password, profile, PasswordTarget::UserKey, &user_key)?
+                        .to_cbor(),
+                ),
+                profile,
+            ),
         };
-        let identity = Identity::seal(&user_key, device, personal, &signer)?;
-        db::put_slot(&connection, IDENTITY_SLOT, &identity)?;
+        let identity = Change::Slot(
+            IDENTITY_SLOT,
+            Identity::seal(&user_key, device, personal, &signer)?,
+        );
         let mut store = Self {
             connection,
             user_key,
@@ -142,10 +145,14 @@ impl VaultStore {
             argon2,
             vaults: BTreeMap::new(),
         };
-        store.apply(vec![Change::Vault(
-            personal,
-            Vault::new(VaultKind::Personal, PERSONAL_NAME.to_owned(), 0)?,
-        )])?;
+        store.apply(vec![
+            slot,
+            identity,
+            Change::Vault(
+                personal,
+                Vault::new(VaultKind::Personal, PERSONAL_NAME.to_owned(), 0)?,
+            ),
+        ])?;
         Ok(store)
     }
 
