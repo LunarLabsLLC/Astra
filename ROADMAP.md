@@ -1,6 +1,6 @@
 # Roadmap
 
-Astra is in phase 2. The Rust core in `core/` is in progress. There is no app, vault storage, sync or release, so every item below except that core is a plan. Phases and priorities come from the product requirements draft (v0.1) and are proposals until a maintainer approves them. No dates are set.
+Astra is in phase 2. The Rust core in `core/` is in progress and has one-time codes, `otpauth://` parsing, crypto wrappers and an encrypted local vault store with backups and restore. There is no app, no platform keystore integration, no sync and no release, so every item below except that core is a plan. Phases and priorities come from the product requirements draft (v0.1) and are proposals until a maintainer approves them. No dates are set.
 
 Phases are build stages. A release is cut only when the phase 6 gate passes.
 
@@ -38,7 +38,7 @@ Each of these needs a maintainer before it binds.
 
 | Decision | State | Needed by |
 | --- | --- | --- |
-| Technology stack (ADR 0001) | Accepted 2026-11-28. Five spikes still gate it; a failed spike reopens that choice: the iOS extension, the Android credential provider, the Windows plugin authenticator, the Linux desktop app on Wayland and X11, and reproducible core builds | Recorded in phase 0, approved by the end of phase 2 |
+| Technology stack (ADR 0001) | Accepted 2026-11-28. The Linux desktop spike passed on 2026-11-28 and Tauri 2 is kept for Linux ([`spikes/linux-desktop/RESULT.md`](spikes/linux-desktop/RESULT.md)). Four spikes still gate it; a failed spike reopens that choice: the iOS extension, the Android credential provider, the Windows plugin authenticator, and reproducible core builds | Recorded in phase 0, approved by the end of phase 2 |
 | Cryptography (ADR 0002) | Accepted 2026-11-28: RustCrypto and dalek primary, libsodium fallback for unaudited crates. An external cryptography review before 1.0 | Approval and an external cryptography review before any release (ADR 0002). Library review is phase 2 scope |
 | Visual identity | Approved by the maintainer. Phase 1 design is nearly done, and the Phase 3 screens are designed | Done |
 | iOS background push against SLF-05 | Decided 2026-11-28: operator opt-in exception to SLF-05, off by default; default self-hosted installs show requests when the app opens | Done |
