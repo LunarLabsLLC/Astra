@@ -48,6 +48,8 @@ pub enum VaultError {
     Damaged,
     #[error("the vault store changed after the restore preview")]
     PreviewOutdated,
+    #[error("this action needs a verified credential")]
+    CredentialRequired,
     #[error("the entry is not counter based")]
     NotCounterBased,
     #[error(transparent)]

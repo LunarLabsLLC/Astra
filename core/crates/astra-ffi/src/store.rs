@@ -539,21 +539,31 @@ impl AstraStore {
         })
     }
 
-    pub fn create_backup(&self, protection: BackupProtection) -> Result<Vec<u8>, AstraError> {
+    pub fn create_backup(
+        &self,
+        protection: BackupProtection,
+        credential: Option<Credential>,
+    ) -> Result<Vec<u8>, AstraError> {
         self.with_released(|session| {
-            Ok(match protection {
-                BackupProtection::RecoveryKey => session
-                    .store
-                    .create_backup(astra_vault::BackupProtection::RecoveryKey)?,
-                BackupProtection::Password { password } => session
-                    .store
-                    .create_backup(astra_vault::BackupProtection::Password(password.bytes()))?,
-                BackupProtection::RecoveryKeyAndPassword { password } => {
-                    session.store.create_backup(
-                        astra_vault::BackupProtection::RecoveryKeyAndPassword(password.bytes()),
-                    )?
+            let protection = match &protection {
+                BackupProtection::RecoveryKey => astra_vault::BackupProtection::RecoveryKey,
+                BackupProtection::Password { password } => {
+                    astra_vault::BackupProtection::Password(password.bytes())
                 }
-            })
+                BackupProtection::RecoveryKeyAndPassword { password } => {
+                    astra_vault::BackupProtection::RecoveryKeyAndPassword(password.bytes())
+                }
+            };
+            match credential {
+                Some(credential) => {
+                    require_hardware(session, &credential)?;
+                    Ok(with_credential(credential, |unlock| {
+                        session.store.create_backup(protection, Some(unlock))
+                    })?
+                    .0)
+                }
+                None => Ok(session.store.create_backup(protection, None)?),
+            }
         })
     }
 
@@ -893,13 +903,18 @@ fn with_credential<T>(
 }
 
 fn reauthenticate(session: &Session, credential: Credential) -> Result<(), AstraError> {
-    if let Credential::Device { key } = &credential
+    require_hardware(session, &credential)?;
+    with_credential(credential, |unlock| session.store.reauthenticate(unlock)).map(|_| ())
+}
+
+fn require_hardware(session: &Session, credential: &Credential) -> Result<(), AstraError> {
+    if let Credential::Device { key } = credential
         && (!session.protection.is_some_and(ProtectionLevel::is_hardware)
             || !PlatformKey::new(key).protection_level().is_hardware())
     {
         return Err(AstraError::CredentialTooWeak);
     }
-    with_credential(credential, |unlock| session.store.reauthenticate(unlock)).map(|_| ())
+    Ok(())
 }
 
 fn device_error(platform: &PlatformKey<'_>, error: VaultError) -> AstraError {

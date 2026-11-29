@@ -415,6 +415,117 @@ fn a_software_keyring_or_keychain_device_key_cannot_confirm_export_or_replacemen
 }
 
 #[test]
+fn a_password_backup_needs_the_same_credential_as_export() {
+    let chosen = || BackupProtection::Password {
+        password: b"chosen by whoever holds the phone".to_vec().into(),
+    };
+    let both = || BackupProtection::RecoveryKeyAndPassword {
+        password: b"chosen by whoever holds the phone".to_vec().into(),
+    };
+    for level in [
+        ProtectionLevel::Software,
+        ProtectionLevel::Keyring,
+        ProtectionLevel::Keychain,
+    ] {
+        let directory = TempDir::new();
+        let store = directory.store("vault.sqlite");
+        let key = TestKey::new(Ok(level));
+        let recovery_key = create(&store, new_device(&key));
+        let personal = store.vaults().unwrap()[0].id.clone();
+        let entry = added(
+            store
+                .add_from_uri(personal.clone(), uri("GitHub", "luna"), false)
+                .unwrap(),
+        );
+        assert_eq!(
+            store
+                .export_entry_uri_confirmed(personal.clone(), entry.clone(), device(&key))
+                .err(),
+            Some(AstraError::CredentialTooWeak)
+        );
+        for protection in [chosen, both] {
+            assert_eq!(
+                store.create_backup(protection(), None).err(),
+                Some(AstraError::CredentialTooWeak)
+            );
+            assert_eq!(
+                store.create_backup(protection(), Some(device(&key))).err(),
+                Some(AstraError::CredentialTooWeak)
+            );
+            let backup = store
+                .create_backup(
+                    protection(),
+                    Some(Credential::RecoveryKey {
+                        recovery_key: recovery_key.grouped().into_bytes().into(),
+                    }),
+                )
+                .unwrap();
+            assert!(inspect_backup(backup).unwrap().password);
+        }
+        assert!(
+            store
+                .create_backup(BackupProtection::RecoveryKey, None)
+                .is_ok()
+        );
+    }
+
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let recovery_key = create(&store, new_device(&key));
+    assert_eq!(
+        store.create_backup(chosen(), None).err(),
+        Some(AstraError::CredentialTooWeak)
+    );
+    assert_eq!(
+        store
+            .create_backup(
+                chosen(),
+                Some(device(&TestKey::new(Ok(ProtectionLevel::Tee))))
+            )
+            .err(),
+        Some(AstraError::DeviceKey {
+            reason: DeviceKeyError::Invalidated
+        })
+    );
+    assert!(store.create_backup(chosen(), Some(device(&key))).is_ok());
+    store.lock();
+    store
+        .unlock(Credential::RecoveryKey {
+            recovery_key: recovery_key.grouped().into_bytes().into(),
+        })
+        .unwrap();
+    assert_eq!(store.device_protection().unwrap(), None);
+    assert_eq!(
+        store.create_backup(both(), Some(device(&key))).err(),
+        Some(AstraError::CredentialTooWeak)
+    );
+    store
+        .set_master_password(
+            Credential::RecoveryKey {
+                recovery_key: recovery_key.grouped().into_bytes().into(),
+            },
+            b"the real master password".to_vec().into(),
+            PasswordProfile::Constrained,
+        )
+        .unwrap();
+    assert_eq!(
+        store.create_backup(chosen(), None).err(),
+        Some(AstraError::WrongCredential)
+    );
+    assert!(
+        store
+            .create_backup(
+                BackupProtection::Password {
+                    password: b"the real master password".to_vec().into(),
+                },
+                None,
+            )
+            .is_ok()
+    );
+}
+
+#[test]
 fn replacing_the_recovery_key_is_two_phase() {
     let directory = TempDir::new();
     let store = directory.store("vault.sqlite");
@@ -604,9 +715,14 @@ fn backups_restore_into_a_new_store() {
             .unwrap(),
     );
     let backup = store
-        .create_backup(BackupProtection::RecoveryKeyAndPassword {
-            password: b"backup password".to_vec().into(),
-        })
+        .create_backup(
+            BackupProtection::RecoveryKeyAndPassword {
+                password: b"backup password".to_vec().into(),
+            },
+            Some(Credential::RecoveryKey {
+                recovery_key: recovery_key.grouped().into_bytes().into(),
+            }),
+        )
         .unwrap();
     let info = inspect_backup(backup.clone()).unwrap();
     assert!(info.recovery_key && info.password);
@@ -1315,9 +1431,12 @@ fn weak_passwords_are_refused_and_rated_without_leaving_the_core() {
     store.create(new_device(&key)).unwrap();
     assert_eq!(
         store
-            .create_backup(BackupProtection::Password {
-                password: b"short".to_vec().into(),
-            })
+            .create_backup(
+                BackupProtection::Password {
+                    password: b"short".to_vec().into(),
+                },
+                Some(device(&key)),
+            )
             .err(),
         Some(AstraError::PasswordTooWeak)
     );
@@ -1370,16 +1489,22 @@ fn setting_a_master_password_needs_a_verified_credential() {
     );
     assert_eq!(
         store
-            .create_backup(BackupProtection::Password {
-                password: b"another strong password".to_vec().into(),
-            })
+            .create_backup(
+                BackupProtection::Password {
+                    password: b"another strong password".to_vec().into(),
+                },
+                None,
+            )
             .err(),
         Some(AstraError::WrongCredential)
     );
     store
-        .create_backup(BackupProtection::Password {
-            password: password(),
-        })
+        .create_backup(
+            BackupProtection::Password {
+                password: password(),
+            },
+            None,
+        )
         .unwrap();
     store.lock();
     store
@@ -1504,7 +1629,9 @@ fn a_damaged_backup_is_reported_apart_from_a_wrong_key() {
             .add_from_uri(personal, uri("GitHub", "luna"), false)
             .unwrap(),
     );
-    let backup = store.create_backup(BackupProtection::RecoveryKey).unwrap();
+    let backup = store
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
     let right = || BackupCredential::RecoveryKey {
         recovery_key: recovery_key.grouped().into_bytes().into(),
     };
@@ -1580,7 +1707,9 @@ fn a_failed_preview_clears_the_pending_ticket() {
             .add_from_uri(personal, uri("GitHub", "luna"), false)
             .unwrap(),
     );
-    let backup = store.create_backup(BackupProtection::RecoveryKey).unwrap();
+    let backup = store
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
     let preview = store
         .preview_restore(
             backup.clone(),

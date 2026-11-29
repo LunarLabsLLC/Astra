@@ -336,7 +336,11 @@ impl BackupVault {
 }
 
 impl VaultStore {
-    pub fn create_backup(&self, protection: BackupProtection<'_>) -> Result<Vec<u8>, VaultError> {
+    pub fn create_backup(
+        &self,
+        protection: BackupProtection<'_>,
+        credential: Option<Unlock<'_>>,
+    ) -> Result<Vec<u8>, VaultError> {
         let recovery = match protection {
             BackupProtection::Password(_) => None,
             BackupProtection::RecoveryKey | BackupProtection::RecoveryKeyAndPassword(_) => {
@@ -348,11 +352,17 @@ impl VaultStore {
             BackupProtection::Password(password)
             | BackupProtection::RecoveryKeyAndPassword(password) => Some(password),
         };
+        let verified = credential.is_some();
+        if let Some(credential) = credential {
+            self.reauthenticate(credential)?;
+        }
         if let Some(password) = password {
             if self.has_master_password()? {
                 self.reauthenticate(Unlock::Password(password))?;
-            } else {
+            } else if verified {
                 crate::keys::require_strength(password)?;
+            } else {
+                return Err(VaultError::CredentialRequired);
             }
         }
         let contents = self.backup_contents()?;
@@ -805,7 +815,7 @@ mod tests {
             .unwrap();
         let backup = BackupFile::from_bytes(
             &store
-                .create_backup(BackupProtection::Password(b"plain test password"))
+                .create_backup(BackupProtection::Password(b"plain test password"), None)
                 .unwrap(),
         )
         .unwrap();
@@ -963,7 +973,9 @@ mod restore_tests {
         source.set_favourite(client, items[3].1, true).unwrap();
         source.reorder_entry(personal, items[1].1, 0).unwrap();
         let recovery_key = source.create_recovery_key().unwrap();
-        let bytes = source.create_backup(BackupProtection::RecoveryKey).unwrap();
+        let bytes = source
+            .create_backup(BackupProtection::RecoveryKey, None)
+            .unwrap();
         let expected = snapshot(&source, personal);
 
         let mut target = VaultStore::create(

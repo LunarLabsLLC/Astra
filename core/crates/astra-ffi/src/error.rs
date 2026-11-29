@@ -65,6 +65,7 @@ impl From<VaultError> for AstraError {
             VaultError::Downgrade | VaultError::Rollback | VaultError::UnknownSigner => {
                 Self::Tampered
             }
+            VaultError::CredentialRequired => Self::CredentialTooWeak,
             VaultError::NotFound => Self::NotFound,
             VaultError::PersonalVault
             | VaultError::OrganisationVault

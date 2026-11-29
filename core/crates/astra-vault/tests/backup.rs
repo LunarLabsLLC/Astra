@@ -67,7 +67,10 @@ fn a_wrong_password_restores_nothing() {
     let device_key = MemoryDeviceKey::new();
     let source = populated(&directory, &device_key);
     let bytes = source
-        .create_backup(BackupProtection::Password(b"backup password"))
+        .create_backup(
+            BackupProtection::Password(b"backup password"),
+            Some(Unlock::Device(&device_key)),
+        )
         .unwrap();
     let backup = BackupFile::from_bytes(&bytes).unwrap();
     assert!(backup.has_password_slot() && !backup.has_recovery_slot());
@@ -91,7 +94,9 @@ fn restoring_twice_adds_nothing_the_second_time() {
     let device_key = MemoryDeviceKey::new();
     let mut source = populated(&directory, &device_key);
     let recovery_key = source.create_recovery_key().unwrap();
-    let bytes = source.create_backup(BackupProtection::RecoveryKey).unwrap();
+    let bytes = source
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
     let contents = BackupFile::from_bytes(&bytes)
         .unwrap()
         .open(BackupUnlock::RecoveryKey(&recovery_key))
@@ -122,7 +127,10 @@ fn a_seed_swap_in_a_backup_is_flagged_and_not_added() {
     let device_key = MemoryDeviceKey::new();
     let source = populated(&directory, &device_key);
     let bytes = source
-        .create_backup(BackupProtection::Password(b"backup password"))
+        .create_backup(
+            BackupProtection::Password(b"backup password"),
+            Some(Unlock::Device(&device_key)),
+        )
         .unwrap();
     let contents = BackupFile::from_bytes(&bytes)
         .unwrap()
@@ -151,12 +159,17 @@ fn recovery_protection_needs_a_recovery_key_and_backups_hold_no_plaintext() {
     let device_key = MemoryDeviceKey::new();
     let mut source = populated(&directory, &device_key);
     assert_eq!(
-        source.create_backup(BackupProtection::RecoveryKey).err(),
+        source
+            .create_backup(BackupProtection::RecoveryKey, None)
+            .err(),
         Some(VaultError::NoRecoveryKey)
     );
     source.create_recovery_key().unwrap();
     let bytes = source
-        .create_backup(BackupProtection::RecoveryKeyAndPassword(b"backup password"))
+        .create_backup(
+            BackupProtection::RecoveryKeyAndPassword(b"backup password"),
+            Some(Unlock::Device(&device_key)),
+        )
         .unwrap();
     let backup = BackupFile::from_bytes(&bytes).unwrap();
     assert!(backup.has_password_slot() && backup.has_recovery_slot());
@@ -183,7 +196,7 @@ fn recovery_protection_needs_a_recovery_key_and_backups_hold_no_plaintext() {
     .unwrap();
     assert!(
         master
-            .create_backup(BackupProtection::Password(b"master password"))
+            .create_backup(BackupProtection::Password(b"master password"), None,)
             .is_ok()
     );
 }
@@ -202,7 +215,10 @@ fn a_preview_writes_nothing_and_names_every_account() {
     let source = populated(&directory, &device_key);
     let contents = open_with_password(
         &source
-            .create_backup(BackupProtection::Password(b"backup password"))
+            .create_backup(
+                BackupProtection::Password(b"backup password"),
+                Some(Unlock::Device(&device_key)),
+            )
             .unwrap(),
         b"backup password",
     );
@@ -282,7 +298,10 @@ fn a_preview_is_refused_once_the_store_changed() {
     let source = populated(&directory, &device_key);
     let contents = open_with_password(
         &source
-            .create_backup(BackupProtection::Password(b"backup password"))
+            .create_backup(
+                BackupProtection::Password(b"backup password"),
+                Some(Unlock::Device(&device_key)),
+            )
             .unwrap(),
         b"backup password",
     );
@@ -322,9 +341,10 @@ fn a_backup_sealed_with_both_secrets_opens_with_each() {
         .set_master_password(b"long master password", Argon2Profile::Constrained)
         .unwrap();
     let bytes = source
-        .create_backup(BackupProtection::RecoveryKeyAndPassword(
-            b"long master password",
-        ))
+        .create_backup(
+            BackupProtection::RecoveryKeyAndPassword(b"long master password"),
+            None,
+        )
         .unwrap();
     let backup = BackupFile::from_bytes(&bytes).unwrap();
     for unlock in [
@@ -346,16 +366,48 @@ fn a_backup_password_is_checked_before_anything_is_sealed() {
     let directory = TempDir::new();
     let device_key = MemoryDeviceKey::new();
     let mut source = populated(&directory, &device_key);
-    source.create_recovery_key().unwrap();
+    let recovery_key = source.create_recovery_key().unwrap();
+    for protection in [
+        BackupProtection::Password(b"chosen by whoever holds it"),
+        BackupProtection::RecoveryKeyAndPassword(b"chosen by whoever holds it"),
+    ] {
+        assert_eq!(
+            source.create_backup(protection, None).err(),
+            Some(VaultError::CredentialRequired)
+        );
+    }
     assert_eq!(
         source
-            .create_backup(BackupProtection::Password(b"fourteen chars"))
+            .create_backup(
+                BackupProtection::Password(b"chosen by whoever holds it"),
+                Some(Unlock::Device(&MemoryDeviceKey::new())),
+            )
+            .err(),
+        Some(VaultError::Crypto(astra_crypto::CryptoError::Decrypt))
+    );
+    assert!(
+        source
+            .create_backup(
+                BackupProtection::Password(b"chosen by whoever holds it"),
+                Some(Unlock::RecoveryKey(&recovery_key)),
+            )
+            .is_ok()
+    );
+    assert_eq!(
+        source
+            .create_backup(
+                BackupProtection::Password(b"fourteen chars"),
+                Some(Unlock::Device(&device_key)),
+            )
             .err(),
         Some(VaultError::WeakPassword)
     );
     assert_eq!(
         source
-            .create_backup(BackupProtection::RecoveryKeyAndPassword(b"short"))
+            .create_backup(
+                BackupProtection::RecoveryKeyAndPassword(b"short"),
+                Some(Unlock::Device(&device_key)),
+            )
             .err(),
         Some(VaultError::WeakPassword)
     );
@@ -365,21 +417,28 @@ fn a_backup_password_is_checked_before_anything_is_sealed() {
     let wrong = Some(VaultError::Crypto(astra_crypto::CryptoError::Decrypt));
     assert_eq!(
         source
-            .create_backup(BackupProtection::Password(b"long master passwore"))
+            .create_backup(
+                BackupProtection::Password(b"long master passwore"),
+                Some(Unlock::Device(&device_key)),
+            )
             .err(),
         wrong
     );
     assert_eq!(
         source
-            .create_backup(BackupProtection::RecoveryKeyAndPassword(
-                b"a different strong password"
-            ))
+            .create_backup(
+                BackupProtection::RecoveryKeyAndPassword(b"a different strong password"),
+                Some(Unlock::Device(&device_key)),
+            )
             .err(),
         wrong
     );
     assert!(
         source
-            .create_backup(BackupProtection::Password(b"long master password"))
+            .create_backup(
+                BackupProtection::Password(b"long master password"),
+                Some(Unlock::Device(&device_key)),
+            )
             .is_ok()
     );
 }
@@ -390,7 +449,9 @@ fn a_damaged_backup_is_told_apart_from_a_wrong_secret() {
     let device_key = MemoryDeviceKey::new();
     let mut source = populated(&directory, &device_key);
     let recovery_key = source.create_recovery_key().unwrap();
-    let bytes = source.create_backup(BackupProtection::RecoveryKey).unwrap();
+    let bytes = source
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
     let backup = BackupFile::from_bytes(&bytes).unwrap();
     let other = astra_crypto::RecoveryKey::generate().unwrap();
     assert_eq!(
@@ -440,7 +501,10 @@ fn a_pair_kept_on_purpose_restores_as_a_pair() {
     );
     let contents = open_with_password(
         &source
-            .create_backup(BackupProtection::Password(b"backup password"))
+            .create_backup(
+                BackupProtection::Password(b"backup password"),
+                Some(Unlock::Device(&device_key)),
+            )
             .unwrap(),
         b"backup password",
     );
@@ -482,11 +546,14 @@ fn a_preview_names_the_folder_as_it_is_called_here_now() {
         .unwrap();
     store.rename_vault(personal, "Mine").unwrap();
     let recovery_key = store.create_recovery_key().unwrap();
-    let contents =
-        BackupFile::from_bytes(&store.create_backup(BackupProtection::RecoveryKey).unwrap())
-            .unwrap()
-            .open(BackupUnlock::RecoveryKey(&recovery_key))
-            .unwrap();
+    let contents = BackupFile::from_bytes(
+        &store
+            .create_backup(BackupProtection::RecoveryKey, None)
+            .unwrap(),
+    )
+    .unwrap()
+    .open(BackupUnlock::RecoveryKey(&recovery_key))
+    .unwrap();
     store.rename_folder(personal, folder, "Office").unwrap();
     store.rename_vault(personal, "Personal").unwrap();
     let preview = store.preview_restore(&contents).unwrap();

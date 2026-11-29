@@ -132,11 +132,18 @@ class EndToEndTest {
 
         val source = AstraStore(directory.resolve("source.sqlite").toString())
         source.create(NewProtection.Device(DeviceKey.Wrapping(SoftwareDeviceKey())))
+        val recoveryKey = source.takeNewRecoveryKey()!!.grouped().toByteArray()
         val personal = source.vaults().single { it.personal }.id
         val uri = "otpauth://totp/Forge:luna?secret=${base32(seed)}&issuer=Forge".toByteArray()
         source.addFromUri(personal, uri, false)
         val password = "backup password".toByteArray()
-        val backup = source.createBackup(BackupProtection.Password(password))
+        assertFailsWith<AstraException.CredentialTooWeak> {
+            source.createBackup(BackupProtection.Password(password), null)
+        }
+        val backup = source.createBackup(
+            BackupProtection.Password(password),
+            Credential.RecoveryKey(recoveryKey),
+        )
         source.close()
 
         val target = AstraStore(directory.resolve("target.sqlite").toString())

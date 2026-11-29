@@ -1625,7 +1625,7 @@ fn composed_and_decomposed_forms_of_a_password_open_the_same_store() {
     )
     .unwrap();
     let backup = store
-        .create_backup(astra_vault::BackupProtection::Password(&decomposed))
+        .create_backup(astra_vault::BackupProtection::Password(&decomposed), None)
         .unwrap();
     store.reauthenticate(Unlock::Password(&decomposed)).unwrap();
     drop(store);
