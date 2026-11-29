@@ -965,17 +965,17 @@ fn a_read_only_file_still_unlocks_with_every_method() {
     drop(store);
     let before = std::fs::read(&path).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
-    for (unlock, error) in [
-        (Unlock::RecoveryKey(&recovery_key), VaultError::Storage),
-        (
-            Unlock::Password(b"long master password"),
-            VaultError::NotEnrolled,
-        ),
-        (Unlock::Device(&device_key), VaultError::Storage),
+    for unlock in [
+        Unlock::RecoveryKey(&recovery_key),
+        Unlock::Password(b"long master password"),
+        Unlock::Device(&device_key),
     ] {
         let mut store = VaultStore::unlock(&path, unlock).unwrap();
         assert_eq!(store.entry(personal, item).unwrap().account(), "luna");
-        assert_eq!(store.rename_vault(personal, "Read only").err(), Some(error));
+        assert_eq!(
+            store.rename_vault(personal, "Read only").err(),
+            Some(VaultError::Storage)
+        );
     }
     assert_eq!(std::fs::read(&path).unwrap(), before);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();

@@ -12,8 +12,7 @@ use crate::{
     Envelope, ID_LEN, ItemId, KeyId, RecordContext, VaultError, VaultId, WrapContext, WrappedKey,
 };
 
-pub(crate) const SCHEMA_VERSION: i64 = 2;
-pub(crate) const LEGACY_SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SLOTS_TABLE: &str = "
 CREATE TABLE slots (
@@ -31,7 +30,7 @@ CREATE TABLE records (
     PRIMARY KEY (vault_id, item_id)
 ) STRICT;";
 
-pub(crate) const ADDED_TABLES: &str = "
+const ADDED_TABLES: &str = "
 CREATE TABLE registry (
     seq INTEGER PRIMARY KEY,
     entry BLOB NOT NULL
@@ -49,31 +48,8 @@ CREATE TABLE tombstones (
     PRIMARY KEY (vault_id, item_id)
 ) STRICT;";
 
-pub(crate) const LEGACY_TABLES: &str = "
-CREATE TABLE vaults (
-    vault_id BLOB PRIMARY KEY,
-    wrapped_key BLOB NOT NULL,
-    manifest BLOB NOT NULL
-) STRICT;
-CREATE TABLE manifest_floors (
-    vault_id BLOB PRIMARY KEY,
-    min_suite INTEGER NOT NULL,
-    argon2 TEXT NOT NULL,
-    device_id BLOB NOT NULL
-) STRICT;
-CREATE TABLE manifest_counters (
-    vault_id BLOB NOT NULL,
-    device_id BLOB NOT NULL,
-    counter INTEGER NOT NULL,
-    body BLOB NOT NULL,
-    PRIMARY KEY (vault_id, device_id)
-) STRICT;";
-
-fn schema_sql(version: i64) -> String {
-    match version {
-        LEGACY_SCHEMA_VERSION => [SLOTS_TABLE, LEGACY_TABLES, RECORDS_TABLE].concat(),
-        _ => [SLOTS_TABLE, RECORDS_TABLE, ADDED_TABLES].concat(),
-    }
+fn schema_sql() -> String {
+    [SLOTS_TABLE, RECORDS_TABLE, ADDED_TABLES].concat()
 }
 
 pub(crate) struct NewFile<'a> {
@@ -104,7 +80,7 @@ pub(crate) fn create(path: &Path) -> Result<(Connection, NewFile<'_>), VaultErro
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     configure(&connection)?;
-    connection.execute_batch(&schema_sql(SCHEMA_VERSION))?;
+    connection.execute_batch(&schema_sql())?;
     connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok((connection, file))
 }
@@ -144,7 +120,7 @@ fn create_private_file(path: &Path) -> Result<(), VaultError> {
         })
 }
 
-pub(crate) fn open(path: &Path) -> Result<(Connection, i64), VaultError> {
+pub(crate) fn open(path: &Path) -> Result<Connection, VaultError> {
     check_permissions(path)?;
     let connection = Connection::open_with_flags(
         path,
@@ -159,15 +135,15 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, i64), VaultError> {
         return Err(VaultError::Tampered);
     }
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version != SCHEMA_VERSION && version != LEGACY_SCHEMA_VERSION {
+    if version != SCHEMA_VERSION {
         return Err(VaultError::UnsupportedVersion);
     }
     let expected = Connection::open_in_memory()?;
-    expected.execute_batch(&schema_sql(version))?;
+    expected.execute_batch(&schema_sql())?;
     if schema(&connection)? != schema(&expected)? {
         return Err(VaultError::Tampered);
     }
-    Ok((connection, version))
+    Ok(connection)
 }
 
 #[cfg(unix)]
@@ -588,7 +564,7 @@ mod tests {
         let path = directory.join("vault.sqlite");
         let (created, file) = create(&path).unwrap();
         file.keep();
-        for connection in [created, open(&path).unwrap().0] {
+        for connection in [created, open(&path).unwrap()] {
             for (pragma, expected) in [
                 ("secure_delete", 1),
                 ("cell_size_check", 1),
@@ -607,7 +583,6 @@ mod tests {
         assert_eq!(create(&path).err(), Some(VaultError::AlreadyExists));
         open(&path)
             .unwrap()
-            .0
             .pragma_update(None, "user_version", 3)
             .unwrap();
         assert_eq!(open(&path).err(), Some(VaultError::UnsupportedVersion));

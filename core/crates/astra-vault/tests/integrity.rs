@@ -595,7 +595,57 @@ fn a_recovery_key_unlock_enrols_without_a_second_credential_and_others_reauthent
 }
 
 #[test]
-fn a_password_unlock_of_a_device_store_cannot_enrol_and_opens_read_only() {
+fn the_master_password_re_enrols_a_device_store_whose_device_key_is_lost() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let lost_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&lost_key)).unwrap();
+    store.create_recovery_key().unwrap();
+    store
+        .set_master_password(PASSWORD, Argon2Profile::Constrained)
+        .unwrap();
+    let created = store.device_id();
+    drop(store);
+    let mut store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
+    assert_eq!(store.device_id(), created);
+    assert!(!store.needs_device_enrolment());
+    assert!(!store.is_read_only());
+    store.create_vault("Work").unwrap();
+    let replacement = MemoryDeviceKey::new();
+    assert_eq!(
+        store.set_device_key(&replacement, None).err(),
+        Some(VaultError::CredentialRequired)
+    );
+    assert_eq!(
+        store
+            .set_device_key(
+                &replacement,
+                Some(Unlock::Password(b"not the password at all"))
+            )
+            .err(),
+        Some(VaultError::Crypto(astra_crypto::CryptoError::Decrypt))
+    );
+    store
+        .set_device_key(&replacement, Some(Unlock::Password(PASSWORD)))
+        .unwrap();
+    let rotated = store.device_id();
+    assert_ne!(rotated, created);
+    drop(store);
+    assert!(VaultStore::unlock(&path, Unlock::Device(&lost_key)).is_err());
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Device(&replacement))
+            .unwrap()
+            .device_id(),
+        rotated
+    );
+    let store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
+    assert_eq!(store.device_id(), rotated);
+    assert!(!store.is_read_only());
+    assert_eq!(active_devices(&path), 1);
+}
+
+#[test]
+fn a_password_unlock_stays_read_only_only_when_no_password_identity_names_the_device() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");
     let lost_key = MemoryDeviceKey::new();
@@ -605,14 +655,19 @@ fn a_password_unlock_of_a_device_store_cannot_enrol_and_opens_read_only() {
         .set_master_password(PASSWORD, Argon2Profile::Constrained)
         .unwrap();
     drop(store);
+    let replacement = MemoryDeviceKey::new();
+    let mut store = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+    store.set_device_key(&replacement, None).unwrap();
+    drop(store);
+    assert!(slot(&path, "password-identity").is_none());
     let before = std::fs::read(&path).unwrap();
     let mut store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
-    assert!(store.needs_device_enrolment());
-    assert_eq!(store.vaults().len(), 1);
-    let replacement = MemoryDeviceKey::new();
+    assert!(store.is_read_only());
     for credential in [None, Some(Unlock::Password(PASSWORD))] {
         assert_eq!(
-            store.set_device_key(&replacement, credential).err(),
+            store
+                .set_device_key(&MemoryDeviceKey::new(), credential)
+                .err(),
             Some(VaultError::NotEnrolled)
         );
     }
@@ -620,19 +675,21 @@ fn a_password_unlock_of_a_device_store_cannot_enrol_and_opens_read_only() {
         store.create_vault("Work").err(),
         Some(VaultError::NotEnrolled)
     );
-    assert_eq!(
-        store
-            .set_master_password(b"another long master password", Argon2Profile::Constrained)
-            .err(),
-        Some(VaultError::NotEnrolled)
-    );
     drop(store);
     assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert_eq!(active_devices(&path), 1);
-    let mut store = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
-    store.set_device_key(&replacement, None).unwrap();
+    let mut store = VaultStore::unlock(&path, Unlock::Device(&replacement)).unwrap();
+    assert_eq!(
+        store
+            .keep_password_identity(b"not the password at all")
+            .err(),
+        Some(VaultError::Crypto(astra_crypto::CryptoError::Decrypt))
+    );
+    store.keep_password_identity(PASSWORD).unwrap();
+    let device = store.device_id();
     drop(store);
-    assert!(VaultStore::unlock(&path, Unlock::Device(&replacement)).is_ok());
+    let mut store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
+    assert_eq!(store.device_id(), device);
+    store.create_vault("Work").unwrap();
     assert_eq!(active_devices(&path), 1);
 }
 
@@ -664,12 +721,9 @@ fn repeated_password_unlocks_keep_the_active_device_set_bounded() {
     drop(store);
     for round in 0..3 {
         let mut store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
-        assert_eq!(
-            store
-                .rename_vault(store.personal_vault(), &format!("Personal {round}"))
-                .err(),
-            Some(VaultError::NotEnrolled)
-        );
+        store
+            .rename_vault(store.personal_vault(), &format!("Personal {round}"))
+            .unwrap();
     }
     assert_eq!(active_devices(&path), 1);
     assert!(

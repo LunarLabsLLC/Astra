@@ -216,40 +216,47 @@ fn create_add_code_lock_and_unlock_end_to_end() {
 }
 
 #[test]
-fn a_password_unlock_of_a_device_store_is_not_enrolled() {
+fn a_password_unlock_re_enrols_a_device_store_and_is_otherwise_not_enrolled() {
     let directory = TempDir::new();
     let store = directory.store("vault.sqlite");
     let key = TestKey::new(Ok(ProtectionLevel::Tee));
     let recovery_key = create(&store, new_device(&key));
+    let recovery = || Credential::RecoveryKey {
+        recovery_key: recovery_key.grouped().into_bytes().into(),
+    };
     store
         .set_master_password(
-            Credential::RecoveryKey {
-                recovery_key: recovery_key.grouped().into_bytes().into(),
-            },
+            recovery(),
             b"correct horse battery".to_vec().into(),
             PasswordProfile::Constrained,
         )
         .unwrap();
     store.lock();
     store.unlock(password_credential()).unwrap();
-    assert!(store.needs_device_enrolment().unwrap());
+    assert!(!store.needs_device_enrolment().unwrap());
     let replacement = TestKey::new(Ok(ProtectionLevel::Tee));
+    assert_eq!(
+        store.enrol_device(wrapping(&replacement), None).err(),
+        Some(AstraError::CredentialTooWeak)
+    );
+    store
+        .enrol_device(wrapping(&replacement), Some(password_credential()))
+        .unwrap();
+    store.create_vault("Work".to_owned()).unwrap();
+    store.lock();
+    store.unlock(recovery()).unwrap();
+    let other = TestKey::new(Ok(ProtectionLevel::Tee));
+    store.enrol_device(wrapping(&other), None).unwrap();
+    store.lock();
+    store.unlock(password_credential()).unwrap();
     assert_eq!(
         store.enrol_device(wrapping(&replacement), None).err(),
         Some(AstraError::NotEnrolled)
     );
     assert_eq!(
-        store.create_vault("Work".to_owned()).err(),
+        store.create_vault("Other".to_owned()).err(),
         Some(AstraError::NotEnrolled)
     );
-    store.lock();
-    store
-        .unlock(Credential::RecoveryKey {
-            recovery_key: recovery_key.grouped().into_bytes().into(),
-        })
-        .unwrap();
-    store.enrol_device(wrapping(&replacement), None).unwrap();
-    store.create_vault("Work".to_owned()).unwrap();
 }
 
 #[test]
@@ -1664,7 +1671,7 @@ fn setting_a_master_password_needs_a_verified_credential() {
             password: password(),
         })
         .unwrap();
-    assert!(store.needs_device_enrolment().unwrap());
+    assert!(!store.needs_device_enrolment().unwrap());
 
     let software = directory.store("software.sqlite");
     let weak_key = TestKey::new(Ok(ProtectionLevel::Keychain));

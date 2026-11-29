@@ -1,9 +1,9 @@
 use astra_crypto::{
-    DeviceWrappingKey, KEY_LEN, NONCE_LEN, Nonce, SealingKey, SealingPublicKey, SigningKey, SubKey,
-    Suite, SymmetricKey, TAG_LEN, decrypt_keys, encrypt_keys,
+    KEY_LEN, NONCE_LEN, Nonce, SealingKey, SealingPublicKey, SigningKey, SubKey, Suite,
+    SymmetricKey, TAG_LEN, decrypt_keys, encrypt_keys,
 };
 use serde::{Deserialize, Serialize};
-use serde_bytes::{ByteArray, ByteBuf};
+use serde_bytes::ByteArray;
 
 use crate::cbor::{decode_canonical, encode};
 use crate::{DeviceId, FORMAT_VERSION, ID_LEN, StoreId, VaultError, WrapContext};
@@ -105,7 +105,6 @@ pub(crate) fn store_from_cbor(bytes: &[u8]) -> Result<StoreId, VaultError> {
 
 pub(crate) struct StoredIdentity {
     pub(crate) device: DeviceId,
-    legacy_key: Option<Vec<u8>>,
 }
 
 impl StoredIdentity {
@@ -116,32 +115,10 @@ impl StoredIdentity {
     }
 
     pub(crate) fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
-        if let Ok(wire) = decode_canonical::<WireIdentity>(bytes, MAX_SLOT_LEN) {
-            return Ok(Self {
-                device: DeviceId(wire.device.into_array()),
-                legacy_key: None,
-            });
-        }
-        let wire: WireLegacyIdentity = decode_canonical(bytes, MAX_SLOT_LEN)?;
+        let wire: WireIdentity = decode_canonical(bytes, MAX_SLOT_LEN)?;
         Ok(Self {
             device: DeviceId(wire.device.into_array()),
-            legacy_key: Some(wire.key.into_vec()),
         })
-    }
-
-    pub(crate) fn open_legacy(
-        &self,
-        device_key: &dyn DeviceWrappingKey,
-    ) -> Result<SigningKey, VaultError> {
-        let key = self.legacy_key.as_ref().ok_or(VaultError::NotFound)?;
-        let seed = super::device::open_legacy(
-            device_key,
-            &WrapContext::DeviceSigningKey {
-                device: self.device,
-            },
-            key,
-        )?;
-        Ok(SigningKey::from_seed(seed))
     }
 }
 
@@ -152,12 +129,6 @@ struct WireStore {
 
 #[derive(Serialize, Deserialize)]
 struct WireIdentity {
-    device: ByteArray<ID_LEN>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct WireLegacyIdentity {
-    key: ByteBuf,
     device: ByteArray<ID_LEN>,
 }
 
@@ -191,7 +162,7 @@ mod tests {
         )
         .unwrap();
         json!({
-            "description": "Password identity slot: deterministic CBOR {v, ct, nonce, suite}; ct is XChaCha20-Poly1305 of the device signing seed || device encryption (X25519) seed under HKDF-SHA-256(password key, \"astra/v1/password-identity\"); aad is the key-wrap aad of kind password-identity naming the device and the store. The password key is the Argon2id output of the master password slot, so the identity never sits under the User Key",
+            "description": "Password identity slot: deterministic CBOR {v, ct, nonce, suite}; ct is XChaCha20-Poly1305 of the device signing seed || device encryption (X25519) seed under HKDF-SHA-256(password key, \"astra/v1/password-identity\"); aad is the deterministic CBOR map {v, kind: \"password-identity\", label: \"astra/v1/password-identity\", store, suite, device}, apart from every key-wrap aad. The password key is the Argon2id output of the master password slot, so the identity never sits under the User Key",
             "confirmed_by": "aad and slot structure rebuilt by the standard library in spec/tools/check_vectors.py; both public keys from their seeds checked with the Python cryptography package; ciphertext produced by the Rust core only",
             "password_key_hex": hex::encode([0x70u8; KEY_LEN]),
             "signing_seed_hex": hex::encode([0x71u8; KEY_LEN]),

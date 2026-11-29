@@ -1,15 +1,14 @@
 use astra_crypto::{
     CryptoError, DeviceKeyKind, DeviceWrappingKey, SigningKey, SymmetricKey,
-    unwrap_keys_with_device, unwrap_with_device, wrap_keys_with_device,
+    unwrap_keys_with_device, wrap_keys_with_device,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteBuf, Bytes};
 
 use crate::cbor::{decode_canonical, encode};
-use crate::{DeviceId, FORMAT_VERSION, StoreId, VaultError, WrapContext};
+use crate::{DeviceId, StoreId, VaultError, WrapContext};
 
 const MAX_DEVICE_SLOT_LEN: usize = 64 * 1024;
-pub(crate) const FORMAT_VERSION_LEGACY: u64 = FORMAT_VERSION;
 pub(crate) const COMBINED_SLOT_VERSION: u64 = 2;
 pub(crate) const IDENTITY_SLOT_VERSION: u64 = 3;
 
@@ -65,32 +64,12 @@ pub(crate) fn open_keys(
     })
 }
 
-pub(crate) fn slot_version(slot: &[u8]) -> Result<u64, VaultError> {
-    Ok(decode_canonical::<WireDeviceSlot>(slot, MAX_DEVICE_SLOT_LEN)?.v)
-}
-
-pub(crate) fn open_legacy(
-    device_key: &dyn DeviceWrappingKey,
-    context: &WrapContext,
-    slot: &[u8],
-) -> Result<SymmetricKey, VaultError> {
-    let (version, kind, blob) = decode(device_key, slot)?;
-    if version != FORMAT_VERSION {
-        return Err(VaultError::UnsupportedVersion);
-    }
-    Ok(unwrap_with_device(
-        device_key,
-        &slot_aad(FORMAT_VERSION, context, kind),
-        &blob,
-    )?)
-}
-
 fn decode(
     device_key: &dyn DeviceWrappingKey,
     slot: &[u8],
 ) -> Result<(u64, DeviceKeyKind, ByteBuf), VaultError> {
     let wire: WireDeviceSlot = decode_canonical(slot, MAX_DEVICE_SLOT_LEN)?;
-    if ![FORMAT_VERSION, COMBINED_SLOT_VERSION, IDENTITY_SLOT_VERSION].contains(&wire.v) {
+    if ![COMBINED_SLOT_VERSION, IDENTITY_SLOT_VERSION].contains(&wire.v) {
         return Err(VaultError::UnsupportedVersion);
     }
     let kind = DeviceKeyKind::from_name(&wire.kind).ok_or(VaultError::InvalidField)?;
@@ -143,7 +122,6 @@ mod tests {
         blob_hex: String,
         identity: Version,
         combined: Version,
-        legacy: Version,
     }
 
     #[derive(serde::Deserialize)]
@@ -218,17 +196,9 @@ mod tests {
                     store: STORE,
                 },
             ),
-            (
-                &vectors.legacy,
-                WrapContext::UserKeyByDevice {
-                    device: DEVICE,
-                    store: STORE,
-                },
-            ),
         ];
         assert_eq!(vectors.identity.v, IDENTITY_SLOT_VERSION);
         assert_eq!(vectors.combined.v, COMBINED_SLOT_VERSION);
-        assert_eq!(vectors.legacy.v, FORMAT_VERSION);
         for (version, context) in versions {
             assert_eq!(hex::encode(context.aad()), version.context_hex);
             assert_eq!(version.cases.len(), 2);
@@ -240,7 +210,12 @@ mod tests {
                 );
                 let slot = slot_to_cbor(version.v, kind, hex::decode(&vectors.blob_hex).unwrap());
                 assert_eq!(hex::encode(&slot), case.slot_hex);
-                assert_eq!(slot_version(&slot).unwrap(), version.v);
+                assert_eq!(
+                    decode_canonical::<WireDeviceSlot>(&slot, MAX_DEVICE_SLOT_LEN)
+                        .unwrap()
+                        .v,
+                    version.v
+                );
             }
         }
         for version in [&vectors.identity, &vectors.combined] {
@@ -255,12 +230,8 @@ mod tests {
     fn a_slot_opens_only_with_its_version_and_kind() {
         let combined = slot_to_cbor(IDENTITY_SLOT_VERSION, DeviceKeyKind::Agreement, vec![1; 48]);
         let pair = slot_to_cbor(COMBINED_SLOT_VERSION, DeviceKeyKind::Agreement, vec![1; 48]);
-        let legacy = slot_to_cbor(FORMAT_VERSION, DeviceKeyKind::Agreement, vec![1; 48]);
+        let legacy = slot_to_cbor(1, DeviceKeyKind::Agreement, vec![1; 48]);
         let agreement = Refusing(DeviceKeyKind::Agreement);
-        let context = WrapContext::UserKeyByDevice {
-            device: DEVICE,
-            store: STORE,
-        };
         assert_eq!(
             open_keys(&Refusing(DeviceKeyKind::Wrapping), DEVICE, STORE, &combined).err(),
             Some(VaultError::Crypto(CryptoError::DeviceKey))
@@ -281,10 +252,6 @@ mod tests {
         );
         assert_eq!(
             open_keys(&agreement, DEVICE, STORE, &legacy).err(),
-            Some(VaultError::UnsupportedVersion)
-        );
-        assert_eq!(
-            open_legacy(&agreement, &context, &combined).err(),
             Some(VaultError::UnsupportedVersion)
         );
         let newer = slot_to_cbor(
@@ -310,10 +277,6 @@ mod tests {
             DEVICE,
             STORE,
             DeviceKeyKind::Wrapping,
-        );
-        assert_ne!(
-            current,
-            slot_aad(FORMAT_VERSION, &context, DeviceKeyKind::Wrapping)
         );
         assert_ne!(
             current,

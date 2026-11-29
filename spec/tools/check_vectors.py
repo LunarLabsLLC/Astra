@@ -233,7 +233,7 @@ def check_registry():
 def check_device_slots():
     vectors = load("device-slot.json")
     blob = unhex(vectors["blob_hex"])
-    for name in ("identity", "combined", "legacy"):
+    for name in ("identity", "combined"):
         version = vectors[name]
         context = unhex(version["context_hex"])
         for case in version["cases"]:
@@ -252,7 +252,7 @@ def check_password_identity():
     aad = {
         "v": 1,
         "kind": "password-identity",
-        "label": "astra/v1/key-wrap",
+        "label": "astra/v1/password-identity",
         "store": unhex(vectors["store_id_hex"]),
         "suite": 1,
         "device": unhex(vectors["device_id_hex"]),

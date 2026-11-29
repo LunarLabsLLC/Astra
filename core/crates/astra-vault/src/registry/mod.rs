@@ -385,6 +385,7 @@ struct DeviceRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Registry {
     version: u64,
+    over_cap: bool,
     account: AccountId,
     server: String,
     epoch: u64,
@@ -421,6 +422,9 @@ impl Registry {
         for bytes in entries {
             registry.accept(&Entry::from_cbor(bytes)?)?;
         }
+        if registry.over_cap {
+            return Err(VaultError::TooLarge);
+        }
         Ok(registry)
     }
 
@@ -448,6 +452,7 @@ impl Registry {
         entry.verify(&keys)?;
         Ok(Self {
             version: entry.version,
+            over_cap: false,
             account: entry.account,
             server: server.clone(),
             epoch: 0,
@@ -515,6 +520,28 @@ impl Registry {
         if entry.version < self.version {
             return Err(VaultError::Downgrade);
         }
+        if self.over_cap
+            && !matches!(
+                entry.kind,
+                EntryKind::ReplaceDevice { .. } | EntryKind::RevokeDevice { .. }
+            )
+        {
+            return Err(VaultError::TooLarge);
+        }
+        if entry.version != LEGACY_REGISTRY_VERSION
+            && matches!(
+                (&entry.kind, entry.signer),
+                (
+                    EntryKind::AddDevice {
+                        via: Via::Recovery,
+                        ..
+                    },
+                    Signer::Device(_)
+                )
+            )
+        {
+            return Err(VaultError::InvalidField);
+        }
         let signer = match entry.signer {
             Signer::Device(device) => match &entry.kind {
                 EntryKind::AddDevice {
@@ -578,9 +605,10 @@ impl Registry {
                 if self.devices.contains_key(device) {
                     return Err(VaultError::InvalidField);
                 }
-                if self.active_devices().count() >= MAX_ACTIVE_DEVICES {
+                if self.over_cap {
                     return Err(VaultError::TooLarge);
                 }
+                self.over_cap = self.active_devices().count() >= MAX_ACTIVE_DEVICES;
                 self.devices.insert(
                     *device,
                     DeviceRecord {
@@ -636,7 +664,12 @@ impl Registry {
             .ok_or(VaultError::InvalidField)?;
         record.removed = Some(seq);
         record.last = last;
+        self.over_cap = false;
         Ok(())
+    }
+
+    pub(crate) fn within_cap(&self) -> bool {
+        !self.over_cap
     }
 
     pub(crate) fn head(&self) -> (u64, Hash) {
@@ -1254,19 +1287,26 @@ mod tests {
                 "tampered",
             ),
         ];
-        for (name, via) in [
+        for (name, via, error) in [
             (
                 "a self-signed password-credential enrolment",
                 Via::PasswordCredential,
+                "unknown_signer",
             ),
             (
                 "a self-signed device-credential enrolment",
                 Via::DeviceCredential,
+                "unknown_signer",
             ),
-            ("a self-signed pairing enrolment", Via::Pairing),
+            (
+                "a self-signed pairing enrolment",
+                Via::Pairing,
+                "unknown_signer",
+            ),
             (
                 "a self-signed recovery enrolment while a recovery key is set",
                 Via::Recovery,
+                "invalid_field",
             ),
         ] {
             rows.push(current(
@@ -1275,7 +1315,7 @@ mod tests {
                 add(DeviceId([0x44; ID_LEN]), &keys.third, via),
                 Signer::Device(DeviceId([0x44; ID_LEN])),
                 &[&keys.third],
-                "unknown_signer",
+                error,
             ));
         }
         rows.extend([
@@ -1285,6 +1325,22 @@ mod tests {
                 add(DeviceId([0x44; ID_LEN]), &keys.third, Via::Recovery),
                 Signer::Device(DeviceId([0x44; ID_LEN])),
                 &[&keys.third],
+                "invalid_field",
+            ),
+            current(
+                "a recovery enrolment signed by an active device",
+                5,
+                add(DeviceId([0x44; ID_LEN]), &keys.third, Via::Recovery),
+                Signer::Device(SECOND),
+                &[&keys.second],
+                "invalid_field",
+            ),
+            current(
+                "a pairing enrolment signed by the recovery key",
+                5,
+                add(DeviceId([0x44; ID_LEN]), &keys.third, Via::Pairing),
+                Signer::Recovery(keys.recovery_id),
+                &[&keys.recovery],
                 "unknown_signer",
             ),
             current(
@@ -1726,12 +1782,17 @@ mod tests {
                     encryption: Some(dek(0x42)),
                     via,
                 };
+                let refused = if via == Via::Recovery {
+                    VaultError::InvalidField
+                } else {
+                    VaultError::UnknownSigner
+                };
                 assert_eq!(
                     registry
                         .clone()
                         .append(kind.clone(), Signer::Device(SECOND), &[&keys.second])
                         .err(),
-                    Some(VaultError::UnknownSigner)
+                    Some(refused)
                 );
                 assert_eq!(
                     registry
@@ -1745,10 +1806,11 @@ mod tests {
                         .err(),
                     Some(VaultError::Downgrade)
                 );
-                assert!(
+                assert_eq!(
                     registry
                         .append(kind, Signer::Device(FIRST), &[&keys.first])
-                        .is_ok()
+                        .is_ok(),
+                    via != Via::Recovery
                 );
             }
         }
@@ -1778,11 +1840,57 @@ mod tests {
             stored.push(add(&mut registry, index as u8).unwrap());
         }
         let full = registry.clone();
-        assert_eq!(add(&mut registry, 0xee).err(), Some(VaultError::TooLarge));
-        assert_eq!(registry, full);
         assert_eq!(
             Registry::from_entries(stored.iter().map(Vec::as_slice)).unwrap(),
             full
+        );
+        let over = add(&mut registry, 0xee).unwrap();
+        assert!(!registry.within_cap());
+        assert_eq!(
+            add(&mut registry.clone(), 0xef).err(),
+            Some(VaultError::TooLarge)
+        );
+        assert_eq!(
+            registry
+                .clone()
+                .append(
+                    EntryKind::VaultAdd {
+                        vault: WORK,
+                        kind: VaultKind::Personal,
+                    },
+                    Signer::Device(FIRST),
+                    &[&keys.first],
+                )
+                .err(),
+            Some(VaultError::TooLarge)
+        );
+        let mut ended_over = stored.clone();
+        ended_over.push(over.clone());
+        assert_eq!(
+            Registry::from_entries(ended_over.iter().map(Vec::as_slice)).err(),
+            Some(VaultError::TooLarge)
+        );
+        let mut id = [0xd0; ID_LEN];
+        id[0] = 0xee;
+        let replaced = registry
+            .append(
+                EntryKind::ReplaceDevice {
+                    old: FIRST,
+                    new: DeviceId(id),
+                    last: BTreeMap::new(),
+                },
+                Signer::Device(DeviceId(id)),
+                &[&SigningKey::from_seed(SymmetricKey::from_bytes(
+                    [0xee; KEY_LEN],
+                ))],
+            )
+            .unwrap();
+        assert!(registry.within_cap());
+        assert_eq!(registry.active_devices().count(), MAX_ACTIVE_DEVICES);
+        stored.extend([over, replaced]);
+        assert_eq!(
+            Registry::from_entries(stored.iter().map(Vec::as_slice)).unwrap(),
+            registry
         );
     }
 }
