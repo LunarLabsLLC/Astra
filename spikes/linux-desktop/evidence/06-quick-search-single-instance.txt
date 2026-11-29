@@ -1,4 +1,19 @@
-== nested KWin, default variant
+== nested KWin, kdialog active, second launch (no quick search in between)
+SPIKE 1795915148970 display gdk=Some("GdkWaylandDisplay") WAYLAND_DISPLAY=Some("astra-spike-wl") DISPLAY=None GDK_BACKEND=Some("wayland,x11")
+SPIKE 1795915148984 main-focus true
+SPIKE 1795915151954 main-focus false
+t=5-other-app-opened {"caption":"Astra spike","app":"astra-linux-spike","x":10,"y":10,"w":1260,"h":780,"active":false,"keepAbove":false,"skipTaskbar":false}
+t=5-other-app-opened {"caption":"Other app","app":"org.kde.kdialog","x":543,"y":351,"w":193,"h":97,"active":true,"keepAbove":true,"skipTaskbar":false}
+t=9 {"caption":"Astra spike","app":"astra-linux-spike","x":10,"y":10,"w":1260,"h":780,"active":false,"keepAbove":false,"skipTaskbar":false}
+t=9 {"caption":"Other app","app":"org.kde.kdialog","x":543,"y":351,"w":193,"h":97,"active":true,"keepAbove":true,"skipTaskbar":false}
+SPIKE 1795915159460 single-instance argv=["$SPIKE_TMP/target/debug/astra-linux-spike", "--second-instance"]
+SPIKE 1795915159460 single-instance-focus Ok(())
+second instance exit=0
+SPIKE 1795915159461 main-focus true
+t=12-after-second-instance {"caption":"Astra spike","app":"astra-linux-spike","x":10,"y":10,"w":1260,"h":780,"active":true,"keepAbove":false,"skipTaskbar":false}
+t=12-after-second-instance {"caption":"Other app","app":"org.kde.kdialog","x":543,"y":351,"w":193,"h":97,"active":false,"keepAbove":true,"skipTaskbar":false}
+
+== nested KWin, quick search opened by timer while kdialog was active, then second launch
 SPIKE 1795913884955 display gdk=Some("GdkWaylandDisplay") WAYLAND_DISPLAY=Some("astra-spike-wl") DISPLAY=None GDK_BACKEND=Some("wayland,x11")
 SPIKE 1795913884969 main-focus true
 SPIKE 1795913887950 main-focus false

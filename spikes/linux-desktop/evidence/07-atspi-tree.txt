@@ -26,3 +26,9 @@ SPIKE 1795914370178 copy-request hint=true focused=Some(true)
 SPIKE 1795914370178 clipboard-set accepted=true hint=true clear_after_s=30
 SPIKE 1795914400050 clipboard-ownership-lost source released
 SPIKE 1795914400050 clipboard-cleared astra still owned the selection
+
+== variant builds of ui/ (not committed), same tree query
+ul without list-style:none:
+                [panel] 'Accounts' actions=['']
+ul with role="list":
+                [list] 'Accounts' actions=['']
