@@ -1652,3 +1652,50 @@ fn composed_and_decomposed_forms_of_a_password_open_the_same_store() {
         Some(VaultError::Crypto(astra_crypto::CryptoError::Decrypt))
     );
 }
+
+#[test]
+fn display_text_with_bidirectional_or_invisible_characters_is_refused() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let personal = store.personal_vault();
+    let folder = store.create_folder(personal, "Work", None).unwrap();
+    let item = added(
+        store
+            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .unwrap(),
+    );
+    for spoofed in [
+        "moc.buhtig\u{202E}",
+        "Git\u{200B}Hub",
+        "\u{2066}GitHub\u{2069}",
+    ] {
+        assert_eq!(
+            store.create_vault(spoofed).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(
+            store.rename_folder(personal, folder, spoofed).err(),
+            Some(VaultError::InvalidField)
+        );
+        for edit in [
+            EntryEdit::Name(Some(spoofed.to_owned())),
+            EntryEdit::Icon(Some(spoofed.to_owned())),
+            EntryEdit::Tags(vec![spoofed.to_owned()]),
+            EntryEdit::Domains(vec![spoofed.to_owned()]),
+        ] {
+            assert_eq!(
+                store.edit_entry(personal, item, edit).err(),
+                Some(VaultError::InvalidField)
+            );
+        }
+    }
+    store
+        .edit_entry(
+            personal,
+            item,
+            EntryEdit::Name(Some("GitHub (work)".to_owned())),
+        )
+        .unwrap();
+}

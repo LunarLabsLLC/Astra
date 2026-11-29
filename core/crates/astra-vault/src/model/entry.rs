@@ -1,4 +1,4 @@
-use astra_otp::{Algorithm, Digits, MAX_TEXT_LEN, OtpKind, OtpUri, Period, Secret};
+use astra_otp::{Algorithm, Digits, MAX_TEXT_LEN, OtpKind, OtpUri, Period, Secret, is_invisible};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 use zeroize::Zeroizing;
@@ -8,6 +8,7 @@ use crate::{ID_LEN, ItemId, VaultError};
 
 pub const MAX_LIST_LEN: usize = 32;
 pub const MAX_RECORD_LEN: usize = 64 * 1024;
+pub const MAX_VAULT_ENTRIES: usize = 10_000;
 
 pub struct Entry {
     otp: OtpUri,
@@ -320,7 +321,9 @@ pub(crate) fn is_valid_text(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= MAX_TEXT_LEN
         && text.trim() == text
-        && !text.chars().any(char::is_control)
+        && !text
+            .chars()
+            .any(|character| character.is_control() || is_invisible(character))
 }
 
 #[derive(Serialize, Deserialize)]

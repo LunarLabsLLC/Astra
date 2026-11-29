@@ -94,6 +94,7 @@ struct Staged {
     item_keys: BTreeMap<(VaultId, ItemId), (SymmetricKey, KeyId)>,
     versions: BTreeMap<(VaultId, ItemId), u64>,
     kinds: BTreeMap<(VaultId, ItemId), RecordKind>,
+    entry_counts: BTreeMap<VaultId, usize>,
 }
 
 pub struct VaultStore {
@@ -1266,6 +1267,16 @@ impl VaultStore {
                 .map(|sealed| (&sealed.key, sealed.kid, sealed.version)),
         });
         if existing.is_none() && !staged.item_keys.contains_key(&(vault, item)) {
+            if kind == RecordKind::Entry {
+                let count = staged
+                    .entry_counts
+                    .entry(vault)
+                    .or_insert_with(|| state.map_or(0, |state| state.entries.len()));
+                *count += 1;
+                if *count > crate::MAX_VAULT_ENTRIES {
+                    return Err(VaultError::TooLarge);
+                }
+            }
             staged.item_keys.insert(
                 (vault, item),
                 (

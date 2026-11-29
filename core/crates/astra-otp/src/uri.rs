@@ -340,7 +340,7 @@ fn is_valid_text(text: &str) -> bool {
             .any(|character| character.is_control() || is_invisible(character))
 }
 
-fn is_invisible(character: char) -> bool {
+pub fn is_invisible(character: char) -> bool {
     matches!(
         character,
         '\u{00AD}'

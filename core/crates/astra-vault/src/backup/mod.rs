@@ -7,7 +7,9 @@ use serde_bytes::{ByteArray, ByteBuf};
 use zeroize::Zeroizing;
 
 use crate::cbor::{SecretBytes, decode_canonical, encode, encode_secret};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use crate::model::duplicates::account_key;
 
 use crate::store::{Change, after_last, next_position, unix_now};
 use crate::{
@@ -297,6 +299,12 @@ impl BackupContents {
                 })
             })
             .collect::<Result<Vec<BackupVault>, VaultError>>()?;
+        if vaults
+            .iter()
+            .any(|vault| vault.entries.len() > crate::MAX_VAULT_ENTRIES)
+        {
+            return Err(VaultError::TooLarge);
+        }
         let mut vault_ids = BTreeSet::new();
         for vault in &vaults {
             let mut items = BTreeSet::new();
@@ -538,16 +546,13 @@ impl VaultStore {
                 changes.push(Change::Folder(target, id, folder));
                 report.folders_created += 1;
             }
-            let mut present: Vec<(ItemId, &Entry)> = existing
-                .map(|state| {
-                    state
-                        .entries
-                        .iter()
-                        .map(|(id, sealed)| (*id, &sealed.value))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let stored = present.len();
+            let mut present: HashMap<_, Vec<_>> = HashMap::new();
+            for (id, sealed) in existing.into_iter().flat_map(|state| &state.entries) {
+                present
+                    .entry(account_key(sealed.value.otp()))
+                    .or_default()
+                    .push((*id, &sealed.value, true));
+            }
             let mut next_order = self.next_entry_order(target)?;
             let mut entries: Vec<_> = backup.entries.iter().collect();
             entries.sort_by_key(|(id, entry)| (entry.order(), *id));
@@ -556,23 +561,31 @@ impl VaultStore {
                     item,
                     in_trash: entry.trashed().is_some(),
                 };
+                let key = account_key(entry.otp());
+                let same_account = present.get(&key).map(Vec::as_slice).unwrap_or_default();
                 let (outcome, matches) = if taken.insert(*id) {
-                    let duplicate = present
-                        .iter()
-                        .find(|(_, other)| classify(other.otp(), entry.otp()) == Match::Duplicate);
-                    let swaps: Vec<Existing> = present[..stored]
-                        .iter()
-                        .filter(|(_, other)| {
-                            classify(other.otp(), entry.otp()) == Match::PossibleSeedSwap
-                        })
-                        .map(|(item, other)| found(*item, other))
-                        .collect();
+                    let duplicate = same_account.iter().find(|(_, other, _)| {
+                        classify(other.otp(), entry.otp()) == Match::Duplicate
+                    });
+                    let swaps = |stored: bool| -> Vec<Existing> {
+                        same_account
+                            .iter()
+                            .filter(|(_, other, in_store)| {
+                                *in_store == stored
+                                    && classify(other.otp(), entry.otp()) == Match::PossibleSeedSwap
+                            })
+                            .map(|(item, other, _)| found(*item, other))
+                            .collect()
+                    };
+                    let stored_swaps = swaps(true);
                     match duplicate {
-                        Some((item, other)) => {
+                        Some((item, other, _)) => {
                             (RestoreOutcome::AlreadyHere, vec![found(*item, other)])
                         }
-                        None if !swaps.is_empty() => (RestoreOutcome::DifferentKey, swaps),
-                        None => (RestoreOutcome::Added, Vec::new()),
+                        None if !stored_swaps.is_empty() => {
+                            (RestoreOutcome::DifferentKey, stored_swaps)
+                        }
+                        None => (RestoreOutcome::Added, swaps(false)),
                     }
                 } else {
                     let same_id = existing
@@ -589,7 +602,7 @@ impl VaultStore {
                         next_order = next_position(next_order)?;
                         restored.set_favourite(favourite_positions.get(&(index, *id)).copied());
                         changes.push(Change::Entry(target, *id, Box::new(restored)));
-                        present.push((*id, entry));
+                        present.entry(key).or_default().push((*id, entry, false));
                         report.added += 1;
                     }
                 }
@@ -1363,5 +1376,77 @@ mod review_regressions {
             Some(VaultError::InvalidField)
         );
         assert!(fixture.store.entries(personal).unwrap().is_empty());
+    }
+
+    #[test]
+    fn two_seeds_for_one_account_inside_a_backup_are_both_kept_and_flagged() {
+        let mut fixture = fixture();
+        let first = Entry::new(otp("luna", b"the first seed bytes"), 1);
+        let second = Entry::new(otp("luna", b"another seed entirely"), 2);
+        let contents = personal_backup(
+            Vec::new(),
+            vec![(ItemId([2; ID_LEN]), first), (ItemId([3; ID_LEN]), second)],
+        );
+        let report = fixture.store.restore_backup(&contents).unwrap();
+        assert_eq!((report.added, report.seed_swaps), (2, 0));
+        assert!(report.items[0].matches.is_empty());
+        assert_eq!(report.items[1].outcome, RestoreOutcome::Added);
+        assert_eq!(
+            report.items[1].matches,
+            vec![Existing {
+                item: ItemId([2; ID_LEN]),
+                in_trash: false
+            }]
+        );
+        let personal = fixture.store.personal_vault();
+        assert_eq!(fixture.store.entries(personal).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_vault_holds_at_most_the_entry_cap_in_a_store_and_in_a_backup() {
+        let mut fixture = fixture();
+        let entries = |count: usize| -> Vec<(ItemId, Entry)> {
+            (0..count)
+                .map(|index| {
+                    let mut id = [0; ID_LEN];
+                    id[..8].copy_from_slice(&(index as u64 + 1).to_be_bytes());
+                    let account = format!("account {index}");
+                    (
+                        ItemId(id),
+                        Entry::new(otp(&account, b"a shared test seed"), 1),
+                    )
+                })
+                .collect()
+        };
+        let over = personal_backup(Vec::new(), entries(crate::MAX_VAULT_ENTRIES + 1));
+        assert_eq!(
+            BackupContents::from_cbor(&over.to_cbor()).err(),
+            Some(VaultError::TooLarge)
+        );
+        assert_eq!(
+            fixture.store.restore_backup(&over).err(),
+            Some(VaultError::TooLarge)
+        );
+        let full = personal_backup(Vec::new(), entries(crate::MAX_VAULT_ENTRIES));
+        let full = BackupContents::from_cbor(&full.to_cbor()).unwrap();
+        assert_eq!(
+            fixture.store.restore_backup(&full).unwrap().added,
+            crate::MAX_VAULT_ENTRIES
+        );
+        let personal = fixture.store.personal_vault();
+        assert_eq!(
+            fixture
+                .store
+                .add_entry(personal, otp("one more", b"a shared test seed"), false)
+                .err(),
+            Some(VaultError::TooLarge)
+        );
+        let other = fixture.store.create_vault("Other").unwrap();
+        assert!(
+            fixture
+                .store
+                .add_entry(other, otp("one more", b"a shared test seed"), false)
+                .is_ok()
+        );
     }
 }

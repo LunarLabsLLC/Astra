@@ -17,15 +17,16 @@ pub use envelope::{
 };
 pub use error::VaultError;
 pub use keys::{
-    MIN_DISTINCT_CHARS, MIN_PASSWORD_CHARS, PasswordSlot, PasswordStrength, PasswordTarget,
-    WRAP_LABEL, WrapContext, WrappedKey, normalize_password, password_strength,
+    MAX_PASSWORD_LEN, MIN_DISTINCT_CHARS, MIN_PASSWORD_CHARS, PasswordSlot, PasswordStrength,
+    PasswordTarget, WRAP_LABEL, WrapContext, WrappedKey, normalize_password, password_strength,
 };
 pub use manifest::{
     MANIFEST_META_LABEL, MANIFEST_SIGNATURE_LABEL, MAX_MANIFEST_LEN, ManifestHeader,
     ManifestHistory, SignedManifest,
 };
 pub use model::{
-    Entry, EntryEdit, Folder, MAX_LIST_LEN, MAX_RECORD_LEN, Match, Vault, VaultKind, classify,
+    Entry, EntryEdit, Folder, MAX_LIST_LEN, MAX_RECORD_LEN, MAX_VAULT_ENTRIES, Match, Vault,
+    VaultKind, classify,
 };
 pub use store::{AddOutcome, Existing, Protection, Unlock, UnlockMethods, VaultStore};
 
