@@ -32,6 +32,7 @@ Evidence tiers: **M1** = measured on the build Mac. **Sim** = measured in the iO
 | 4a | Flags for "Use my passcode only" | `[.privateKeyUsage, .devicePasscode]` | M1 + Docs |
 | 4b | `LAContext` reuse across the two `agree` calls of one unlock | 2 calls measured; one prompt not proven | M1 + Docs; Open |
 | 4c | Behaviour after a biometric enrolment change | From docs | Docs; Open |
+| 5 | The recommended configuration (`WhenUnlockedThisDeviceOnly` + `.userPresence`) created and used on an unlocked device | Not run: the screen stayed locked and no person was present | Open |
 
 ## How it was run
 
@@ -40,7 +41,7 @@ Evidence tiers: **M1** = measured on the build Mac. **Sim** = measured in the iO
 - `scripts/macos.sh` runs every macOS probe, one process per probe, each under a 30-second alarm. It writes `evidence/01` to `03`.
 - `scripts/simulator.sh` runs two test bundles with `xcodebuild test`: the Swift package's hostless tests, and `Host/ProbeHost.xcodeproj`, a minimal app that hosts the same probes. Signing is "Sign to Run Locally" (`CODE_SIGN_IDENTITY=-`, no team, no profile). It writes `evidence/04`.
 - **No person was present.** Every run was over ssh while the console screen was locked (`CGSSessionScreenIsLocked = true`). Keys that need authentication were used with `LAContext.interactionNotAllowed = true`. Such a call fails at once with "user interaction required" and shows no prompt. Nothing tried to get around a prompt.
-- The SE vault test uses `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (`SPIKE_ACCESSIBLE=afterFirstUnlock`), because the screen stayed locked (see 1d). The class only changes when the key may be used. It does not change the construction.
+- The SE vault test uses `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (`SPIKE_ACCESSIBLE=afterFirstUnlock`), because `WhenUnlocked` keys failed in this session (see 1d). The class only changes when the key may be used. It does not change the construction.
 - macOS Keychain calls always set `kSecUseDataProtectionKeychain`, so no probe touched a file-based keychain.
 
 ## 1. macOS Secure Enclave through CryptoKit
@@ -95,9 +96,9 @@ The successful creations ran with interaction disabled, so creating a key needs 
 
 Findings:
 
-- **No biometry flag can be used when no biometrics are enrolled.** That includes `biometryCurrentSet` OR'd with the passcode. Apple documents `.userPresence` as equivalent to `.biometryAny, .or, .devicePasscode` [D4], yet `.userPresence` was created and the explicit OR was refused. Astra must not build its own OR'd flags.
+- **On this Mac, with no biometrics enrolled and no Touch ID accessory paired, no biometry flag could be used.** That includes `biometryCurrentSet` OR'd with the passcode. Apple documents `.userPresence` as equivalent to `.biometryAny, .or, .devicePasscode` [D4], yet `.userPresence` was created and the explicit OR was refused. Astra must not build its own OR'd flags. Confirm the OR result on a device with enrolled biometrics before treating it as general.
 - **The public key needs no authentication.** `unwrap_with_agreement` calls `public_key()` before `agree()`. Only `agree` prompts, so the FFI shape needs no change for this.
-- **`kSecAttrAccessibleWhenUnlockedThisDeviceOnly` keys cannot be created while the Mac's screen is locked.** Every flag returned `errSecInteractionNotAllowed` (-25308), with or without a context. For biometry flags the LocalAuthentication check failed first. An SE unwrap therefore only works while the Mac is unlocked. That suits an interactive unlock. It does not suit any work done in the background while the device is locked.
+- **`kSecAttrAccessibleWhenUnlockedThisDeviceOnly` keys could not be created in this session.** Every flag returned `errSecInteractionNotAllowed` (-25308), with or without a context. The session was ssh and the console screen was locked, and the two causes were not separated: no unlocked control run was possible. For biometry flags the LocalAuthentication check failed first. If the cause is the screen lock, as the class's documented meaning suggests [D10], an SE unwrap works only while the Mac is unlocked. That suits an interactive unlock, but not work done in the background while the device is locked.
 
 ## 2. Keychain wrapping key (Apple without a Secure Enclave)
 
@@ -119,7 +120,7 @@ The ADR's "this-device-only class" is `kSecAttrAccessibleWhenUnlockedThisDeviceO
 - A random 32-byte key was stored as `kSecClassGenericPassword` with `kSecAttrSynchronizable = false`.
 - Read back, its attributes were `pdmn = aku` and `sync = 0`.
 - CryptoKit `ChaChaPoly` with the key wrapped a 32-byte User Key into 60 bytes and unwrapped it. A different AAD was refused.
-- The same run with `.userPresence` access control also round-tripped with interaction disabled, so **the simulator does not enforce user presence** (no passcode is set there). Prompts cannot be tested in the simulator.
+- The same run with `.userPresence` access control also round-tripped with interaction disabled, so **the simulator does not enforce user presence** The reason was not determined. Prompts cannot be tested in the simulator.
 - Signing was ad-hoc with no team and no embedded profile. Xcode added only a simulated `application-identifier` entitlement, and that was enough.
 
 **Simulator, hostless test bundle.** `-34018` (`errSecMissingEntitlement`). This says nothing about apps: an SPM test bundle has no app identifier.
@@ -128,7 +129,7 @@ The ADR's "this-device-only class" is `kSecAttrAccessibleWhenUnlockedThisDeviceO
 
 - Unsigned CLI: `SecItemAdd` with `kSecUseDataProtectionKeychain` returns `-34018` for both classes.
 - Ad-hoc signed with a `keychain-access-groups` entitlement: the process is killed at launch (exit 137, `Killed: 9`).
-- TN3137: only the data protection keychain honours `kSecAttrAccessible` on macOS. The file-based keychain is "on the road to deprecation" [D11].
+- `kSecAttrAccessible` applies to data protection keychain items on macOS [D10]. TN3137: the access groups come from code-signing entitlements, and "These entitlements must be authorized by a provisioning profile"; the file-based keychain is "on the road to deprecation" [D11].
 - So on macOS the Keychain row needs a build signed with a provisioning profile that grants an application identifier. Development and CI builds without one have no Keychain path. They must report "Password only", or use the SE where present.
 
 **FFI note.** `WrappingKey` leaves the AEAD to the platform. On Apple that means CryptoKit (`ChaChaPoly` here). This is a reviewed platform library, not Astra code, but the ADR should name it.
@@ -140,7 +141,7 @@ Evidence: [`04-simulator.txt`](evidence/04-simulator.txt)
 | Check | Simulator result |
 | --- | --- |
 | `SecureEnclave.isAvailable` | **`true`** |
-| SE key agreement: create, restore, `agree` | Works; ECDH equals software. `dataRepresentation` is 143 bytes (324 on the M1), so this is a different implementation, not the Mac's Secure Enclave |
+| SE key agreement: create, restore, `agree` | Works; ECDH equals software. `dataRepresentation` is 143 bytes (324 on the M1), a different format. What backs it was not determined. The labelling rule below holds either way |
 | Vector check in CryptoKit | Pass |
 | Keychain wrapping key in an app | Pass (`aku`, not synchronizable) |
 | User presence on Keychain items | Not enforced |
@@ -185,7 +186,7 @@ Expected design: create one `LAContext` per unlock and evaluate it once with `ev
 
 Manual test, needed before the iOS and macOS apps ship:
 
-- Run `keystore-spike` (or the app) on a Touch ID Mac and on an iPhone, with `.userPresence`.
+- Run `keystore-spike` (or the app) on a Touch ID Mac and on an iPhone, with `.userPresence` and `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, while the device is unlocked and a person is present. This also serves as the control run for the -25308 result in 1d.
 - Count the prompts per unlock, once with one shared evaluated context and once without.
 
 If the shared context still prompts twice, the fix is in the core: wrap the device identity seed under the User Key, so that an unlock needs one `agree`. That changes the ADR's "Per device, wrapped by DWK" for the DSK and needs a maintainer decision.
@@ -200,7 +201,7 @@ From docs only, because this Mac has no biometrics:
 
 Apple documents no rule for an invalidated `biometryCurrentSet` OR'd with `.devicePasscode`. On this Mac that combination cannot even be created without enrolled biometrics.
 
-To detect a change, LocalAuthentication offers `LAContext.domainState` (iOS 18, macOS 15) [D5]. It replaces `evaluatedPolicyDomainState`, which is deprecated since iOS 18 and macOS 15 [D5]. Its value differs between processes [D5]. With `.userPresence` Astra does not need to detect a change at all.
+To detect a change, LocalAuthentication offers `LAContext.domainState` (iOS 18, macOS 15) [D5]. `evaluatedPolicyDomainState` is deprecated since iOS 18 and macOS 15, and its page notes that its value differs between processes [D5]. Whether `domainState` behaves the same was not checked. With `.userPresence` Astra does not need to detect a change at all.
 
 Manual test: on a Touch ID Mac, create a `.userPresence` key, add a finger, and confirm `agree` still succeeds after the prompt.
 
@@ -208,11 +209,11 @@ Manual test: on a Touch ID Mac, create a `.userPresence` key, add a finger, and 
 
 ### ADR 0002
 
-1. Apple SE row, gate column: `[.privateKeyUsage, .userPresence]` for biometric unlock, `[.privateKeyUsage, .devicePasscode]` for "Use my passcode only", class `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`. Never biometry-only flags.
+1. Apple SE row, gate column: `[.privateKeyUsage, .userPresence]` for biometric unlock, `[.privateKeyUsage, .devicePasscode]` for "Use my passcode only", class `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`. Never biometry-only flags (measured on one Mac without biometrics; confirm on a device with enrolled biometrics). Before the row is final, create and use this configuration once on an unlocked device with a person present (item 5).
 2. Apple SE row, label: "only after the SE key was created successfully **on a device, never in the simulator**."
 3. Apple without SE row: class `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` (`aku`, verified), not synchronizable, data protection keychain. Requires a signed build with an application identifier; unsigned and ad-hoc macOS builds fall back to "Password only". The wrap AEAD is CryptoKit `ChaChaPoly`.
 4. Amendment A item 5, Apple part: answered by `.userPresence` (docs plus creation measured). Prompt behaviour after re-enrolment is a manual test.
-5. New: `…WhenUnlockedThisDeviceOnly` blocks SE creation and use while the device is locked (measured on macOS). Any extension or background task that must unwrap while locked needs its own decision. This spike does not settle it.
+5. New: `…WhenUnlockedThisDeviceOnly` SE keys could not be created over ssh with the console locked (-25308; cause not isolated, see 1d). If the lock is the cause, SE use is impossible while the device is locked. Any extension or background task that must unwrap while locked needs its own decision. This spike does not settle it.
 6. Mac hardware list: replace "Apple silicon and T2 Macs" with Apple's wording [D12] and runtime detection.
 
 ### FFI (PR #4 or a follow-up)
@@ -228,7 +229,7 @@ Manual test: on a Touch ID Mac, create a `.userPresence` key, add a finger, and 
 
 ## What was left on the build Mac
 
-The spike ran in `~/astra-spike`, with Rust under `~/astra-spike/rustup` and `~/astra-spike/cargo` (installed with `--no-modify-path`). The removals and what remains are recorded in infradocs `apple/README.md` (2026-11-28 entry).
+The spike ran in `~/astra-spike`, with Rust under `~/astra-spike/rustup` and `~/astra-spike/cargo` (installed with `--no-modify-path`). The removals and what remains are recorded in infradocs `apple/README.md` (2026-11-29 03:19Z entry).
 
 ## Sources
 
