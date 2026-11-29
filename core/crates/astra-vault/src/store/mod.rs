@@ -208,7 +208,7 @@ impl VaultStore {
                 registry: (0, [0; astra_crypto::KEY_LEN]),
                 vaults: BTreeMap::new(),
                 slots: BTreeMap::new(),
-                fallback: identity.is_none().then_some(device),
+                fallback: None,
             },
             registry,
             pending,
@@ -1553,7 +1553,7 @@ impl VaultStore {
             staged.heads.insert(vault, commit);
         }
         let mut account = self.account.clone();
-        if !self.pending.is_empty() {
+        if !self.pending.is_empty() && self.needs_device_enrolment() {
             account.fallback = Some(self.device);
         }
         account.generation = next_position(account.generation)?;
@@ -2418,6 +2418,18 @@ mod tests {
             assert!(store.registry.active(genesis).is_none());
             assert_eq!(store.registry.active_devices().count(), 2);
         }
+    }
+
+    #[test]
+    fn only_a_store_without_a_device_identity_records_a_fallback_device() {
+        let device_fixture = fixture();
+        let device_key = Counting::fixed();
+        let store =
+            VaultStore::create(&device_fixture.path, Protection::Device(&device_key)).unwrap();
+        assert_eq!(store.account.fallback, None);
+        let password_fixture = fixture();
+        let store = VaultStore::create(&password_fixture.path, password()).unwrap();
+        assert_eq!(store.account.fallback, Some(store.device));
     }
 
     #[test]
