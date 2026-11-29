@@ -76,8 +76,11 @@ class EndToEndTest {
 
         store.create(NewProtection.Device(DeviceKey.Wrapping(key)))
         val recoveryKey = store.takeNewRecoveryKey()!!
-        assertEquals(69, recoveryKey.grouped.length)
+        val grouped = recoveryKey.grouped()
+        assertEquals(69, grouped.length)
+        assertFalse(recoveryKey.toString().contains(grouped))
         assertEquals(null, store.takeNewRecoveryKey())
+        assertTrue(store.recoveryKeyDisplayed())
         assertEquals(ProtectionLevel.SOFTWARE, store.deviceProtection())
 
         val personal = store.vaults().single { it.personal }.id
@@ -114,7 +117,7 @@ class EndToEndTest {
         assertTrue(reopened.code in setOf(totp(seed, now - 1), totp(seed, now)), reopened.code)
 
         store.lock()
-        store.unlock(Credential.RecoveryKey(recoveryKey.grouped.toByteArray()))
+        store.unlock(Credential.RecoveryKey(grouped.toByteArray()))
         assertEquals(null, store.deviceProtection())
         assertTrue(store.needsDeviceEnrolment())
         store.enrolDevice(DeviceKey.Wrapping(key))

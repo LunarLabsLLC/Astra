@@ -10,6 +10,8 @@ pub enum AstraError {
     Locked,
     #[error("the vault store is already unlocked")]
     AlreadyUnlocked,
+    #[error("the vault store is waiting for the keystore; try again")]
+    Busy,
     #[error("a vault store already exists at this path")]
     AlreadyExists,
     #[error("no vault, folder or entry has this id")]
@@ -22,12 +24,16 @@ pub enum AstraError {
     RecoveryKeyMistyped,
     #[error("the credential does not open this vault store")]
     WrongCredential,
+    #[error("this action needs the Recovery Key or the master password")]
+    CredentialTooWeak,
     #[error("the keystore refused the operation")]
     DeviceKey { reason: DeviceKeyError },
     #[error("the operation is not allowed on this item")]
     NotAllowed,
     #[error("no Recovery Key was created for this vault store")]
     NoRecoveryKey,
+    #[error("no replacement Recovery Key is waiting for confirmation")]
+    NoPendingRecoveryKey,
     #[error("the data is damaged or not an Astra file")]
     InvalidData,
     #[error("the data was made by a newer version of Astra")]

@@ -108,7 +108,7 @@ fn new_device(key: &Arc<TestKey>) -> NewProtection {
     NewProtection::Device { key: wrapping(key) }
 }
 
-fn create(store: &AstraStore, protection: NewProtection) -> RecoveryKeyDisplay {
+fn create(store: &AstraStore, protection: NewProtection) -> Arc<RecoveryKeyDisplay> {
     store.create(protection).unwrap();
     store.take_new_recovery_key().unwrap().unwrap()
 }
@@ -127,8 +127,8 @@ fn create_add_code_lock_and_unlock_end_to_end() {
     let key = TestKey::new(Ok(ProtectionLevel::Software));
     assert!(!store.exists());
     let recovery_key = create(&store, new_device(&key));
-    assert_eq!(recovery_key.grouped.len(), 69);
-    assert_eq!(store.take_new_recovery_key().unwrap(), None);
+    assert_eq!(recovery_key.grouped().len(), 69);
+    assert!(store.take_new_recovery_key().unwrap().is_none());
     assert_eq!(
         store.device_protection().unwrap(),
         Some(ProtectionLevel::Software)
@@ -159,7 +159,7 @@ fn create_add_code_lock_and_unlock_end_to_end() {
     let methods = store.unlock_methods().unwrap();
     assert!(methods.device_key && methods.recovery_key && !methods.password);
     store.unlock(device(&key)).unwrap();
-    assert_eq!(store.take_new_recovery_key().unwrap(), None);
+    assert!(store.take_new_recovery_key().unwrap().is_none());
     assert!(!store.needs_device_enrolment().unwrap());
     assert_eq!(
         store.entries(personal.clone()).unwrap()[0]
@@ -175,7 +175,7 @@ fn create_add_code_lock_and_unlock_end_to_end() {
     store.lock();
     store
         .unlock(Credential::RecoveryKey {
-            recovery_key: recovery_key.grouped.clone().into_bytes().into(),
+            recovery_key: recovery_key.grouped().into_bytes().into(),
         })
         .unwrap();
     assert_eq!(store.device_protection().unwrap(), None);
@@ -334,7 +334,7 @@ fn display_models_and_codes_never_carry_the_seed() {
 fn export_requires_a_verified_credential() {
     let directory = TempDir::new();
     let store = directory.store("vault.sqlite");
-    let key = TestKey::new(Ok(ProtectionLevel::Software));
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
     let recovery_key = create(&store, new_device(&key));
     let personal = store.vaults().unwrap()[0].id.clone();
     let entry = added(
@@ -351,9 +351,9 @@ fn export_requires_a_verified_credential() {
         .err(),
         Some(AstraError::NotFound)
     );
-    assert!(export(device(&TestKey::new(Ok(ProtectionLevel::Software)))).is_err());
+    assert!(export(device(&TestKey::new(Ok(ProtectionLevel::Tee)))).is_err());
     let exported = export(Credential::RecoveryKey {
-        recovery_key: recovery_key.grouped.into_bytes().into(),
+        recovery_key: recovery_key.grouped().into_bytes().into(),
     })
     .unwrap();
     assert!(exported.contains(&seed_base32()));
@@ -361,11 +361,67 @@ fn export_requires_a_verified_credential() {
 }
 
 #[test]
-fn replacing_the_recovery_key_needs_reauthentication_and_retires_the_old_one() {
+fn a_software_or_keyring_device_key_cannot_confirm_export_or_replacement() {
+    for level in [ProtectionLevel::Software, ProtectionLevel::Keyring] {
+        let directory = TempDir::new();
+        let store = directory.store("vault.sqlite");
+        let key = TestKey::new(Ok(level));
+        let recovery_key = create(&store, new_device(&key));
+        let personal = store.vaults().unwrap()[0].id.clone();
+        let entry = added(
+            store
+                .add_from_uri(personal.clone(), uri("GitHub", "luna"), false)
+                .unwrap(),
+        );
+        assert_eq!(
+            store
+                .export_entry_uri_confirmed(personal.clone(), entry.clone(), device(&key))
+                .err(),
+            Some(AstraError::CredentialTooWeak)
+        );
+        assert_eq!(
+            store.replace_recovery_key(device(&key)).err(),
+            Some(AstraError::CredentialTooWeak)
+        );
+        let credential = || Credential::RecoveryKey {
+            recovery_key: recovery_key.grouped().into_bytes().into(),
+        };
+        assert!(
+            store
+                .export_entry_uri_confirmed(personal, entry, credential())
+                .is_ok()
+        );
+        assert!(store.replace_recovery_key(credential()).is_ok());
+    }
+    let directory = TempDir::new();
+    let store = directory.store("password.sqlite");
+    store
+        .create(NewProtection::Password {
+            password: b"correct horse battery".to_vec().into(),
+            profile: PasswordProfile::Constrained,
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .replace_recovery_key(device(&TestKey::new(Ok(ProtectionLevel::Tee))))
+            .err(),
+        Some(AstraError::CredentialTooWeak)
+    );
+}
+
+#[test]
+fn replacing_the_recovery_key_is_two_phase() {
     let directory = TempDir::new();
     let store = directory.store("vault.sqlite");
-    let key = TestKey::new(Ok(ProtectionLevel::Software));
+    let key = TestKey::new(Ok(ProtectionLevel::StrongBox));
     let first = create(&store, new_device(&key));
+    assert!(store.recovery_key_displayed().unwrap());
+    let unlock_with = |display: &RecoveryKeyDisplay| {
+        store.lock();
+        store.unlock(Credential::RecoveryKey {
+            recovery_key: display.grouped().into_bytes().into(),
+        })
+    };
     assert!(
         store
             .replace_recovery_key(Credential::RecoveryKey {
@@ -373,19 +429,34 @@ fn replacing_the_recovery_key_needs_reauthentication_and_retires_the_old_one() {
             })
             .is_err()
     );
-    let second = store.replace_recovery_key(device(&key)).unwrap();
-    assert_ne!(first, second);
-    store.lock();
     assert_eq!(
-        store
-            .unlock(Credential::RecoveryKey {
-                recovery_key: first.grouped.into_bytes().into()
-            })
-            .err(),
+        store.confirm_recovery_key().err(),
+        Some(AstraError::NoPendingRecoveryKey)
+    );
+    let abandoned = store.replace_recovery_key(device(&key)).unwrap();
+    assert_ne!(first.grouped(), abandoned.grouped());
+    assert_eq!(
+        unlock_with(&abandoned).err(),
         Some(AstraError::WrongCredential)
     );
-    let mut mistyped = second.grouped.clone().into_bytes();
+    unlock_with(&first).unwrap();
+    assert_eq!(
+        store.confirm_recovery_key().err(),
+        Some(AstraError::NoPendingRecoveryKey)
+    );
+    assert_eq!(
+        store.replace_recovery_key(device(&key)).err(),
+        Some(AstraError::CredentialTooWeak)
+    );
+    store.lock();
+    store.unlock(device(&key)).unwrap();
+    let second = store.replace_recovery_key(device(&key)).unwrap();
+    store.confirm_recovery_key().unwrap();
+    assert!(store.recovery_key_displayed().unwrap());
+    assert_eq!(unlock_with(&first).err(), Some(AstraError::WrongCredential));
+    let mut mistyped = second.grouped().into_bytes();
     mistyped[0] = if mistyped[0] == b'A' { b'B' } else { b'A' };
+    store.lock();
     assert_eq!(
         store
             .unlock(Credential::RecoveryKey {
@@ -394,11 +465,22 @@ fn replacing_the_recovery_key_needs_reauthentication_and_retires_the_old_one() {
             .err(),
         Some(AstraError::RecoveryKeyMistyped)
     );
-    store
-        .unlock(Credential::RecoveryKey {
-            recovery_key: second.grouped.into_bytes().into(),
-        })
-        .unwrap();
+    unlock_with(&second).unwrap();
+    assert!(store.recovery_key_displayed().unwrap());
+}
+
+#[test]
+fn a_recovery_key_never_shown_is_reported_as_not_displayed() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    store.create(new_device(&key)).unwrap();
+    assert!(!store.recovery_key_displayed().unwrap());
+    store.lock();
+    store.unlock(device(&key)).unwrap();
+    assert_eq!(store.take_new_recovery_key().unwrap().map(|_| ()), None);
+    assert!(!store.recovery_key_displayed().unwrap());
+    assert!(store.unlock_methods().unwrap().recovery_key);
 }
 
 #[test]
@@ -532,7 +614,7 @@ fn backups_restore_into_a_new_store() {
         .restore_backup(
             backup.clone(),
             BackupCredential::RecoveryKey {
-                recovery_key: recovery_key.grouped.into_bytes().into(),
+                recovery_key: recovery_key.grouped().into_bytes().into(),
             },
         )
         .unwrap();
@@ -686,4 +768,241 @@ fn an_agreement_key_is_reported_only_as_the_platform_reported_it() {
         store.device_protection().unwrap(),
         Some(ProtectionLevel::Software)
     );
+}
+
+struct MismatchedEnclave {
+    reported: EnclaveStandIn,
+    agreeing: EnclaveStandIn,
+    public_key_calls: Mutex<u32>,
+}
+
+impl AgreementKey for MismatchedEnclave {
+    fn public_key(&self) -> Result<Vec<u8>, DeviceKeyError> {
+        *self.public_key_calls.lock().unwrap() += 1;
+        self.reported.public_key()
+    }
+
+    fn agree(&self, ephemeral_public_key: Vec<u8>) -> Result<SecretBytes, DeviceKeyError> {
+        self.agreeing.agree(ephemeral_public_key)
+    }
+
+    fn protection_level(&self) -> Result<ProtectionLevel, DeviceKeyError> {
+        Ok(ProtectionLevel::SecureEnclave)
+    }
+}
+
+fn stand_in() -> EnclaveStandIn {
+    EnclaveStandIn {
+        secret: p256::SecretKey::try_generate().unwrap(),
+        level: ProtectionLevel::SecureEnclave,
+        refuse: None,
+    }
+}
+
+struct UnwrapFails(Arc<TestKey>);
+
+impl WrappingKey for UnwrapFails {
+    fn wrap(&self, aad: Vec<u8>, key: Vec<u8>) -> Result<Vec<u8>, DeviceKeyError> {
+        self.0.wrap(aad, key)
+    }
+
+    fn unwrap(&self, _: Vec<u8>, _: Vec<u8>) -> Result<SecretBytes, DeviceKeyError> {
+        Err(DeviceKeyError::Failed)
+    }
+
+    fn protection_level(&self) -> Result<ProtectionLevel, DeviceKeyError> {
+        Ok(ProtectionLevel::Tee)
+    }
+}
+
+#[test]
+fn a_device_key_that_does_not_round_trip_is_never_enrolled() {
+    let directory = TempDir::new();
+    let mismatched = Arc::new(MismatchedEnclave {
+        reported: stand_in(),
+        agreeing: stand_in(),
+        public_key_calls: Mutex::new(0),
+    });
+    let store = directory.store("agreement.sqlite");
+    assert_eq!(
+        store
+            .create(NewProtection::Device {
+                key: DeviceKey::Agreement {
+                    key: mismatched.clone()
+                }
+            })
+            .err(),
+        Some(AstraError::DeviceKey {
+            reason: DeviceKeyError::Failed
+        })
+    );
+    assert_eq!(*mismatched.public_key_calls.lock().unwrap(), 1);
+    assert!(!store.exists());
+    assert!(store.is_locked());
+
+    let unwrap_fails = Arc::new(UnwrapFails(TestKey::new(Ok(ProtectionLevel::Tee))));
+    let store = directory.store("wrapping.sqlite");
+    assert!(
+        store
+            .create(NewProtection::Device {
+                key: DeviceKey::Wrapping {
+                    key: unwrap_fails.clone()
+                }
+            })
+            .is_err()
+    );
+    assert!(!store.exists());
+    assert!(store.is_locked());
+
+    let store = directory.store("password.sqlite");
+    store
+        .create(NewProtection::Password {
+            password: b"correct horse battery".to_vec().into(),
+            profile: PasswordProfile::Constrained,
+        })
+        .unwrap();
+    assert!(
+        store
+            .enrol_device(DeviceKey::Wrapping {
+                key: unwrap_fails.clone()
+            })
+            .is_err()
+    );
+    assert!(
+        store
+            .enrol_device(DeviceKey::Agreement { key: mismatched })
+            .is_err()
+    );
+    assert!(!store.unlock_methods().unwrap().device_key);
+    assert!(store.needs_device_enrolment().unwrap());
+    assert!(!store.is_locked());
+}
+
+struct ProbingKey {
+    inner: Arc<TestKey>,
+    store: std::sync::OnceLock<Arc<AstraStore>>,
+    seen: Mutex<Vec<(bool, Option<AstraError>)>>,
+    lock_during_call: bool,
+}
+
+impl ProbingKey {
+    fn probe(&self) {
+        let Some(store) = self.store.get().cloned() else {
+            return;
+        };
+        let lock = self.lock_during_call;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let seen = (store.is_locked(), store.vaults().err());
+            if lock {
+                store.lock();
+            }
+            let _ = sender.send(seen);
+        });
+        let seen = receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the store blocked while a platform callback ran");
+        self.seen.lock().unwrap().push(seen);
+    }
+}
+
+impl WrappingKey for ProbingKey {
+    fn wrap(&self, aad: Vec<u8>, key: Vec<u8>) -> Result<Vec<u8>, DeviceKeyError> {
+        self.inner.wrap(aad, key)
+    }
+
+    fn unwrap(&self, aad: Vec<u8>, wrapped: Vec<u8>) -> Result<SecretBytes, DeviceKeyError> {
+        self.probe();
+        self.inner.unwrap(aad, wrapped)
+    }
+
+    fn protection_level(&self) -> Result<ProtectionLevel, DeviceKeyError> {
+        Ok(ProtectionLevel::Tee)
+    }
+}
+
+fn probing(lock_during_call: bool) -> Arc<ProbingKey> {
+    Arc::new(ProbingKey {
+        inner: TestKey::new(Ok(ProtectionLevel::Tee)),
+        store: std::sync::OnceLock::new(),
+        seen: Mutex::new(Vec::new()),
+        lock_during_call,
+    })
+}
+
+#[test]
+fn platform_callbacks_never_block_other_calls_into_the_store() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = probing(false);
+    let credential = || Credential::Device {
+        key: DeviceKey::Wrapping { key: key.clone() },
+    };
+    store
+        .create(NewProtection::Device {
+            key: DeviceKey::Wrapping { key: key.clone() },
+        })
+        .unwrap();
+    key.store.set(store.clone()).ok().unwrap();
+    let personal = store.vaults().unwrap()[0].id.clone();
+    let entry = added(
+        store
+            .add_from_uri(personal.clone(), uri("GitHub", "luna"), false)
+            .unwrap(),
+    );
+    store
+        .export_entry_uri_confirmed(personal.clone(), entry.clone(), credential())
+        .unwrap();
+    assert!(
+        key.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|seen| *seen == (false, Some(AstraError::Busy)))
+    );
+    assert!(!key.seen.lock().unwrap().is_empty());
+    key.seen.lock().unwrap().clear();
+    store.lock();
+    store.unlock(credential()).unwrap();
+    assert!(
+        key.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|seen| *seen == (true, Some(AstraError::Locked)))
+    );
+    assert!(!key.seen.lock().unwrap().is_empty());
+    assert_eq!(store.vaults().unwrap()[0].id, personal);
+}
+
+#[test]
+fn locking_during_a_platform_callback_wins() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = probing(true);
+    let credential = || Credential::Device {
+        key: DeviceKey::Wrapping { key: key.clone() },
+    };
+    store
+        .create(NewProtection::Device {
+            key: DeviceKey::Wrapping { key: key.clone() },
+        })
+        .unwrap();
+    let personal = store.vaults().unwrap()[0].id.clone();
+    let entry = added(
+        store
+            .add_from_uri(personal.clone(), uri("GitHub", "luna"), false)
+            .unwrap(),
+    );
+    key.store.set(store.clone()).ok().unwrap();
+    assert_eq!(
+        store
+            .export_entry_uri_confirmed(personal, entry, credential())
+            .err(),
+        Some(AstraError::Locked)
+    );
+    assert!(store.is_locked());
+    assert_eq!(store.vaults().err(), Some(AstraError::Locked));
+    assert_eq!(store.unlock(credential()).err(), Some(AstraError::Locked));
+    assert!(store.is_locked());
 }

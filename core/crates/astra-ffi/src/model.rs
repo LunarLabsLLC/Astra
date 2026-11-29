@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use astra_crypto::RecoveryKey;
 use zeroize::Zeroizing;
 
 use crate::{AstraError, DeviceKey};
@@ -59,9 +62,24 @@ pub struct UnlockMethods {
     pub password: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(uniffi::Object)]
 pub struct RecoveryKeyDisplay {
-    pub grouped: String,
+    grouped: Zeroizing<String>,
+}
+
+impl RecoveryKeyDisplay {
+    pub(crate) fn of(recovery_key: &RecoveryKey) -> Arc<Self> {
+        Arc::new(Self {
+            grouped: recovery_key.encode(),
+        })
+    }
+}
+
+#[uniffi::export]
+impl RecoveryKeyDisplay {
+    pub fn grouped(&self) -> String {
+        self.grouped.as_str().to_owned()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

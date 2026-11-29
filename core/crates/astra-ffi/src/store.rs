@@ -1,5 +1,6 @@
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use astra_crypto::{Argon2Profile, RecoveryKey};
@@ -23,12 +24,33 @@ struct Session {
     store: VaultStore,
     protection: Option<ProtectionLevel>,
     new_recovery_key: Option<RecoveryKey>,
+    pending_recovery_key: Option<RecoveryKey>,
+}
+
+impl Session {
+    fn new(store: VaultStore, protection: Option<ProtectionLevel>) -> Self {
+        Self {
+            store,
+            protection,
+            new_recovery_key: None,
+            pending_recovery_key: None,
+        }
+    }
+}
+
+enum State {
+    Locked,
+    Opening(u64),
+    Open(Box<Session>),
+    Busy(u64),
 }
 
 #[derive(uniffi::Object)]
 pub struct AstraStore {
     path: PathBuf,
-    session: Mutex<Option<Session>>,
+    state: Mutex<State>,
+    unlocked: AtomicBool,
+    tickets: AtomicU64,
 }
 
 #[uniffi::export]
@@ -37,7 +59,9 @@ impl AstraStore {
     pub fn new(path: String) -> Arc<Self> {
         Arc::new(Self {
             path: PathBuf::from(path),
-            session: Mutex::new(None),
+            state: Mutex::new(State::Locked),
+            unlocked: AtomicBool::new(false),
+            tickets: AtomicU64::new(0),
         })
     }
 
@@ -55,63 +79,42 @@ impl AstraStore {
     }
 
     pub fn create(&self, protection: NewProtection) -> Result<(), AstraError> {
-        let mut guard = self.guard()?;
-        if guard.is_some() {
-            return Err(AstraError::AlreadyUnlocked);
-        }
-        let (store, protection) = match protection {
-            NewProtection::Device { key } => {
-                let platform = PlatformKey::new(&key);
-                let store = VaultStore::create(&self.path, Protection::Device(&platform))
-                    .map_err(|error| device_error(&platform, error))?;
-                (store, Some(platform.protection_level()))
-            }
-            NewProtection::Password { password, profile } => {
-                let profile = match profile {
-                    PasswordProfile::Standard => Argon2Profile::Standard,
-                    PasswordProfile::Constrained => Argon2Profile::Constrained,
-                };
-                let store = VaultStore::create(
-                    &self.path,
-                    Protection::Password(password.bytes(), profile),
-                )?;
-                (store, None)
-            }
-        };
-        let session = guard.insert(Session {
-            store,
-            protection,
-            new_recovery_key: None,
-        });
-        session.new_recovery_key = Some(session.store.create_recovery_key()?);
-        Ok(())
+        self.create_with(protection, |store, recovery_key| {
+            store.install_recovery_key(recovery_key, false)
+        })
     }
 
-    pub fn take_new_recovery_key(&self) -> Result<Option<RecoveryKeyDisplay>, AstraError> {
-        self.with(|session| Ok(session.new_recovery_key.take().map(display)))
+    pub fn take_new_recovery_key(&self) -> Result<Option<Arc<RecoveryKeyDisplay>>, AstraError> {
+        self.with(|session| {
+            let Some(recovery_key) = session.new_recovery_key.take() else {
+                return Ok(None);
+            };
+            if let Err(error) = session.store.mark_recovery_key_displayed() {
+                session.new_recovery_key = Some(recovery_key);
+                return Err(error.into());
+            }
+            Ok(Some(RecoveryKeyDisplay::of(&recovery_key)))
+        })
+    }
+
+    pub fn recovery_key_displayed(&self) -> Result<bool, AstraError> {
+        self.with(|session| Ok(session.store.recovery_key_displayed()))
     }
 
     pub fn unlock(&self, credential: Credential) -> Result<(), AstraError> {
-        let mut guard = self.guard()?;
-        if guard.is_some() {
-            return Err(AstraError::AlreadyUnlocked);
-        }
-        let (store, protection) =
-            with_credential(credential, |unlock| VaultStore::unlock(&self.path, unlock))?;
-        *guard = Some(Session {
-            store,
-            protection,
-            new_recovery_key: None,
-        });
-        Ok(())
+        self.open_with(|| {
+            let (store, protection) =
+                with_credential(credential, |unlock| VaultStore::unlock(&self.path, unlock))?;
+            Ok(Session::new(store, protection))
+        })
     }
 
     pub fn lock(&self) {
-        *self.session.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.close(&mut self.state());
     }
 
     pub fn is_locked(&self) -> bool {
-        self.guard().map_or(true, |guard| guard.is_none())
+        !self.unlocked.load(Ordering::SeqCst)
     }
 
     pub fn needs_device_enrolment(&self) -> Result<bool, AstraError> {
@@ -123,7 +126,7 @@ impl AstraStore {
     }
 
     pub fn enrol_device(&self, key: DeviceKey) -> Result<(), AstraError> {
-        self.with(|session| {
+        self.with_released(|session| {
             let platform = PlatformKey::new(&key);
             session
                 .store
@@ -137,11 +140,28 @@ impl AstraStore {
     pub fn replace_recovery_key(
         &self,
         credential: Credential,
-    ) -> Result<RecoveryKeyDisplay, AstraError> {
+    ) -> Result<Arc<RecoveryKeyDisplay>, AstraError> {
+        self.with_released(|session| {
+            reauthenticate(session, credential)?;
+            let recovery_key = RecoveryKey::generate().map_err(AstraError::from)?;
+            let display = RecoveryKeyDisplay::of(&recovery_key);
+            session.pending_recovery_key = Some(recovery_key);
+            Ok(display)
+        })
+    }
+
+    pub fn confirm_recovery_key(&self) -> Result<(), AstraError> {
         self.with(|session| {
-            reauthenticate(&session.store, credential)?;
+            let recovery_key = session
+                .pending_recovery_key
+                .take()
+                .ok_or(AstraError::NoPendingRecoveryKey)?;
+            if let Err(error) = session.store.install_recovery_key(&recovery_key, true) {
+                session.pending_recovery_key = Some(recovery_key);
+                return Err(error.into());
+            }
             session.new_recovery_key = None;
-            Ok(display(session.store.create_recovery_key()?))
+            Ok(())
         })
     }
 
@@ -151,14 +171,14 @@ impl AstraStore {
         entry_id: String,
         credential: Credential,
     ) -> Result<String, AstraError> {
-        self.with(|session| {
-            reauthenticate(&session.store, credential)?;
-            let mut uri = session
+        let mut uri = self.with_released(|session| {
+            reauthenticate(session, credential)?;
+            Ok(session
                 .store
                 .entry(vault(&vault_id)?, item(&entry_id)?)?
-                .export_uri();
-            Ok(std::mem::take(&mut *uri))
-        })
+                .export_uri())
+        })?;
+        Ok(std::mem::take(&mut *uri))
     }
 
     pub fn vaults(&self) -> Result<Vec<VaultView>, AstraError> {
@@ -497,6 +517,9 @@ impl AstraStore {
         file: Vec<u8>,
         credential: BackupCredential,
     ) -> Result<RestoreSummary, AstraError> {
+        if !matches!(*self.state(), State::Open(_)) {
+            return Err(AstraError::Locked);
+        }
         let backup = BackupFile::from_bytes(&file)?;
         let contents = match credential {
             BackupCredential::RecoveryKey { recovery_key } => {
@@ -520,20 +543,139 @@ impl AstraStore {
 }
 
 impl AstraStore {
-    fn guard(&self) -> Result<std::sync::MutexGuard<'_, Option<Session>>, AstraError> {
-        self.session.lock().map_err(|_| AstraError::Internal)
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn close(&self, state: &mut State) {
+        *state = State::Locked;
+        self.unlocked.store(false, Ordering::SeqCst);
+    }
+
+    fn ticket(&self) -> u64 {
+        self.tickets.fetch_add(1, Ordering::SeqCst)
     }
 
     fn with<T>(
         &self,
         run: impl FnOnce(&mut Session) -> Result<T, AstraError>,
     ) -> Result<T, AstraError> {
-        let mut guard = self.guard()?;
-        let result = run(guard.as_mut().ok_or(AstraError::Locked)?);
+        let mut state = self.state();
+        let result = match &mut *state {
+            State::Open(session) => run(session),
+            State::Busy(_) => return Err(AstraError::Busy),
+            State::Locked | State::Opening(_) => return Err(AstraError::Locked),
+        };
         if matches!(result, Err(AstraError::Stale)) {
-            *guard = None;
+            self.close(&mut state);
         }
         result
+    }
+
+    fn with_released<T>(
+        &self,
+        run: impl FnOnce(&mut Session) -> Result<T, AstraError>,
+    ) -> Result<T, AstraError> {
+        let ticket = self.ticket();
+        let mut session = {
+            let mut state = self.state();
+            match std::mem::replace(&mut *state, State::Busy(ticket)) {
+                State::Open(session) => session,
+                other => {
+                    let error = match other {
+                        State::Busy(_) => AstraError::Busy,
+                        _ => AstraError::Locked,
+                    };
+                    *state = other;
+                    return Err(error);
+                }
+            }
+        };
+        let result = run(&mut session);
+        let mut state = self.state();
+        if !matches!(*state, State::Busy(current) if current == ticket) {
+            return Err(AstraError::Locked);
+        }
+        if matches!(result, Err(AstraError::Stale)) {
+            self.close(&mut state);
+        } else {
+            *state = State::Open(session);
+        }
+        result
+    }
+
+    fn open_with(
+        &self,
+        open: impl FnOnce() -> Result<Session, AstraError>,
+    ) -> Result<(), AstraError> {
+        let ticket = self.ticket();
+        {
+            let mut state = self.state();
+            match *state {
+                State::Locked => *state = State::Opening(ticket),
+                State::Opening(_) => return Err(AstraError::Busy),
+                State::Open(_) | State::Busy(_) => return Err(AstraError::AlreadyUnlocked),
+            }
+        }
+        let result = open();
+        let mut state = self.state();
+        if !matches!(*state, State::Opening(current) if current == ticket) {
+            return result.and(Err(AstraError::Locked));
+        }
+        match result {
+            Ok(session) => {
+                *state = State::Open(Box::new(session));
+                self.unlocked.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+            Err(error) => {
+                *state = State::Locked;
+                Err(error)
+            }
+        }
+    }
+
+    fn create_with(
+        &self,
+        protection: NewProtection,
+        install: impl FnOnce(&mut VaultStore, &RecoveryKey) -> Result<(), VaultError>,
+    ) -> Result<(), AstraError> {
+        self.open_with(|| {
+            let (mut store, protection) = match protection {
+                NewProtection::Device { key } => {
+                    let platform = PlatformKey::new(&key);
+                    let store = VaultStore::create(&self.path, Protection::Device(&platform))
+                        .map_err(|error| device_error(&platform, error))?;
+                    (store, Some(platform.protection_level()))
+                }
+                NewProtection::Password { password, profile } => {
+                    let profile = match profile {
+                        PasswordProfile::Standard => Argon2Profile::Standard,
+                        PasswordProfile::Constrained => Argon2Profile::Constrained,
+                    };
+                    let store = VaultStore::create(
+                        &self.path,
+                        Protection::Password(password.bytes(), profile),
+                    )?;
+                    (store, None)
+                }
+            };
+            let installed = RecoveryKey::generate()
+                .map_err(VaultError::from)
+                .and_then(|recovery_key| install(&mut store, &recovery_key).map(|()| recovery_key));
+            match installed {
+                Ok(recovery_key) => {
+                    let mut session = Session::new(store, protection);
+                    session.new_recovery_key = Some(recovery_key);
+                    Ok(session)
+                }
+                Err(error) => {
+                    drop(store);
+                    remove_store_files(&self.path);
+                    Err(error.into())
+                }
+            }
+        })
     }
 
     fn add(
@@ -591,8 +733,21 @@ fn with_credential<T>(
     }
 }
 
-fn reauthenticate(store: &VaultStore, credential: Credential) -> Result<(), AstraError> {
-    with_credential(credential, |unlock| store.reauthenticate(unlock)).map(|_| ())
+fn reauthenticate(session: &Session, credential: Credential) -> Result<(), AstraError> {
+    if matches!(credential, Credential::Device { .. })
+        && !session.protection.is_some_and(ProtectionLevel::is_hardware)
+    {
+        return Err(AstraError::CredentialTooWeak);
+    }
+    with_credential(credential, |unlock| session.store.reauthenticate(unlock)).map(|_| ())
+}
+
+fn remove_store_files(path: &Path) {
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let _ = std::fs::remove_file(file);
+    }
 }
 
 fn device_error(platform: &PlatformKey<'_>, error: VaultError) -> AstraError {
@@ -604,13 +759,6 @@ fn device_error(platform: &PlatformKey<'_>, error: VaultError) -> AstraError {
 
 fn recovery(text: &SecretBytes) -> Result<RecoveryKey, AstraError> {
     Ok(RecoveryKey::parse(text.text()?)?)
-}
-
-fn display(recovery_key: RecoveryKey) -> RecoveryKeyDisplay {
-    let mut grouped = recovery_key.encode();
-    RecoveryKeyDisplay {
-        grouped: std::mem::take(&mut *grouped),
-    }
 }
 
 fn views(store: &VaultStore, ids: Vec<(VaultId, ItemId)>) -> Result<Vec<EntryView>, AstraError> {
@@ -684,4 +832,35 @@ fn position(index: u32) -> usize {
 
 fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_create_leaves_no_session_and_no_store() {
+        let directory = std::env::temp_dir().join(format!(
+            "astra-ffi-unit-{}",
+            HEXLOWER.encode(&astra_crypto::random_bytes::<8>().unwrap())
+        ));
+        let path = directory.join("vault.sqlite");
+        let store = AstraStore::new(path.to_string_lossy().into_owned());
+        let protection = || NewProtection::Password {
+            password: b"correct horse battery".to_vec().into(),
+            profile: PasswordProfile::Constrained,
+        };
+        assert_eq!(
+            store
+                .create_with(protection(), |_, _| Err(VaultError::Storage))
+                .err(),
+            Some(AstraError::Storage)
+        );
+        assert!(store.is_locked());
+        assert_eq!(store.vaults().err(), Some(AstraError::Locked));
+        assert!(!path.exists());
+        store.create(protection()).unwrap();
+        assert!(!store.is_locked());
+        let _ = std::fs::remove_dir_all(directory);
+    }
 }
