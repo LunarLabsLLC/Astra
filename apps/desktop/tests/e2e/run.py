@@ -88,6 +88,12 @@ class Run:
             keyring.stdin.write(b"e2e-only-keyring-password")
             keyring.stdin.close()
             time.sleep(2)
+        if self.args.a11y:
+            self.spawn(["/usr/lib/at-spi-bus-launcher", "--launch-immediately"], env, stderr=subprocess.DEVNULL)
+            time.sleep(1.5)
+            subprocess.run(["gdbus", "call", "--session", "-d", "org.a11y.Bus", "-o", "/org/a11y/bus", "-m", "org.freedesktop.DBus.Properties.Set", "org.a11y.Status", "IsEnabled", "<true>"], env=env, check=True, stdout=subprocess.DEVNULL)
+            self.spawn(["/usr/lib/at-spi2-registryd"], env, stderr=subprocess.DEVNULL)
+            time.sleep(1)
         settings = Path(env["XDG_CONFIG_HOME"]) / "gg.scala.astra" / "settings.json"
         settings.parent.mkdir(parents=True, exist_ok=True)
         settings.write_text(json.dumps({"theme": self.args.theme, "lockAfter": 300, "clearAfter": 30}))
@@ -111,6 +117,16 @@ class Run:
         reply = subprocess.run([sys.executable, "-I", str(HERE / "clipboard.py")], env=self.env, capture_output=True, text=True, timeout=20)
         return json.loads(reply.stdout or "{}")
 
+    def accessibility(self):
+        reply = subprocess.run([sys.executable, "-I", str(HERE / "atspi.py"), "astra"], env=self.env, capture_output=True, text=True, timeout=60)
+        nodes = json.loads(reply.stdout or "[]")
+        (self.out / "atspi-main.json").write_text(json.dumps(nodes, indent=1))
+        has = lambda role, name: any(node["role"] == role and node["name"].startswith(name) for node in nodes)
+        self.check(has("list", "Accounts"), "AT-SPI exposes the account list as a list named Accounts")
+        self.check(any(node["role"] == "list item" and "code" in node["name"] and "seconds left" in node["name"] for node in nodes), "AT-SPI reads a row as name, account, place, code digits and seconds left")
+        self.check(has("entry", "Search all vaults"), "AT-SPI names the search field")
+        self.check(has("push button", "Copy code") or has("button", "Copy code"), "AT-SPI exposes the Copy code button")
+
     def check(self, condition, message):
         self.steps.append(("ok" if condition else "FAIL", message))
         if not condition:
@@ -133,6 +149,12 @@ class Run:
             while time.time() < deadline and self.clipboard().get("text"):
                 time.sleep(1)
             self.check(not self.clipboard().get("text"), "the clipboard is cleared after the delay")
+        elif name == "identity":
+            reply = subprocess.run(["xprop", "-display", self.env["DISPLAY"], "-name", "Astra", "WM_CLASS"], capture_output=True, text=True)
+            self.check('"gg.scala.astra"' in reply.stdout, f"the main window's WM_CLASS names gg.scala.astra: {reply.stdout.strip()}")
+        elif name == "a11y":
+            if self.args.a11y:
+                self.accessibility()
         elif name == "screenlock":
             subprocess.run(["dbus-send", "--session", "--type=signal", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver.ActiveChanged", "boolean:true"], env=self.env, check=True)
         else:
@@ -192,6 +214,7 @@ def main():
     parser.add_argument("--theme", choices=["light", "dark"], default="light")
     parser.add_argument("--shots", action="store_true")
     parser.add_argument("--clear", action="store_true")
+    parser.add_argument("--a11y", action="store_true")
     parser.add_argument("--display", type=int, default=97)
     parser.add_argument("--timeout", type=int, default=300)
     args = parser.parse_args()

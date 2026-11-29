@@ -31,6 +31,7 @@
   const password = "violet harbour lantern quietly 42";
   try {
     await shot("welcome");
+    await report("wait", "identity");
     (await until(() => button("Create your vault"), "welcome")).click();
     if (config.mode === "keyring") {
       await until(() => heading("Add a master password?"), "optional password step");
@@ -67,6 +68,7 @@
     const remaining = () => Number(document.querySelector(".dcode .cd b").textContent.replace(" s", ""));
     await until(() => /^\d{6}$/.test(document.querySelector(".dcode .code").textContent) && remaining() > 4, "a fresh code", 40000);
     await shot("main");
+    await report("wait", "a11y");
     const shown = document.querySelector(".dcode .code").textContent;
     button("Copy code").click();
     await until(() => document.querySelector(".toast")?.textContent.startsWith("Copied."), "copied toast");
