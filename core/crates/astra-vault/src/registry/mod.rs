@@ -351,6 +351,7 @@ struct DeviceRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Registry {
     account: AccountId,
+    server: &'static str,
     epoch: u64,
     personal: VaultId,
     hashes: Vec<Hash>,
@@ -408,6 +409,7 @@ impl Registry {
         entry.verify(&keys)?;
         Ok(Self {
             account: entry.account,
+            server: LOCAL_SERVER,
             epoch: 0,
             personal: *personal,
             hashes: vec![entry.hash()],
@@ -494,6 +496,9 @@ impl Registry {
     }
 
     fn accepts_self_enrolment(&self, via: Via) -> bool {
+        if self.server != LOCAL_SERVER {
+            return false;
+        }
         match via {
             Via::PasswordCredential => true,
             Via::Recovery => self.recovery.is_none(),
@@ -1293,6 +1298,41 @@ mod tests {
                 "{}",
                 failure["name"]
             );
+        }
+    }
+
+    #[test]
+    fn self_enrolment_is_accepted_only_on_a_local_registry() {
+        let keys = keys();
+        let (local, _) = Registry::genesis(
+            ACCOUNT,
+            EntryKind::Genesis {
+                device: FIRST,
+                key: keys.first.verifying_key(),
+                personal: PERSONAL,
+                recovery: None,
+            },
+            &[&keys.first],
+        )
+        .unwrap();
+        let synced = Registry {
+            server: "https://sync.scala.gg",
+            ..local.clone()
+        };
+        for via in [Via::PasswordCredential, Via::Recovery] {
+            let enrol = |mut registry: Registry| {
+                registry.append(
+                    EntryKind::AddDevice {
+                        device: SECOND,
+                        key: keys.second.verifying_key(),
+                        via,
+                    },
+                    Signer::Device(SECOND),
+                    &[&keys.second],
+                )
+            };
+            assert!(enrol(local.clone()).is_ok());
+            assert_eq!(enrol(synced.clone()).err(), Some(VaultError::UnknownSigner));
         }
     }
 
