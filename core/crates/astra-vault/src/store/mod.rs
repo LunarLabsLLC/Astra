@@ -14,7 +14,9 @@ use astra_crypto::{
 use astra_otp::{OtpKind, OtpUri};
 use rusqlite::Connection;
 
-use crate::commit::{Commit, CommitHeader, RecordChange, record_set_digest};
+use crate::commit::{
+    Commit, CommitHeader, RecordChange, record_set_digest, verify_chain, verify_signer,
+};
 use crate::model::duplicates::account_key;
 use crate::model::folder::{RecordKind, record_kind};
 use crate::registry::{
@@ -488,12 +490,11 @@ impl VaultStore {
                 .iter()
                 .map(|bytes| Commit::from_cbor(bytes))
                 .collect::<Result<Vec<_>, _>>()?;
-            let (genesis, head) = verify_chain(&commits, *pin)?;
+            let (genesis, head) = verify_chain(&self.registry, &commits, *pin, *pin)?;
             let header = head.header();
             if header.vault != *vault || Some(&header.kind) != self.registry.vaults().get(vault) {
                 return Err(VaultError::InvalidField);
             }
-            verify_signer(&self.registry, head)?;
             let leaves = db::leaves(&self.connection, *vault)?;
             if header.records
                 != (
@@ -2022,35 +2023,6 @@ fn slot_digests(connection: &Connection) -> Result<BTreeMap<String, Hash>, Vault
         }
     }
     Ok(digests)
-}
-
-fn verify_chain(
-    commits: &[Commit],
-    (seq, hash): (u64, Hash),
-) -> Result<(&Commit, &Commit), VaultError> {
-    let (genesis, head) = match commits {
-        [] => return Err(VaultError::Rollback),
-        [genesis, ..] => (genesis, &commits[commits.len() - 1]),
-    };
-    genesis.check_genesis()?;
-    for pair in commits.windows(2) {
-        pair[1].check_follows(&pair[0])?;
-    }
-    let head_seq = head.header().seq;
-    if head_seq < seq {
-        return Err(VaultError::Rollback);
-    }
-    if head_seq > seq || head.hash() != hash {
-        return Err(VaultError::Tampered);
-    }
-    Ok((genesis, head))
-}
-
-fn verify_signer(registry: &Registry, commit: &Commit) -> Result<(), VaultError> {
-    let header = commit.header();
-    let key =
-        registry.commit_signer(header.device, header.registry, header.vault, header.counter)?;
-    commit.verify(&key)
 }
 
 fn renumber<T: Copy + PartialEq>(ids: &[T], moved: T, index: usize) -> Vec<(T, u64)> {
