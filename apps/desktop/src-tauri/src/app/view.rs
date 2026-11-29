@@ -27,6 +27,7 @@ pub struct FolderView {
     pub name: String,
     pub parent: Option<String>,
     pub count: usize,
+    pub in_trash: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

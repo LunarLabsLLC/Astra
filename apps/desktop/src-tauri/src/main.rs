@@ -48,6 +48,7 @@ macro_rules! commands {
             shell::ipc::rename_folder,
             shell::ipc::delete_folder,
             shell::ipc::version,
+            shell::ipc::end_replacement,
             $($extra),*
         ]
     };

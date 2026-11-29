@@ -43,6 +43,7 @@
     "allow-create-folder",
     "allow-rename-folder",
     "allow-delete-folder",
-    "allow-version"
+    "allow-version",
+    "allow-end-replacement"
   ]
 }

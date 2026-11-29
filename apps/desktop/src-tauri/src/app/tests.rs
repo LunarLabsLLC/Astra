@@ -867,7 +867,6 @@ fn a_skipped_recovery_key_is_not_reported_as_saved() {
     }));
     saved.desktop.create_vault(None).unwrap();
     saved.desktop.finish_recovery_key(true).unwrap();
-    saved.desktop.lock();
     assert!(saved.desktop.status().unwrap().recovery_key_saved);
 }
 
@@ -1212,8 +1211,8 @@ fn folders_are_made_renamed_and_deleted_without_losing_an_account() {
         .move_entry(&entry(&github), &vault, Some(&folder))
         .unwrap();
     let folders = fixture.desktop.library().unwrap().vaults[0].folders.clone();
-    assert_eq!(folders[0].name, "Engineers");
-    assert_eq!(folders[0].count, 1);
+    let renamed = folders.iter().find(|view| view.id == folder).unwrap();
+    assert_eq!((renamed.name.as_str(), renamed.count), ("Engineers", 1));
     fixture.desktop.delete_folder(&vault, &folder).unwrap();
     let library = fixture.desktop.library().unwrap();
     assert_eq!(library.all, 1);
@@ -1233,4 +1232,80 @@ fn folders_are_made_renamed_and_deleted_without_losing_an_account() {
         fixture.desktop.delete_folder(&vault, &folder),
         Err(UiError::NotFound)
     );
+}
+
+fn recovered(keyring: bool, with_password: bool) -> Fixture {
+    let fixture = fixture(keyring);
+    fixture
+        .desktop
+        .create_vault(with_password.then(|| password().unwrap()))
+        .unwrap();
+    let recovery_key = saved_recovery_key(&fixture.desktop);
+    fixture.desktop.lock();
+    fixture
+        .desktop
+        .unlock_with_recovery_key(&recovery_key)
+        .unwrap();
+    fixture
+}
+
+fn replace(desktop: &Desktop) -> Result<(), UiError> {
+    desktop.replace_master_password(Zeroizing::new(NEW_PASSWORD.to_owned()))
+}
+
+#[test]
+fn a_recovery_unlock_of_a_vault_with_no_password_grants_no_replacement() {
+    let fixture = recovered(true, false);
+    assert_eq!(replace(&fixture.desktop), Err(UiError::CredentialRequired));
+    assert!(!fixture.desktop.status().unwrap().password);
+}
+
+#[test]
+fn the_replacement_allowance_ends_after_five_minutes() {
+    let fixture = recovered(false, true);
+    *fixture.desktop.clock_skew.lock().unwrap() = std::time::Duration::from_secs(299);
+    replace(&fixture.desktop).unwrap();
+    let fixture = recovered(false, true);
+    *fixture.desktop.clock_skew.lock().unwrap() = std::time::Duration::from_secs(300);
+    assert_eq!(replace(&fixture.desktop), Err(UiError::CredentialRequired));
+}
+
+#[test]
+fn cancelling_the_new_password_ends_the_replacement_allowance() {
+    let fixture = recovered(true, true);
+    fixture.desktop.end_replacement();
+    assert_eq!(replace(&fixture.desktop), Err(UiError::CredentialRequired));
+    fixture.desktop.lock();
+    fixture.desktop.unlock(password()).unwrap();
+}
+
+#[test]
+fn before_unlock_the_saved_flag_from_the_file_is_never_reported() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    saved_recovery_key(&fixture.desktop);
+    assert!(fixture.desktop.status().unwrap().recovery_key_saved);
+    fixture.desktop.lock();
+    let status = fixture.desktop.status().unwrap();
+    assert!(status.recovery_key && !status.recovery_key_saved);
+}
+
+#[test]
+fn a_folder_counts_its_accounts_in_trash_apart() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    let vault = personal(&fixture.desktop);
+    let folder = fixture.desktop.create_folder(&vault, "Dev", None).unwrap();
+    for (secret, issuer) in [(SECRET, "GitHub"), ("GEZDGNBVGY3TQOJQ", "GitLab")] {
+        let pair = added_ref(&add(&fixture.desktop, secret, issuer, "mira"));
+        fixture
+            .desktop
+            .move_entry(&entry(&pair), &vault, Some(&folder))
+            .unwrap();
+        if issuer == "GitLab" {
+            fixture.desktop.move_to_trash(&entry(&pair)).unwrap();
+        }
+    }
+    let view = fixture.desktop.library().unwrap().vaults[0].folders[0].clone();
+    assert_eq!((view.count, view.in_trash), (1, 1));
 }

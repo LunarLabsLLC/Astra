@@ -39,6 +39,7 @@ const COMMANDS: &[&str] = &[
     "rename_folder",
     "delete_folder",
     "version",
+    "end_replacement",
     "e2e_report",
 ];
 

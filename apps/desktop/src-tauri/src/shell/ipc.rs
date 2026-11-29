@@ -121,6 +121,11 @@ pub async fn replace_master_password(desktop: Shared<'_>, password: String) -> R
 }
 
 #[tauri::command]
+pub fn end_replacement(desktop: Shared<'_>) {
+    desktop.end_replacement();
+}
+
+#[tauri::command]
 pub fn lock(app: AppHandle) {
     super::lock(&app);
 }

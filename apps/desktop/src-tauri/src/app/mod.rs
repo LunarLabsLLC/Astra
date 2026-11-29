@@ -63,6 +63,8 @@ pub struct Desktop {
     activity: Mutex<Instant>,
     #[cfg(test)]
     recovery_fault: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    clock_skew: Mutex<Duration>,
 }
 
 type Outcome<T> = Result<T, UiError>;
@@ -88,7 +90,16 @@ impl Desktop {
             activity: Mutex::new(Instant::now()),
             #[cfg(test)]
             recovery_fault: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            clock_skew: Mutex::new(Duration::ZERO),
         }
+    }
+
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        return Instant::now() + *self.clock_skew.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(not(test))]
+        Instant::now()
     }
 
     pub fn status(&self) -> Outcome<Status> {
@@ -123,10 +134,8 @@ impl Desktop {
             },
             password: methods.is_some_and(|methods| methods.password),
             recovery_key: methods.is_some_and(|methods| methods.recovery_key),
-            recovery_key_saved: match displayed {
-                Some(displayed) => displayed && methods.is_some_and(|methods| methods.recovery_key),
-                None => methods.is_some_and(|methods| methods.recovery_key_saved),
-            },
+            recovery_key_saved: displayed.unwrap_or(false)
+                && methods.is_some_and(|methods| methods.recovery_key),
             protection,
             recovery_pending,
         })
@@ -298,12 +307,13 @@ impl Desktop {
         let recovery_key = recovery_key(text)?;
         let mut store = VaultStore::unlock(&self.vault_path, Unlock::RecoveryKey(&recovery_key))
             .map_err(wrong_recovery_key)?;
-        let protection = if VaultStore::unlock_methods(&self.vault_path)?.device {
+        let methods = VaultStore::unlock_methods(&self.vault_path)?;
+        let protection = if methods.device {
             self.enrol(&mut store, Unlock::RecoveryKey(&recovery_key))
         } else {
             Protection::PasswordOnly
         };
-        self.install(store, protection, epoch, true)
+        self.install(store, protection, epoch, methods.password)
     }
 
     pub fn set_master_password(
@@ -330,16 +340,23 @@ impl Desktop {
         if Self::password_strength(&password) == PasswordStrength::Weak {
             return Err(UiError::WeakPassword);
         }
+        let now = self.now();
         self.with(|session| {
             session
                 .recovered
                 .take()
-                .filter(|since| since.elapsed() < RECOVERED_FOR)
+                .filter(|since| now.saturating_duration_since(*since) < RECOVERED_FOR)
                 .ok_or(UiError::CredentialRequired)?;
             Ok(session
                 .store
                 .set_master_password(password.as_bytes(), PROFILE)?)
         })
+    }
+
+    pub fn end_replacement(&self) {
+        if let Some(session) = self.session().as_mut() {
+            session.recovered = None;
+        }
     }
 
     fn install(
@@ -357,7 +374,7 @@ impl Desktop {
             store,
             protection,
             shown: BTreeMap::new(),
-            recovered: recovered.then(Instant::now),
+            recovered: recovered.then(|| self.now()),
         });
         drop(session);
         self.touch();
@@ -465,6 +482,12 @@ impl Desktop {
             for (vault_id, vault) in store.vaults() {
                 let entries = store.entries(vault_id)?;
                 all += entries.len();
+                let trashed: Vec<_> = store
+                    .trash()
+                    .into_iter()
+                    .filter(|(vault, _)| *vault == vault_id)
+                    .filter_map(|(vault, item)| store.entry(vault, item).ok())
+                    .collect();
                 let folders = store
                     .folders(vault_id)?
                     .into_iter()
@@ -475,6 +498,10 @@ impl Desktop {
                         count: entries
                             .iter()
                             .filter(|(_, entry)| entry.folder() == Some(folder_id))
+                            .count(),
+                        in_trash: trashed
+                            .iter()
+                            .filter(|entry| entry.folder() == Some(folder_id))
                             .count(),
                     })
                     .collect();
