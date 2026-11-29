@@ -7,7 +7,7 @@ Your identity. Without boundaries.
 Astra will be a privacy-first authenticator by Scala Studios. It will generate one-time codes, move accounts in and out through documented import and export, sync between devices without letting the sync service read their contents, and offer an open sign-in approval flow with number matching. It will work fully with no account, no network and no Scala Studios service.
 
 > [!IMPORTANT]
-> **Status: planning, nothing implemented yet.** This repository has no application code, no build and no release. Every feature on this page is a plan. Nothing here is audited, and no key protection is claimed until code, tests and a report prove it.
+> **Status: phase 2 in progress.** The Rust core in [`core/`](core) has one-time codes (HOTP and TOTP, checked against the RFC test vectors), `otpauth://` parsing, a wrapper around the encryption primitives and the vault record envelope. There is no app, no vault storage, no sync and no release. Every other feature on this page is a plan. Nothing here is audited, and no key protection is claimed until code, tests and a report prove it.
 
 ## Planned platforms
 

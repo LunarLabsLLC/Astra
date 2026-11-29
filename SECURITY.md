@@ -4,7 +4,7 @@ Astra is an authenticator, so its security matters to every account it protects.
 
 ## Status
 
-Astra is in the planning phase. There is no application code, no build and no release. Nothing here has been independently audited, and no security property is claimed as implemented. The designs in the project's documents are proposals and may change.
+Astra is in phase 2 of the roadmap (security foundation). The Rust core in `core/` has one-time code generation, `otpauth://` parsing, a wrapper around the encryption primitives and the vault record envelope. There is no app, no vault storage, no sync and no release. Nothing here has been independently audited, and no security property is claimed as shipped. The designs in the project's documents are proposals and may change.
 
 ## Supported versions
 
