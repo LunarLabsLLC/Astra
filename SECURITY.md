@@ -52,7 +52,7 @@ No independent security audit has taken place. An audit scoped to Astra is a pla
 
 ## Verifying releases
 
-This section is a plan. No release exists and no artifact is signed yet. The pipeline below is the proposed design.
+No release exists yet. The pipeline below is the proposed design for releases.
 
 Planned for every release:
 
@@ -73,3 +73,28 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 sha256sum -c SHA256SUMS
 ```
 
+### Test builds
+
+Test builds are not releases. They are unsupported, have no platform signing, are not audited and must not be used to protect real accounts. They exist to prove the signing and SBOM pipeline.
+
+The `test-build` workflow runs on every push to `main`. It builds the `astra-ffi` shared library for `x86_64-unknown-linux-gnu` in release mode from the lockfile, generates the Kotlin and Swift bindings from that library, and uploads one workflow artifact named `astra-test-build`, kept for 14 days:
+
+- `libastra_ffi-x86_64-unknown-linux-gnu.so`
+- `astra-ffi-kotlin.tar.gz` and `astra-ffi-swift.tar.gz`
+- `sbom.cdx.json` and `sbom.spdx.json`: the Rust workspace dependencies from `core/Cargo.lock`
+- `sbom-artifacts.cdx.json` and `sbom-artifacts.spdx.json`: a file inventory of the three artifacts with their digests, not a dependency list
+- `SHA256SUMS` over every file above, and `SHA256SUMS.sigstore.json`, a keyless Sigstore signature made with the workflow's GitHub OIDC identity and recorded in the public Rekor log
+
+The workflow verifies the signature before it uploads. To verify a test build from `main` yourself, with cosign 3:
+
+```sh
+gh run download <run-id> --repo ScalaStudios/Astra --name astra-test-build --dir astra-test-build
+cd astra-test-build
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "https://github.com/ScalaStudios/Astra/.github/workflows/test-build.yml@refs/heads/main" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  SHA256SUMS
+sha256sum -c SHA256SUMS
+```
+
+A test build started by hand on another branch is signed with that branch's ref, for example `@refs/heads/ci/signed-test-build`, and only verifies with that identity.
