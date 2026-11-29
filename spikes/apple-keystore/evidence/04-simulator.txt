@@ -1,0 +1,56 @@
+PROBE HKDF subkey matches vector: true
+PROBE device public is 65-byte SEC1 uncompressed: true
+PROBE device public matches vector: true
+PROBE ephemeral public matches vector: true
+PROBE shared secret matches vector: true
+Test Case '-[KeystoreProbeTests.SimulatorProbeTests testAgreementVectorMatchesInSoftware]' passed (0.006 seconds).
+PROBE hostless SecureEnclave.isAvailable: true
+PROBE hostless biometry stateHash bytes after deviceOwnerAuthentication: 32
+PROBE hostless biometry stateHash bytes after deviceOwnerAuthenticationWithBiometrics: 32
+PROBE hostless biometryType after deviceOwnerAuthentication: 2
+PROBE hostless biometryType after deviceOwnerAuthenticationWithBiometrics: 2
+PROBE hostless canEvaluate deviceOwnerAuthentication: true
+PROBE hostless canEvaluate deviceOwnerAuthenticationWithBiometrics: false com.apple.LocalAuthentication -7 Biometry is not enrolled.
+PROBE hostless targetEnvironment(simulator): true
+PROBE hostless SE privateKeyUsage create+restore+agree: ok, dataRepresentation 143 bytes, equals software ECDH: true
+PROBE hostless kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly = akpu
+PROBE hostless kSecAttrAccessibleWhenUnlockedThisDeviceOnly = aku
+PROBE hostless kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly = cku
+PROBE hostless kSecAttrAccessibleWhenUnlocked = ak
+PROBE hostless keychain plain: SecItemAdd: OSStatus -34018 A required entitlement is not present.
+PROBE hostless keychain plain delete: -34018
+PROBE hostless keychain userPresence: SecItemAdd: OSStatus -34018 A required entitlement is not present.
+PROBE hostless keychain userPresence delete: -34018
+Test Case '-[KeystoreProbeTests.SimulatorProbeTests testHostlessEnclaveAndKeychain]' passed (1.730 seconds).
+** TEST SUCCEEDED **
+PROBE hosted SecureEnclave.isAvailable: true
+PROBE hosted biometry stateHash bytes after deviceOwnerAuthentication: 32
+PROBE hosted biometry stateHash bytes after deviceOwnerAuthenticationWithBiometrics: 32
+PROBE hosted biometryType after deviceOwnerAuthentication: 2
+PROBE hosted biometryType after deviceOwnerAuthenticationWithBiometrics: 2
+PROBE hosted canEvaluate deviceOwnerAuthentication: true
+PROBE hosted canEvaluate deviceOwnerAuthenticationWithBiometrics: false com.apple.LocalAuthentication -7 Biometry is not enrolled.
+PROBE hosted targetEnvironment(simulator): true
+PROBE hosted SE privateKeyUsage create+restore+agree: ok, dataRepresentation 143 bytes, equals software ECDH: true
+PROBE hosted kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly = akpu
+PROBE hosted kSecAttrAccessibleWhenUnlockedThisDeviceOnly = aku
+PROBE hosted kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly = cku
+PROBE hosted kSecAttrAccessibleWhenUnlocked = ak
+PROBE hosted keychain plain add: ok
+PROBE hosted keychain plain attributes: [(key: "accessControl", value: "present"), (key: "pdmn", value: "aku"), (key: "sync", value: "0")]
+PROBE hosted keychain plain wrap+unwrap: round-trips, wrapped 60 bytes
+PROBE hosted keychain plain wrong aad refused: true
+PROBE hosted keychain plain delete: 0
+PROBE hosted keychain userPresence add: ok
+PROBE hosted keychain userPresence attributes: [(key: "accessControl", value: "present"), (key: "pdmn", value: "aku"), (key: "sync", value: "0")]
+PROBE hosted keychain userPresence wrap+unwrap: round-trips, wrapped 60 bytes
+PROBE hosted keychain userPresence wrong aad refused: true
+PROBE hosted keychain userPresence delete: 0
+Test Case '-[ProbeHostTests.HostedProbeTests testHostedEnclaveAndKeychain]' passed (0.669 seconds).
+** TEST SUCCEEDED **
+CodeDirectory v=20400 size=333 flags=0x2(adhoc) hashes=4+3 location=embedded
+Signature=adhoc
+TeamIdentifier=not set
+embedded profile: none
+simulated entitlement keys:
+  "application-identifier"

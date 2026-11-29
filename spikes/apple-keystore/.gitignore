@@ -1,0 +1,4 @@
+build/
+.build/
+.swiftpm/
+Tests/KeystoreProbeTests/device-agreement.json
