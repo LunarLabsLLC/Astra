@@ -86,10 +86,10 @@ pub fn normalize_password(password: &[u8]) -> Zeroizing<Vec<u8>> {
     let Ok(text) = std::str::from_utf8(password) else {
         return Zeroizing::new(password.to_vec());
     };
-    let length = text.nfkc().map(char::len_utf8).sum();
+    let length = text.nfc().map(char::len_utf8).sum();
     let mut normalized = Zeroizing::new(Vec::with_capacity(length));
     let mut encoded = [0u8; 4];
-    for symbol in text.nfkc() {
+    for symbol in text.nfc() {
         normalized.extend_from_slice(symbol.encode_utf8(&mut encoded).as_bytes());
     }
     encoded.zeroize();
@@ -127,7 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn passwords_normalise_to_the_shared_nfkc_vectors() {
+    fn passwords_normalise_to_the_shared_nfc_vectors() {
         let vectors: Vectors = serde_json::from_str(include_str!(
             "../../../../../spec/vectors/vault/password-normalization.json"
         ))
