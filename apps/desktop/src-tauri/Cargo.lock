@@ -105,6 +105,7 @@ dependencies = [
  "data-encoding",
  "ed25519-dalek",
  "hkdf",
+ "hmac",
  "hpke",
  "p256",
  "sha2 0.11.2",
