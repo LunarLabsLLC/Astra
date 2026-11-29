@@ -7,7 +7,7 @@ const root = document.getElementById("app");
 const announcer = document.getElementById("announce");
 const board = new Board();
 const LOCK_CHOICES = [
-  [0, "Immediately"],
+  [0, "Immediately", "As soon as you switch to another window"],
   [30, "30 seconds"],
   [60, "1 minute"],
   [300, "5 minutes"],
@@ -27,6 +27,8 @@ const state = {
   pane: "security",
   notice: null,
   screen: null,
+  shown: new Set(),
+  shortcut: null,
 };
 
 let main = null;
@@ -50,6 +52,43 @@ function show(...children) {
   replace(root, h("div", { class: "wbody" }, ...children));
 }
 
+function errorLine(id, text) {
+  return h("div", { class: "err", id, role: "alert", hidden: true }, icon("i-alert", false), text);
+}
+
+function say(line, text) {
+  line.hidden = !text;
+  replace(line, text ? [icon("i-alert", false), text] : []);
+}
+
+function busy(button) {
+  const timer = setTimeout(() => button.classList.add("busy"), 200);
+  button.setAttribute("aria-busy", "true");
+  return () => {
+    clearTimeout(timer);
+    button.classList.remove("busy");
+    button.removeAttribute("aria-busy");
+  };
+}
+
+function titleBar(id, text, onCancel) {
+  return h("div", { class: "ptitle" }, h("h2", { id, text }), h("button", { class: "esc", type: "button", tabindex: "-1", "aria-label": "Cancel", onclick: onCancel }, kbd("Esc")));
+}
+
+function confirmDialog(opener, { id, title: heading, sentences, cancel, confirm }) {
+  openDialog(opener, (close) => {
+    const safe = h("button", { class: "btn sec d", type: "button", onclick: () => (cancel.run ? cancel.run(close) : close()) }, cancel.label);
+    const act = h("button", { class: `btn ${confirm.danger ? "danger" : "pri"} d`, type: "button", onclick: () => confirm.run(close) }, confirm.label, confirm.key ? kbd("Enter") : null);
+    const node = h(
+      "div",
+      { class: "pop", role: "alertdialog", "aria-modal": "true", "aria-labelledby": id, "aria-describedby": `${id}-body` },
+      titleBar(id, heading, () => close()),
+      h("div", { class: "pbody", id: `${id}-body` }, sentences.map((text) => h("p", { text })), h("div", { class: "dacts end" }, safe, act)),
+    );
+    return { node, focus: confirm.focus ? act : safe };
+  });
+}
+
 async function refreshStatus() {
   state.status = await invoke("status");
   return state.status;
@@ -62,6 +101,7 @@ async function start() {
     if (!unlocked && state.status?.unlocked) locked();
     else if (unlocked && state.screen === "unlock") route();
   });
+  await listen("astra://closing", () => keepRunningNotice());
   await listen("astra://navigate", (place) => {
     if (place === "settings" && main) openSettings();
   });
@@ -74,6 +114,7 @@ async function route() {
   if (!status.exists) return welcome();
   if (!status.unlocked) return unlockScreen();
   state.protection = status.protection;
+  if (status.recoveryPending) return recoveryStep();
   return codes();
 }
 
@@ -82,6 +123,7 @@ function locked() {
   state.rows = [];
   state.library = null;
   state.selected = null;
+  state.shown = new Set();
   route();
 }
 
@@ -103,10 +145,14 @@ function passwordStep() {
   const first = passwordField("Master password", "create-password");
   const again = passwordField("Type it again", "create-again");
   const meter = strengthMeter();
-  const weak = h("div", { class: "err", id: "create-weak", role: "alert", hidden: true }, icon("i-alert", false), "Too weak to protect your vault. Make it longer, or use a few unrelated words.");
-  const label = optional ? "Set master password" : "Create vault";
-  const submit = h("button", { class: "btn pri d", type: "button", disabled: true }, label, optional ? null : kbd("Enter"));
+  const weak = errorLine("create-weak", "Too weak to protect your vault. Make it longer, or use a few unrelated words.");
+  const mismatch = errorLine("create-mismatch", "These don't match. Type the same password in both fields.");
+  first.input.setAttribute("aria-describedby", "create-weak");
+  again.input.setAttribute("aria-describedby", "create-mismatch");
+  const submit = h("button", { class: "btn pri d", type: "button", disabled: true }, optional ? "Set master password" : "Create vault", kbd("Enter"));
+  const skip = optional ? h("button", { class: "btn txt d skip", type: "button" }, "Skip") : null;
   let strength = "weak";
+  let working = false;
   const check = async () => {
     strength = first.input.value ? await invoke("password_strength", { password: first.input.value }) : "weak";
     meter.paint(first.input.value ? strength : null);
@@ -114,40 +160,50 @@ function passwordStep() {
     weak.hidden = !isWeak;
     first.field.classList.toggle("bad", isWeak);
     first.input.setAttribute("aria-invalid", String(isWeak));
-    submit.disabled = strength === "weak" || first.input.value !== again.input.value;
+    const differs = again.input.value.length > 0 && again.input.value !== first.input.value;
+    mismatch.hidden = !differs;
+    again.field.classList.toggle("bad", differs);
+    again.input.setAttribute("aria-invalid", String(differs));
+    submit.disabled = working || strength === "weak" || first.input.value !== again.input.value;
   };
   first.input.addEventListener("input", check);
   again.input.addEventListener("input", check);
-  const create = async (password) => {
-    submit.classList.add("busy");
+  const create = async (password, button) => {
+    if (working) return;
+    working = true;
     submit.disabled = true;
+    if (skip) skip.disabled = true;
+    const done = busy(button);
     try {
       state.protection = await invoke("create_vault", { password });
       first.input.value = "";
       again.input.value = "";
-      state.status = await refreshStatus();
+      await refreshStatus();
       await recoveryStep();
     } catch (error) {
-      submit.classList.remove("busy");
+      done();
+      working = false;
+      if (skip) skip.disabled = false;
+      if (error === "exists" || error === "locked") return route();
       weak.hidden = error !== "weakPassword";
-      submit.disabled = false;
+      await check();
       if (error !== "weakPassword") announce("Astra couldn't create the vault.");
     }
   };
-  submit.addEventListener("click", () => create(first.input.value));
+  submit.addEventListener("click", () => create(first.input.value, submit));
+  skip?.addEventListener("click", () => create(null, skip));
   const onEnter = (event) => {
-    if (event.key === "Enter" && !submit.disabled) create(first.input.value);
+    if (event.key === "Enter" && !submit.disabled) create(first.input.value, submit);
   };
   first.input.addEventListener("keydown", onEnter);
   again.input.addEventListener("keydown", onEnter);
   if (optional) {
-    const skip = h("button", { class: "btn txt m", type: "button", onclick: () => create(null) }, "Skip");
     show(
       column(
         h("div", { class: "nbar" }, h("span", { class: "cap", text: "Step 1 of 2" }), skip),
         h("h1", { class: "t1", text: "Add a master password?" }),
-        h("p", { text: "It's optional. It opens Astra on a device with no secure key storage, and it can open your backup files." }),
-        first.label, first.field, meter.node, weak, again.label, again.field,
+        h("p", { text: "It's optional. With one, Astra asks for it every time you unlock on this computer, and it can open your backup files. Without one, anyone signed in to this computer account can open Astra." }),
+        first.label, first.field, meter.node, weak, again.label, again.field, mismatch,
         h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Nobody can reset it" }), "Not Astra, not Scala Studios. It doesn't bring back a lost vault either. The Recovery Key and backup files do that.")),
         submit,
       ),
@@ -155,10 +211,10 @@ function passwordStep() {
   } else {
     show(
       column(
-        mark(48),
+        h("span", { class: "cap", text: "Step 1 of 2" }),
         h("h1", { class: "t1", text: "Set a master password" }),
         h("p", { text: "This computer has no keyring Astra can use, so the vault is locked with a master password. You'll type it each time Astra opens." }),
-        first.label, first.field, meter.node, weak, again.label, again.field,
+        first.label, first.field, meter.node, weak, again.label, again.field, mismatch,
         submit,
         h("span", { class: "cap", text: "Protection on this computer: Password only" }),
       ),
@@ -180,31 +236,29 @@ async function recoveryStep() {
     next.disabled = !saved;
   });
   const finish = async (kept) => {
-    await invoke("finish_recovery_key");
+    await invoke("finish_recovery_key", { saved: kept });
     keyNode.replaceChildren();
+    await refreshStatus();
     ready(kept);
   };
   next.addEventListener("click", () => finish(true));
-  const copy = h("button", { class: "btn sec m", type: "button" }, icon("i-copy", false), "Copy");
+  const copied = h("span", { class: "help", role: "status" });
+  const copy = h("button", { class: "btn sec d start", type: "button" }, icon("i-copy"), "Copy");
   copy.addEventListener("click", async () => {
     const seconds = await invoke("copy_recovery_key");
-    announce(COPIED(seconds));
+    copied.textContent = COPIED(seconds);
   });
-  const skip = h("button", { class: "btn txt m", type: "button" }, "Skip");
+  const skip = h("button", { class: "btn txt d skip", type: "button" }, "Skip");
   skip.addEventListener("click", () =>
-    openDialog(skip, (close) => {
-      const save = h("button", { class: "btn pri m", type: "button", onclick: () => close() }, "Save the key");
-      return {
-        node: h(
-          "div",
-          { class: "dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "skip-title" },
-          h("h2", { class: "t2", id: "skip-title", text: "Skip the Recovery Key?" }),
-          h("p", { text: "If you lose every device and have no Recovery Key and no backup file you can open, your vault is gone." }),
-          h("p", { text: "A master password doesn't bring it back from a server, and Scala Studios can't recover it." }),
-          h("div", { class: "acts" }, h("button", { class: "btn sec m", type: "button", onclick: () => { close(false); finish(false); } }, "Skip anyway"), save),
-        ),
-        focus: save,
-      };
+    confirmDialog(skip, {
+      id: "skip-title",
+      title: "Skip the Recovery Key?",
+      sentences: [
+        "If you lose every device and have no Recovery Key and no backup file you can open, your vault is gone.",
+        "A master password doesn't bring it back from a server, and Scala Studios can't recover it.",
+      ],
+      cancel: { label: "Skip anyway", run: (close) => { close(false); finish(false); } },
+      confirm: { label: "Save the key", key: true, focus: true, run: (close) => close() },
     }),
   );
   show(
@@ -213,12 +267,14 @@ async function recoveryStep() {
       h("h1", { class: "t1", text: "Save your Recovery Key" }),
       h("p", { text: "It opens your backup files, and this vault if this computer loses its key. Astra never stores it, so it is shown only once." }),
       keyNode,
-      h("div", { class: "acts" }, copy),
+      copy,
+      copied,
       h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "It doesn't replace a lost computer" }), "This vault lives only on this computer until you make a backup file. Until then the key has nothing else to open.")),
       box,
       next,
     ),
   );
+  state.screen = "recovery";
   copy.focus();
 }
 
@@ -227,21 +283,27 @@ function protectionLabel(protection) {
 }
 
 function ready(kept) {
-  const add = h("button", { class: "btn pri d", type: "button" }, "Add your first account");
+  const status = state.status;
+  const add = h("button", { class: "btn pri d", type: "button" }, "Add your first account", kbd("Enter"));
   add.addEventListener("click", async () => {
     await codes();
     openAdd(null);
   });
+  const fact = (term, value) => h("div", {}, h("dt", { text: term }), h("dd", { text: value }));
   show(
     column(
-      h("div", { class: "ready" }, mark(48), h("h1", { class: "t1", text: "Your vault is ready" }), h("p", { text: "It lives only on this computer. No account was created." })),
+      mark(48),
+      h("h1", { class: "t1", text: "Your vault is ready" }),
+      h("p", { text: "It lives only on this computer. No account was created." }),
       h(
-        "div",
-        { class: "set" },
-        h("div", { class: "srow" }, icon("i-shield", false), h("span", { class: "sl" }, "Protection on this computer", h("small", { text: protectionLabel(state.protection) }))),
-        h("div", { class: "srow" }, icon("i-key", false), h("span", { class: "sl" }, "Recovery Key", h("small", { text: kept ? "Saved today" : "Not saved" }))),
-        h("div", { class: "srow" }, icon("i-file", false), h("span", { class: "sl" }, "Backup file", h("small", { text: "None yet." }))),
+        "dl",
+        { class: "meta w" },
+        fact("Protection on this computer", protectionLabel(state.protection)),
+        fact("Unlock", status.password ? "Your master password" : "No master password"),
+        fact("Recovery Key", kept ? "Saved today" : "Not saved"),
+        fact("Backup file", "None yet"),
       ),
+      status.password ? null : h("span", { class: "help", text: "Anyone signed in to this computer account can open Astra. Set a master password in Settings to stop that." }),
       add,
     ),
   );
@@ -250,28 +312,24 @@ function ready(kept) {
 
 function unlockScreen(error = null) {
   const status = state.status;
+  if (!status.password && !status.keyring) return keyMissingScreen();
   const notice =
     state.notice === "stale"
       ? h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Astra changed in another window" }), "Unlock again to see the latest."))
       : null;
-  if (!status.password && !status.keyring) {
-    show(column(mark(48), h("h1", { class: "t1", text: "Vault locked" }), unlockErrors.damaged()));
-    return;
-  }
   const submit = h("button", { class: "btn pri d", type: "button" }, "Unlock", kbd("Enter"));
   const field = status.password ? passwordField("Master password", "unlock-password") : null;
   const message = h("div", { class: "err", id: "unlock-error", role: "alert", hidden: true });
   const fail = (code) => {
-    const words = unlockErrors.words(code);
-    message.hidden = false;
-    replace(message, icon("i-alert", false), words);
+    say(message, unlockErrors.words(code));
     field?.field.classList.toggle("bad", code === "wrongPassword");
     field?.input.setAttribute("aria-invalid", String(code === "wrongPassword"));
     field?.input.focus();
   };
+  let done = null;
   const run = async () => {
-    if (submit.classList.contains("busy")) return;
-    submit.classList.add("busy");
+    if (done) return;
+    done = busy(submit);
     state.screen = "unlocking";
     try {
       state.protection = await invoke("unlock", { password: field ? field.input.value : null });
@@ -279,9 +337,13 @@ function unlockScreen(error = null) {
       if (field) field.input.value = "";
       await route();
     } catch (code) {
-      submit.classList.remove("busy");
+      done();
+      done = null;
       state.screen = "unlock";
-      if (code === "keyMissing") return show(column(mark(48), h("h1", { class: "t1", text: "Vault locked" }), unlockErrors.keyMissing()));
+      if (code === "keyMissing") return keyMissingScreen();
+      if (code === "keyring") return keyringScreen();
+      if (code === "damaged") return damagedScreen();
+      if (code === "locked") return route();
       fail(code);
     }
   };
@@ -303,6 +365,78 @@ function unlockScreen(error = null) {
   state.screen = "unlock";
   if (error) fail(error);
   (field?.input ?? submit).focus();
+}
+
+function keyMissingScreen() {
+  const input = h("input", { id: "recovery-key", type: "text", spellcheck: "false", autocomplete: "off", "aria-describedby": "recovery-help recovery-error" });
+  const field = h("div", { class: "dfield keyf" }, icon("i-key"), input);
+  const message = errorLine("recovery-error", "");
+  const submit = h("button", { class: "btn pri d", type: "button" }, "Use your Recovery Key", kbd("Enter"));
+  let done = null;
+  const run = async () => {
+    if (done || !input.value.trim()) return input.focus();
+    done = busy(submit);
+    state.screen = "unlocking";
+    try {
+      state.protection = await invoke("unlock_with_recovery_key", { recoveryKey: input.value });
+      input.value = "";
+      await route();
+    } catch (code) {
+      done();
+      done = null;
+      state.screen = "unlock";
+      if (code === "locked") return route();
+      say(message, unlockErrors.words(code));
+      field.classList.add("bad");
+      input.setAttribute("aria-invalid", "true");
+      input.focus();
+    }
+  };
+  submit.addEventListener("click", run);
+  input.addEventListener("keydown", (event) => event.key === "Enter" && run());
+  show(
+    column(
+      mark(48),
+      h("h1", { class: "t1", text: "Vault locked" }),
+      unlockErrors.keyMissing(),
+      h("p", { class: "help", text: "Without your Recovery Key or a backup file, the vault can't be recovered. Scala Studios can't recover it either." }),
+      h("label", { class: "flabel", for: "recovery-key", text: "Recovery Key" }),
+      field,
+      message,
+      h("span", { class: "help", id: "recovery-help", text: "Capitals, spaces and hyphens don't matter. Astra reads I and L as 1, and O as 0." }),
+      submit,
+    ),
+  );
+  state.screen = "unlock";
+  input.focus();
+}
+
+function keyringScreen() {
+  const retry = h("button", { class: "btn pri d", type: "button" }, "Try again", kbd("Enter"));
+  retry.addEventListener("click", async () => {
+    const done = busy(retry);
+    state.screen = "unlocking";
+    try {
+      state.protection = await invoke("unlock", { password: null });
+      await route();
+    } catch (code) {
+      done();
+      state.screen = "unlock";
+      if (code === "keyMissing") return keyMissingScreen();
+      if (code === "damaged") return damagedScreen();
+      if (code === "locked") return route();
+      retry.focus();
+    }
+  });
+  show(column(mark(48), h("h1", { class: "t1", text: "Vault locked" }), unlockErrors.keyring(), retry));
+  state.screen = "unlock";
+  retry.focus();
+}
+
+function damagedScreen() {
+  const quit = h("button", { class: "btn sec d start", type: "button", onclick: () => invoke("quit") }, "Quit Astra", kbd("Ctrl Q"));
+  show(column(mark(48), h("h1", { class: "t1", text: "Vault locked" }), unlockErrors.damaged(), quit));
+  quit.focus();
 }
 
 function filterLabel(filter) {
@@ -327,6 +461,7 @@ function navButton(label, iconName, count, filter, className = "nav") {
       class: on ? `${className} on` : className,
       type: "button",
       "aria-current": on ? "page" : null,
+      "aria-label": count === null ? null : `${label}, ${count} ${count === 1 ? "account" : "accounts"}`,
       onclick: () => {
         state.view = "codes";
         state.filter = filter;
@@ -383,6 +518,34 @@ function hints(items) {
   return h("div", { class: "hints", "aria-hidden": "true" }, items.map(([keys, text]) => h("span", {}, keys.map(kbd), text)));
 }
 
+function listHints() {
+  if (state.filter.kind === "trash") {
+    return [
+      [["↑", "↓"], "Move"],
+      [["Enter"], "Restore"],
+      [["Ctrl K"], "Search"],
+    ];
+  }
+  if (!state.library.all) {
+    return [
+      [["Ctrl N"], "Add account"],
+      [["Ctrl ,"], "Settings"],
+      [["Ctrl L"], "Lock"],
+    ];
+  }
+  const row = selectedRow();
+  return [
+    [["↑", "↓"], "Move"],
+    [["Enter"], row && hidden(row) ? "Next code" : "Copy code"],
+    [["Ctrl K"], "Search"],
+    [["Ctrl N"], "Add account"],
+  ];
+}
+
+function paintHints() {
+  if (main) main.hints.replaceWith((main.hints = hints(listHints())));
+}
+
 async function codes(focus = "search") {
   try {
     await loadRows();
@@ -403,11 +566,11 @@ async function codes(focus = "search") {
     placeholder: "Search all vaults",
     spellcheck: "false",
     autocomplete: "off",
-    value: state.query,
   });
   search.value = state.query;
   search.addEventListener("input", async () => {
     state.query = search.value;
+    state.selected = null;
     await renderList();
   });
   search.addEventListener("keydown", (event) => {
@@ -416,39 +579,34 @@ async function codes(focus = "search") {
       focusSelected();
     } else if (event.key === "Enter") {
       event.preventDefault();
-      copySelected();
+      primary(selectedRow());
     } else if (event.key === "Escape" && search.value) {
       event.preventDefault();
       event.stopPropagation();
       search.value = "";
       state.query = "";
+      state.selected = null;
       renderList();
     }
   });
   const meta = h("div", { class: "lmeta", "aria-live": "polite" });
+  const empty = h("div", { class: "center", hidden: true });
   const list = h("ul", { class: "list", role: "list", "aria-label": "Accounts" });
   list.addEventListener("keydown", onListKey);
   const add = h("button", { class: "addrow", type: "button", onclick: (event) => openAdd(event.currentTarget) }, icon("i-plus"), "Add account", kbd("Ctrl N"));
   const detail = h("section", { class: "dpane", "aria-label": "Selected account", "data-pane": "detail" });
   const lpane = h(
     "section",
-    { class: "lpane", "aria-label": "Accounts", "data-pane": "list" },
+    { class: "lpane", "aria-label": "Account list", "data-pane": "list" },
     h("label", { class: "dsearch" }, icon("i-search"), search, kbd("Ctrl K")),
     meta,
+    empty,
     list,
     state.filter.kind === "trash" ? null : add,
   );
-  replace(
-    root,
-    h("div", { class: "wbody" }, sidebar(), lpane, detail),
-    hints([
-      [["↑", "↓"], "Move"],
-      [["Enter"], "Copy code"],
-      [["Ctrl K"], "Search"],
-      [["Ctrl N"], "Add account"],
-    ]),
-  );
-  main = { search, meta, list, detail, toast: null };
+  const bar = hints([]);
+  replace(root, h("div", { class: "wbody" }, sidebar(), lpane, detail), bar);
+  main = { search, meta, empty, list, detail, toast: null, hints: bar };
   paintList();
   board.start();
   if (focus === "search") search.focus();
@@ -465,17 +623,36 @@ async function renderList() {
   paintList();
 }
 
-function emptyState() {
-  if (state.filter.kind !== "all" || state.query) return h("p", { class: "lmeta", text: "No accounts" });
-  const add = h("button", { class: "btn sec d", type: "button", onclick: (event) => openAdd(event.currentTarget) }, "Enter a setup key");
-  return h(
-    "li",
-    { class: "empty", role: "listitem" },
-    mark(48),
-    h("h2", { class: "t2", text: "No accounts yet" }),
-    h("p", { text: "When a site offers two-step sign-in, it shows a QR code." }),
-    add,
+function constellation() {
+  const svg = (tag, attributes) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+    return node;
+  };
+  const drawing = svg("svg", { class: "sky", viewBox: "0 0 160 104", width: "160", height: "104", "aria-hidden": "true" });
+  drawing.append(
+    svg("path", { class: "k1", d: "M22 78L58 60M104 44L138 78", "stroke-dasharray": "2 6" }),
+    svg("circle", { class: "k2", cx: "22", cy: "78", r: "3" }),
+    svg("circle", { class: "k2", cx: "138", cy: "78", r: "3" }),
   );
+  const star = mark(48);
+  star.setAttribute("x", "56");
+  star.setAttribute("y", "12");
+  drawing.append(star);
+  return drawing;
+}
+
+function emptyState() {
+  if (state.library.all || state.filter.kind !== "all" || state.query) {
+    return [h("p", { class: "help", text: state.query.trim() ? "No accounts match." : "No accounts here." })];
+  }
+  const add = h("button", { class: "btn pri d", type: "button", onclick: (event) => openAdd(event.currentTarget) }, "Add your first account");
+  return [
+    constellation(),
+    h("h2", { class: "t2", text: "No accounts yet" }),
+    h("p", { text: "When a site offers two-step sign-in, it shows a QR code and a setup key. Paste the key or its link and Astra starts making codes for that account." }),
+    add,
+  ];
 }
 
 function paintList() {
@@ -488,16 +665,19 @@ function paintList() {
   const nodes = state.rows.map((row) => {
     const parts = rowNode(row, state.query, {
       onSelect: (selected, node) => select(selected, node),
-      onCopy: (selected) => copy(selected),
+      onCopy: (selected) => primary(selected),
+      onFocus: (node) => board.speak(row, node),
     });
     if (key(row) === state.selected) parts.node.classList.add("sel");
     board.track(row, parts);
     return parts.node;
   });
-  replace(main.list, nodes.length ? nodes : emptyState());
+  main.list.hidden = !nodes.length;
+  main.empty.hidden = Boolean(nodes.length);
+  replace(main.list, nodes);
+  replace(main.empty, nodes.length ? [] : emptyState());
   const selected = main.list.querySelector(".drow.sel");
   if (selected) selected.tabIndex = 0;
-  else main.list.tabIndex = -1;
   paintDetail();
   board.tick().catch(() => {});
 }
@@ -544,7 +724,7 @@ function onListKey(event) {
   else if (event.key === "End") move(rows.length - 1);
   else if (event.key === "Enter") {
     event.preventDefault();
-    copySelected();
+    primary(selectedRow());
   }
 }
 
@@ -553,23 +733,32 @@ function formatAdded(seconds) {
 }
 
 function newCode(row) {
-  return row.period ? `Every ${row.period} seconds` : "Each time you copy it";
+  return row.period ? `Every ${row.period} seconds` : "Each time you ask for one";
+}
+
+function hidden(row) {
+  return !row.period && !row.trashed && !state.shown.has(key(row));
 }
 
 function paintDetail() {
   if (!main) return;
   const row = selectedRow();
   const toast = main.toast;
+  paintHints();
   if (!row) {
     replace(main.detail, h("span", { class: "grow" }), toast);
     return;
   }
   const code = codeNode();
   const countdown = countdownNode();
+  const counter = !row.period;
   const actions = row.trashed
-    ? [h("button", { class: "btn pri d", type: "button", onclick: () => restore(row) }, icon("i-undo"), "Restore")]
+    ? [h("button", { class: "btn pri d", type: "button", onclick: () => restore(row) }, "Restore", kbd("Enter"))]
     : [
-        h("button", { class: "btn pri d", type: "button", onclick: () => copy(row) }, "Copy code", kbd("Enter")),
+        hidden(row)
+          ? h("button", { class: "btn pri d", type: "button", onclick: () => nextCode(row) }, "Next code", kbd("Enter"))
+          : h("button", { class: "btn pri d", type: "button", onclick: () => copy(row) }, "Copy code", kbd("Enter")),
+        counter && !hidden(row) ? h("button", { class: "btn sec d", type: "button", onclick: () => nextCode(row) }, "Next code") : null,
         h("button", { class: "btn sec d", type: "button", onclick: (event) => openEdit(row, event.currentTarget) }, "Edit"),
         h("button", { class: "btn sec d", type: "button", onclick: () => toggleFavourite(row) }, row.favourite ? "Remove from Favourites" : "Add to Favourites"),
         h("button", { class: "btn sec d", type: "button", onclick: (event) => confirmTrash(row, event.currentTarget) }, "Move to Trash"),
@@ -591,7 +780,7 @@ function paintDetail() {
       h("div", {}, h("dt", { text: "Account" }), h("dd", { text: row.account })),
       row.differentKey ? h("div", {}, h("dt", { text: "Marker" }), h("dd", { class: "flag" }, "Same account, different key")) : null,
       h("div", {}, h("dt", { text: "Vault" }), h("dd", { text: row.vaultName })),
-      h("div", {}, h("dt", { text: "Folder" }), h("dd", { text: row.folderName ?? "None" })),
+      h("div", {}, h("dt", { text: "Folder" }), h("dd", { text: row.folderName ?? "No folder" })),
       row.trashed ? null : h("div", {}, h("dt", { text: "New code" }), h("dd", { text: newCode(row) })),
       h("div", {}, h("dt", { text: "Added" }), h("dd", { text: formatAdded(row.added) })),
     ),
@@ -602,8 +791,7 @@ function paintDetail() {
 }
 
 function showToast(text, good = true) {
-  announce(text);
-  if (!main) return;
+  if (!main) return announce(text);
   clearTimeout(toastTimer);
   main.toast = h("div", { class: good ? "toast" : "toast bad", role: "status" }, icon(good ? "i-check" : "i-alert"), text);
   paintDetail();
@@ -624,21 +812,38 @@ async function copy(row) {
   }
 }
 
-function copySelected() {
-  copy(selectedRow());
+async function nextCode(row) {
+  if (!row || row.trashed || row.period) return;
+  try {
+    const seconds = await invoke("next_code", { entry: ref(row) });
+    state.shown.add(key(row));
+    showToast(COPIED(seconds));
+    await board.tick();
+  } catch (error) {
+    if (error === "locked") route();
+  }
 }
+
+function primary(row) {
+  if (!row) return;
+  if (row.trashed) return restore(row);
+  if (hidden(row)) return nextCode(row);
+  return copy(row);
+}
+
 
 async function toggleFavourite(row) {
   if (!row || row.trashed) return;
   await invoke("set_favourite", { entry: ref(row), favourite: !row.favourite });
-  announce(row.favourite ? `${title(row)} removed from Favourites.` : `${title(row)} added to Favourites.`);
   await renderList();
+  showToast(row.favourite ? `${title(row)} removed from Favourites.` : `${title(row)} added to Favourites.`);
 }
 
 async function restore(row) {
   await invoke("restore", { entry: ref(row) });
-  announce(`${title(row)} restored to ${place(row)}.`);
+  state.selected = null;
   await renderList();
+  showToast(`${title(row)} restored to ${place(row)}.`);
 }
 
 function closeDialog(restoreFocus = true) {
@@ -686,10 +891,9 @@ function splitPlace(value) {
 function textField(labelText, id, value = "", extra = {}) {
   const input = h("input", { id, type: "text", spellcheck: "false", autocomplete: "off", ...extra });
   input.value = value;
-  return {
-    input,
-    node: h("span", {}, h("label", { class: "flabel", for: id, text: labelText }), h("div", { class: "dfield" }, input)),
-  };
+  const label = h("label", { class: "flabel", for: id, text: labelText });
+  const field = h("div", { class: "dfield" }, input);
+  return { input, label, field, node: h("span", {}, label, field) };
 }
 
 function defaultPlace() {
@@ -706,7 +910,8 @@ function openAdd(opener) {
     const setupField = h("div", { class: "dfield keyf" }, setup);
     const error = h("div", { class: "err", id: "add-error", role: "alert", hidden: true });
     const service = textField("Service", "add-service");
-    const account = textField("Account", "add-account");
+    const account = textField("Account", "add-account", "", { "aria-describedby": "add-error" });
+    const help = h("span", { class: "help", id: "add-help", text: "Paste the key or the link the site shows near its QR code." });
     const where = defaultPlace();
     const saveTo = h("select", { id: "add-place" }, placeOptions(where.vault, where.folder));
     const submit = h("button", { type: "button" }, kbd("Enter"), "Add account");
@@ -733,6 +938,9 @@ function openAdd(opener) {
           if (!service.input.value && preview.issuer) service.input.value = preview.issuer;
           if (!account.input.value && preview.account) account.input.value = preview.account;
         }
+        help.textContent = preview.link
+          ? "Paste the key or the link the site shows near its QR code."
+          : "Time-based, 6 digits, a new code every 30 seconds. If the site says otherwise, paste its otpauth link instead.";
       } catch (code) {
         setupField.classList.add("bad");
         setup.setAttribute("aria-invalid", "true");
@@ -752,6 +960,7 @@ function openAdd(opener) {
       await inspect();
       if (!valid) return setup.focus();
       if (!account.input.value.trim()) {
+        say("Add the account, such as your email address or username on the site.");
         account.input.focus();
         return;
       }
@@ -792,14 +1001,14 @@ function openAdd(opener) {
     const node = h(
       "div",
       { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "add-title" },
-      h("div", { class: "ptitle" }, h("h2", { id: "add-title", text: "Add account" }), h("button", { type: "button", "aria-label": "Cancel", onclick: () => finish() }, kbd("Esc"))),
+      titleBar("add-title", "Add account", () => finish()),
       h(
         "div",
         { class: "pbody" },
         h("label", { class: "flabel", for: "add-setup", text: "Setup key or otpauth link" }),
         setupField,
         error,
-        h("span", { class: "help", id: "add-help", text: "Paste the key or the link the site shows near its QR code." }),
+        help,
         h("div", { class: "two" }, service.node, account.node),
         h("label", { class: "flabel", for: "add-place", text: "Save to" }),
         h("div", { class: "dfield" }, icon("i-person"), saveTo, icon("i-cd")),
@@ -818,48 +1027,36 @@ function openAdd(opener) {
 }
 
 function inTrash(label, existing, finish) {
-  openDialog(main.search, (close) => {
-    const restoreIt = h("button", { class: "btn pri m", type: "button" }, icon("i-undo", false), "Restore it");
-    restoreIt.addEventListener("click", async () => {
-      close(false);
-      finish();
-      await invoke("restore", { entry: { vault: existing.vault, id: existing.id } });
-      state.selected = `${existing.vault}:${existing.id}`;
-      state.filter = { kind: "all" };
-      await codes("list");
-    });
-    return {
-      node: h(
-        "div",
-        { class: "dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "trash-match" },
-        h("h2", { class: "t2", id: "trash-match", text: "This account is in Trash" }),
-        h("p", { text: `${label} is already in Astra, in Trash. Nothing was added.` }),
-        h("p", { text: `Restore it to ${existing.place} to use it again.` }),
-        h("div", { class: "stack" }, restoreIt, h("button", { class: "btn sec m", type: "button", onclick: () => { close(); finish(); } }, "Cancel")),
-      ),
-      focus: restoreIt,
-    };
+  confirmDialog(main.search, {
+    id: "trash-match",
+    title: "This account is in Trash",
+    sentences: [`${label} is already in Astra, in Trash. Nothing was added.`, `Restore it to ${existing.place} to use it again.`],
+    cancel: { label: "Cancel", run: (close) => { close(); finish(); } },
+    confirm: {
+      label: "Restore it",
+      run: async (close) => {
+        close(false);
+        finish();
+        await invoke("restore", { entry: { vault: existing.vault, id: existing.id } });
+        state.selected = `${existing.vault}:${existing.id}`;
+        state.filter = { kind: "all" };
+        await codes("list");
+      },
+    },
   });
 }
 
 function differentKey(label, service, existing, addSecond, finish) {
   const first = existing[0];
-  openDialog(main.search, (close) => {
-    const dont = h("button", { class: "btn pri m", type: "button", onclick: () => { close(); finish(); } }, "Don't add it");
-    const lines = first.inTrash
-      ? `${label} is in Trash, with a different setup key.`
-      : `${label} is already in ${first.place}, with a different setup key.`;
-    return {
-      node: h(
-        "div",
-        { class: "dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "swap-title" },
-        h("h2", { class: "t2", id: "swap-title", text: "Same account, different key" }),
-        h("p", { text: lines }),
-        h("p", { text: `If you just set up two-step sign-in on ${service} again, add this one and delete the old one. If you didn't, don't add it.` }),
-        h("div", { class: "stack" }, dont, h("button", { class: "btn sec m", type: "button", onclick: () => { close(false); addSecond().finally(finish); } }, "Add as a second account")),
-      ),
-      focus: dont,
-    };
+  confirmDialog(main.search, {
+    id: "swap-title",
+    title: "Same account, different key",
+    sentences: [
+      first.inTrash ? `${label} is in Trash, with a different setup key.` : `${label} is already in ${first.place}, with a different setup key.`,
+      `If you just set up two-step sign-in on ${service} again, add this one and delete the old one. If you didn't, don't add it.`,
+    ],
+    cancel: { label: "Don't add it", run: (close) => { close(); finish(); } },
+    confirm: { label: "Add as a second account", run: (close) => { close(false); addSecond().finally(finish); } },
   });
 }
 
@@ -867,38 +1064,44 @@ function openEdit(row, opener) {
   if (!row || row.trashed) return;
   openDialog(opener, (close) => {
     const service = textField("Service", "edit-service", row.issuer ?? "");
-    const account = textField("Account", "edit-account", row.account);
-    const name = textField("Custom name, optional", "edit-name", row.name ?? "");
+    const account = textField("Account", "edit-account", row.account, { "aria-describedby": "edit-error" });
+    const name = textField("Custom name, optional", "edit-name", row.name ?? "", { placeholder: "Shown in place of the service" });
+    const vault = state.library.vaults.find((candidate) => candidate.id === row.vault);
+    const hasFolders = Boolean(vault?.folders.length);
     const folder = h("select", { id: "edit-folder" }, placeOptions(row.vault, row.folder, row.vault));
-    const error = h("div", { class: "err", role: "alert", hidden: true });
+    const error = errorLine("edit-error", "");
     const save = async () => {
-      if (!account.input.value.trim()) return account.input.focus();
+      if (!account.input.value.trim()) {
+        say(error, "Add the account, such as your email address or username on the site.");
+        return account.input.focus();
+      }
       try {
         await invoke("edit_account", {
           entry: ref(row),
-          edit: { issuer: service.input.value || null, account: account.input.value, name: name.input.value || null, folder: splitPlace(folder.value).folder },
+          edit: { issuer: service.input.value || null, account: account.input.value, name: name.input.value || null, folder: hasFolders ? splitPlace(folder.value).folder : row.folder },
         });
       } catch {
-        error.hidden = false;
-        return replace(error, icon("i-alert", false), "The service or account has characters Astra can't keep.");
+        return say(error, "The service or account has characters Astra can't keep.");
       }
       close();
       await renderList();
     };
-    const settingsFact = row.period ? `Time-based, ${row.digits} digits, ${row.period} seconds, ${row.algorithm}` : `Counter-based, ${row.digits} digits, ${row.algorithm}`;
+    const facts = row.period ? `Time-based, ${row.digits} digits, ${row.period} seconds, ${row.algorithm}` : `Counter-based, ${row.digits} digits, ${row.algorithm}`;
     const node = h(
       "div",
       { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "edit-title" },
-      h("div", { class: "ptitle" }, h("h2", { id: "edit-title", text: "Edit account" }), h("button", { type: "button", "aria-label": "Cancel", onclick: () => close() }, kbd("Esc"))),
+      titleBar("edit-title", "Edit account", () => close()),
       h(
         "div",
         { class: "pbody" },
         h("div", { class: "two" }, service.node, account.node),
-        name.node,
-        h("label", { class: "flabel", for: "edit-folder", text: "Folder" }),
-        h("div", { class: "dfield" }, icon("i-folder"), folder, icon("i-cd")),
         error,
-        h("div", { class: "set" }, h("div", { class: "srow" }, icon("i-lock", false), h("span", { class: "sl" }, "Setup key and code settings", h("small", { text: settingsFact })))),
+        name.label,
+        name.field,
+        hasFolders ? h("label", { class: "flabel", for: "edit-folder", text: "Folder" }) : null,
+        hasFolders ? h("div", { class: "dfield" }, icon("i-folder"), folder, h("span", { class: "cap", text: `In ${vault.name}` }), icon("i-cd")) : null,
+        h("span", { class: "flabel", text: "Setup key and code settings" }),
+        h("span", { class: "help", text: `${facts}. These can't be edited. To use a new setup key, add the account again.` }),
       ),
       h("div", { class: "pfoot" }, h("button", { type: "button", onclick: save }, kbd("Enter"), "Save"), h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
     );
@@ -915,26 +1118,25 @@ function openEdit(row, opener) {
 function confirmTrash(row, opener) {
   if (!row || row.trashed) return;
   const service = row.issuer || title(row);
-  openDialog(opener, (close) => {
-    const cancel = h("button", { class: "btn sec m", type: "button", onclick: () => close() }, "Cancel");
-    const confirm = h("button", { class: "btn danger m", type: "button" }, "Move to Trash");
-    confirm.addEventListener("click", async () => {
-      await invoke("move_to_trash", { entry: ref(row) });
-      close(false);
-      announce(`${title(row)} moved to Trash.`);
-      await codes("list");
-    });
-    return {
-      node: h(
-        "div",
-        { class: "dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "trash-title" },
-        h("h2", { class: "t2", id: "trash-title", text: `Move ${title(row)} to Trash?` }),
-        h("p", { text: `Astra stops making codes for ${row.account}. If ${service} still asks for a code when you sign in, you could be locked out.` }),
-        h("p", { text: `Turn off two-step sign-in on ${service} first, or keep this account.` }),
-        h("div", { class: "acts" }, cancel, confirm),
-      ),
-      focus: cancel,
-    };
+  confirmDialog(opener, {
+    id: "trash-title",
+    title: `Move ${title(row)} to Trash?`,
+    sentences: [
+      `Astra stops making codes for ${row.account}. If ${service} still asks for a code when you sign in, you could be locked out.`,
+      `Turn off two-step sign-in on ${service} first, or keep this account.`,
+    ],
+    cancel: { label: "Cancel" },
+    confirm: {
+      label: "Move to Trash",
+      danger: true,
+      run: async (close) => {
+        await invoke("move_to_trash", { entry: ref(row) });
+        close(false);
+        state.selected = null;
+        await codes("list");
+        showToast(`${title(row)} moved to Trash.`);
+      },
+    },
   });
 }
 
@@ -943,7 +1145,8 @@ async function openSettings(pane = state.pane) {
   state.view = "settings";
   state.pane = pane;
   state.settings = await invoke("settings");
-  state.status = await refreshStatus();
+  state.shortcut = await invoke("shortcut");
+  await refreshStatus();
   board.stop();
   const category = (id, iconName, label) => {
     const on = state.pane === id;
@@ -976,17 +1179,33 @@ function lockAfterLabel(seconds) {
 function securityPane() {
   const change = h("button", { class: "btn sec d", type: "button" }, "Change");
   change.addEventListener("click", () => openLockAfter(change));
-  const keyringOnly = state.status.keyring && !state.status.password;
+  const status = state.status;
+  const keyringOnly = status.keyring && !status.password;
+  const canSet = keyringOnly && status.recoveryKey;
+  const setOne = canSet ? h("button", { class: "btn sec d", type: "button" }, "Set one") : null;
+  setOne?.addEventListener("click", () => openSetPassword(setOne));
   return [
     h("h2", { class: "t2", text: "Security" }),
     keyringOnly
-      ? h("div", { class: "warnbox" }, icon("i-alert", false), h("span", {}, h("b", { text: "No master password is set" }), "Anyone signed in to this computer account can open Astra. Set a master password to stop that."))
+      ? h(
+          "div",
+          { class: "warnbox" },
+          icon("i-alert", false),
+          h(
+            "span",
+            {},
+            h("b", { text: "No master password is set" }),
+            canSet
+              ? "Anyone signed in to this computer account can open Astra. Set a master password to stop that."
+              : "Anyone signed in to this computer account can open Astra. A master password stops that. Setting one after the vault is made isn't built yet.",
+          ),
+        )
       : null,
     h("h3", { class: "slabel", text: "Unlock" }),
     h(
       "dl",
       { class: "meta w" },
-      h("div", {}, h("dt", { text: "Master password" }), h("dd", { text: state.status.password ? "Set" : "Not set" })),
+      h("div", {}, h("dt", { text: "Master password" }), h("dd", {}, status.password ? "Set" : "Not set", setOne)),
       h("div", {}, h("dt", { text: "Lock after" }), h("dd", {}, lockAfterLabel(state.settings.lockAfter), change)),
       h("div", {}, h("dt", { text: "Lock when the screen locks" }), h("dd", { text: "Always" })),
     ),
@@ -1001,9 +1220,72 @@ function securityPane() {
   ];
 }
 
+function openSetPassword(opener) {
+  openDialog(opener, (close) => {
+    const recovery = textField("Recovery Key", "set-recovery", "", { "aria-describedby": "set-recovery-help set-error" });
+    recovery.field.classList.add("keyf");
+    const first = passwordField("Master password", "set-password");
+    const again = passwordField("Type it again", "set-again");
+    const meter = strengthMeter();
+    const error = errorLine("set-error", "");
+    let strength = "weak";
+    const check = async () => {
+      strength = first.input.value ? await invoke("password_strength", { password: first.input.value }) : "weak";
+      meter.paint(first.input.value ? strength : null);
+    };
+    first.input.addEventListener("input", check);
+    const save = async () => {
+      if (strength === "weak") return say(error, "Too weak to protect your vault. Make it longer, or use a few unrelated words.");
+      if (first.input.value !== again.input.value) return say(error, "These don't match. Type the same password in both fields.");
+      try {
+        await invoke("set_master_password", { recoveryKey: recovery.input.value, password: first.input.value });
+      } catch (code) {
+        return say(error, unlockErrors.words(code));
+      }
+      first.input.value = "";
+      again.input.value = "";
+      recovery.input.value = "";
+      close(false);
+      await openSettings("security");
+    };
+    const node = h(
+      "div",
+      { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "set-title" },
+      titleBar("set-title", "Set a master password", () => close()),
+      h(
+        "div",
+        { class: "pbody" },
+        h("p", { text: "With one, Astra asks for it every time you unlock on this computer, and it can open your backup files. Nobody can reset it, not Astra and not Scala Studios." }),
+        recovery.label,
+        recovery.field,
+        h("span", { class: "help", id: "set-recovery-help", text: "Astra asks for your Recovery Key to check it's you." }),
+        first.label,
+        first.field,
+        meter.node,
+        again.label,
+        again.field,
+        error,
+      ),
+      h("div", { class: "pfoot" }, h("button", { type: "button", onclick: save }, kbd("Enter"), "Set master password"), h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
+    );
+    node.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && event.target.tagName !== "BUTTON") {
+        event.preventDefault();
+        save();
+      }
+    });
+    return { node, focus: recovery.input };
+  });
+}
+
 function radioGroup(label, choices, current, onPick) {
-  const buttons = choices.map(([value, text]) =>
-    h("button", { class: "opt", type: "button", role: "radio", "aria-checked": String(value === current), tabindex: value === current ? "0" : "-1", dataset: { value: String(value) }, onclick: () => onPick(value) }, h("span", { class: "radio", "aria-hidden": "true" }), text),
+  const buttons = choices.map(([value, text, detail]) =>
+    h(
+      "button",
+      { class: "opt", type: "button", role: "radio", "aria-checked": String(value === current), tabindex: value === current ? "0" : "-1", dataset: { value: String(value) }, onclick: () => onPick(value) },
+      h("span", { class: "radio", "aria-hidden": "true" }),
+      h("span", { class: "sl" }, text, detail ? h("small", { text: detail }) : null),
+    ),
   );
   const group = h("div", { class: "opts", role: "radiogroup", "aria-label": label }, buttons);
   group.addEventListener("keydown", (event) => {
@@ -1032,7 +1314,29 @@ function appPane() {
       button.tabIndex = on ? 0 : -1;
     }
   });
-  return [h("h2", { class: "t2", text: "App settings" }), h("h3", { class: "slabel", text: "Appearance" }), group];
+  const shortcut = state.shortcut;
+  const copyCommand = h("button", { class: "btn sec d", type: "button" }, "Copy command");
+  copyCommand.addEventListener("click", async () => {
+    await invoke("copy_command");
+    announce("Command copied.");
+  });
+  const quit = h("button", { class: "btn sec d", type: "button", onclick: () => invoke("quit") }, "Quit Astra", kbd("Ctrl Q"));
+  return [
+    h("h2", { class: "t2", text: "App settings" }),
+    h("h3", { class: "slabel", text: "Appearance" }),
+    group,
+    h("h3", { class: "slabel", text: "Quick search" }),
+    shortcut?.portal
+      ? h("dl", { class: "meta w" }, h("div", {}, h("dt", { text: "Shortcut" }), h("dd", { text: shortcut.keys ?? "Not set" })))
+      : h(
+          "dl",
+          { class: "meta w" },
+          h("div", {}, h("dt", {}, "Shortcut", h("small", { text: "Set in your desktop's keyboard settings, not in Astra." })), h("dd", {}, h("span"), copyCommand)),
+          h("div", {}, h("dt", { text: "Command to run" }), h("dd", {}, h("code", { text: "astra-desktop --quick-search" }))),
+        ),
+    h("h3", { class: "slabel", text: "This computer" }),
+    h("dl", { class: "meta w" }, h("div", {}, h("dt", {}, "Quit Astra", h("small", { text: "Stops quick search until you open Astra again." })), h("dd", {}, h("span"), quit))),
+  ];
 }
 
 function openLockAfter(opener) {
@@ -1054,8 +1358,8 @@ function openLockAfter(opener) {
     const node = h(
       "div",
       { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "lock-title" },
-      h("div", { class: "ptitle" }, h("h2", { id: "lock-title", text: "Lock after" }), h("button", { type: "button", "aria-label": "Cancel", onclick: () => close() }, kbd("Esc"))),
-      h("div", { class: "pbody" }, group),
+      titleBar("lock-title", "Lock after", () => close()),
+      h("div", { class: "pbody" }, group, h("span", { class: "help", text: "Counted from your last key press or click in Astra. Astra always locks when the screen locks." })),
       h("div", { class: "pfoot" }, h("button", { type: "button", onclick: done }, kbd("Enter"), "Done"), h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
     );
     node.addEventListener("keydown", (event) => {
@@ -1065,6 +1369,19 @@ function openLockAfter(opener) {
       }
     });
     return { node, focus: buttons.find((button) => button.getAttribute("aria-checked") === "true") };
+  });
+}
+
+function keepRunningNotice() {
+  confirmDialog(document.activeElement, {
+    id: "running-title",
+    title: "Astra keeps running",
+    sentences: [
+      "Closing this window locks your vault and leaves Astra running, so your quick search shortcut still works. Quick search asks you to unlock first.",
+      "To stop Astra, choose Quit Astra. Later, Quit Astra is in Settings and on Ctrl Q.",
+    ],
+    cancel: { label: "Quit Astra", run: () => invoke("quit") },
+    confirm: { label: "Keep running", key: true, focus: true, run: (close) => { close(false); invoke("keep_running"); } },
   });
 }
 
@@ -1083,6 +1400,11 @@ function cyclePane(backwards) {
 
 function onKey(event) {
   const ctrl = event.ctrlKey && !event.altKey && !event.metaKey;
+  if (ctrl && event.key.toLowerCase() === "q") {
+    event.preventDefault();
+    invoke("quit");
+    return;
+  }
   if (event.key === "Escape" && dialog) {
     event.preventDefault();
     const cancel = dialog.scrim.firstChild.cancel;

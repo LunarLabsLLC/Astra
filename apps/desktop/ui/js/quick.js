@@ -34,17 +34,17 @@ function lockedView(status) {
       await render();
     } catch (code) {
       message.hidden = false;
-      replace(message, icon("i-alert", false), code === "keyMissing" ? "The key to this vault is missing." : unlockErrors.words(code));
+      replace(message, icon("i-alert", false), code === "keyMissing" ? "The key to this vault is missing. Open Astra to use your Recovery Key." : code === "keyring" ? "Astra couldn't reach this computer's keyring. Unlock the keyring, then try again." : unlockErrors.words(code));
       field?.input.focus();
     }
   };
   const action = field
     ? h("button", { type: "button", onclick: unlock }, kbd("Enter"), "Unlock")
-    : h("button", { class: "btn pri d", type: "button", onclick: unlock }, "Unlock", kbd("Enter"));
+    : h("button", { class: "btn pri d wide", type: "button", onclick: unlock }, "Unlock", kbd("Enter"));
   field?.input.addEventListener("keydown", (event) => event.key === "Enter" && unlock());
   replace(
     root,
-    h("div", { class: "psearch locked" }, icon("i-lock"), h("span", { class: "q ph grow", text: "Astra is locked" }), h("button", { type: "button", "aria-label": "Close", onclick: close }, kbd("Esc"))),
+    h("div", { class: "psearch locked" }, icon("i-lock"), h("span", { class: "q ph grow", text: "Astra is locked" }), h("button", { class: "esc", type: "button", "aria-label": "Close", onclick: close }, kbd("Esc"))),
     h("div", { class: "pbody" }, h("p", { text: "Unlock to search and copy codes." }), field?.label, field?.field, message, field ? null : action),
     h("span", { class: "grow" }),
     h("div", { class: "pfoot" }, field ? action : h("span"), h("span", { class: "grow" }), h("button", { type: "button", onclick: close }, "Close", kbd("Esc"))),
@@ -59,6 +59,7 @@ function paint(query, label) {
     const parts = rowNode(row, query, {
       onSelect: () => choose(index),
       onCopy: () => copyAndClose(index),
+      onFocus: (node) => board.speak(row, node),
     });
     parts.node.classList.toggle("sel", index === selected);
     board.track(row, parts);
@@ -79,7 +80,8 @@ function choose(index) {
 async function copyAndClose(index = selected) {
   const row = rows[index];
   if (!row) return;
-  await invoke("copy_code", { entry: ref(row) });
+  const counterHidden = !row.period && !board.latest.get(`${row.vault}:${row.id}`);
+  await invoke(counterHidden ? "next_code" : "copy_code", { entry: ref(row) });
   await close();
 }
 
@@ -111,7 +113,7 @@ async function search() {
   });
   replace(
     root,
-    h("label", { class: "psearch" }, icon("i-search"), input, h("button", { type: "button", "aria-label": "Close", onclick: close }, kbd("Esc"))),
+    h("label", { class: "psearch" }, icon("i-search"), input, h("button", { class: "esc", type: "button", "aria-label": "Close", onclick: close }, kbd("Esc"))),
     label,
     list,
     h("div", { class: "pfoot" }, h("button", { type: "button", onclick: () => copyAndClose() }, kbd("Enter"), "Copy and close"), h("span", { class: "grow" }), h("button", { type: "button", onclick: () => invoke("open_main") }, "Open Astra", kbd("Ctrl O"))),

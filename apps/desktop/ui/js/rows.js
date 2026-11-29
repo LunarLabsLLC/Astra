@@ -40,17 +40,17 @@ export function countdownNode() {
 function paintCode(node, code) {
   if (!code) {
     node.className = "code hid";
-    node.replaceChildren(h("s"));
+    node.replaceChildren(h("s"), h("s"));
     return;
   }
   const half = Math.floor(code.code.length / 2);
-  node.className = code.remaining <= EXPIRING ? "code warn" : "code";
+  node.className = code.period && code.remaining <= EXPIRING ? "code warn" : "code";
   node.replaceChildren(code.code.slice(0, half), h("i", { text: code.code.slice(half) }));
 }
 
 function paintCountdown(node, code) {
-  node.hidden = !code;
-  if (!code) return;
+  node.hidden = !code?.period;
+  if (!code?.period) return;
   const t = (code.remaining / code.period) * 100;
   const previous = Number(node.style.getPropertyValue("--t"));
   node.classList.toggle("jump", t > previous);
@@ -65,12 +65,12 @@ export function spoken(row, code) {
   parts.push(row.vaultName);
   if (row.folderName) parts.push(row.folderName);
   if (row.trashed) parts.push("in Trash");
-  else if (code) parts.push(`code ${Array.from(code.code).join(" ")}`, `${code.remaining} seconds left`);
+  else if (code) parts.push(`code ${Array.from(code.code).join(" ")}`, code.period ? `${code.remaining} seconds left` : null);
   else parts.push("code hidden");
   return parts.filter(Boolean).join(", ");
 }
 
-export function rowNode(row, query, { onSelect, onCopy }) {
+export function rowNode(row, query, { onSelect, onCopy, onFocus }) {
   const where = row.trashed
     ? h("span", { class: "rwhere" }, icon("i-undo"), `Restores to ${place(row)}`)
     : row.differentKey
@@ -87,6 +87,7 @@ export function rowNode(row, query, { onSelect, onCopy }) {
       dataset: { key: key(row) },
       onclick: () => onSelect(row, node),
       ondblclick: () => onCopy?.(row),
+      onfocus: (event) => onFocus?.(event.currentTarget),
     },
     h("span", { class: "mono", "aria-hidden": "true", text: monogram(row) }),
     h(
@@ -105,7 +106,12 @@ export function rowNode(row, query, { onSelect, onCopy }) {
 export class Board {
   constructor() {
     this.items = new Map();
+    this.latest = new Map();
     this.timer = null;
+  }
+
+  speak(row, node) {
+    node.setAttribute("aria-label", spoken(row, this.latest.get(key(row)) ?? null));
   }
 
   clear() {
@@ -133,6 +139,7 @@ export class Board {
     clearInterval(this.timer);
     this.timer = null;
     this.items.clear();
+    this.latest.clear();
   }
 
   async tick() {
@@ -141,10 +148,13 @@ export class Board {
     const codes = await invoke("codes", { entries: entries.map((entry) => ref(entry.row)) });
     entries.forEach((entry, index) => {
       const code = codes[index];
+      const previous = this.latest.get(key(entry.row));
+      const changed = previous?.code !== code?.code || !this.latest.has(key(entry.row));
+      this.latest.set(key(entry.row), code);
       for (const view of entry.views) {
         if (view.code) paintCode(view.code, code);
         if (view.countdown) paintCountdown(view.countdown, code);
-        if (view.node) view.node.setAttribute("aria-label", spoken(entry.row, code));
+        if (view.node && changed) view.node.setAttribute("aria-label", spoken(entry.row, code));
       }
     });
   }

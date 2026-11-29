@@ -39,10 +39,16 @@ export const unlockErrors = {
     if (code === "wrongPassword" || code === "passwordRequired") return "That isn't your master password. The vault is still locked.";
     if (code === "damaged") return "This vault is damaged. The vault on this computer can't be read.";
     if (code === "storage") return "Astra can't read the vault file on this computer.";
+    if (code === "recoveryKeyMistyped") return "That Recovery Key is mistyped. Check each group against your copy. The vault is still locked.";
+    if (code === "recoveryKeyWrong") return "That Recovery Key doesn't open this vault. The vault is still locked.";
+    if (code === "weakPassword") return "Too weak to protect your vault. Make it longer, or use a few unrelated words.";
     return "Astra couldn't unlock the vault. It is still locked.";
   },
   keyMissing() {
     return h("div", { class: "warnbox" }, icon("i-alert", false), h("span", {}, h("b", { text: "The key to this vault is missing" }), "This computer no longer has the key that opens your vault. Your accounts are still here, locked."));
+  },
+  keyring() {
+    return h("div", { class: "warnbox" }, icon("i-alert", false), h("span", {}, h("b", { text: "Astra couldn't reach this computer's keyring" }), "The keyring holds the key that opens your vault. Unlock the keyring, then try again. Your accounts are still here, locked."));
   },
   damaged() {
     return h("div", { class: "warnbox" }, icon("i-alert", false), h("span", {}, h("b", { text: "This vault is damaged" }), "The vault on this computer can't be read."));
