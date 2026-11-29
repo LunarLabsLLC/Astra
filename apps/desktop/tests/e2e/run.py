@@ -165,6 +165,12 @@ class Run:
             while time.time() < deadline and self.clipboard().get("text"):
                 time.sleep(0.5)
             self.check(not self.clipboard().get("text"), "a lock clears the code Astra put on the clipboard")
+        elif name == "clipboard":
+            wanted = detail.split()[1]
+            deadline = time.time() + 5
+            while time.time() < deadline and self.clipboard().get("text") != wanted:
+                time.sleep(0.25)
+            self.check(self.clipboard().get("text") == wanted, "the clipboard holds the counter code that was already shown")
         elif name in ("pendingslot", "nopendingslot"):
             vault = Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.sqlite"
             connection = sqlite3.connect(f"file:{vault}?mode=ro", uri=True)

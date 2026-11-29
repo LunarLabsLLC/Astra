@@ -198,6 +198,13 @@
     await sleep(300);
     await report(document.querySelector(".dcode .code").textContent === counterCode ? "ok" : "fail", "Copy code keeps the counter code, only Next code makes another");
     await shot("counter");
+    await report("quickmode", "bank");
+    await report("quick");
+    await report("wait", "quickbank");
+    await report("wait", `clipboard ${counterCode}`);
+    await sleep(1500);
+    await report(document.querySelector(".dcode .code").textContent === counterCode ? "ok" : "fail", "quick search copies the shown counter code without making another");
+    await report("quickmode", "");
     if (config.mode === "keyring") {
       await report("wait", "killkeyring");
       press("l", { ctrlKey: true });

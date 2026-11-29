@@ -40,6 +40,15 @@
       await report(/not allowed/i.test(error) ? "ok" : "fail", `the quick window may not call ${command}: ${error}`);
     }
     const input = document.querySelector(".psearch input");
+    const config = JSON.parse(await report("config"));
+    if (config.quick === "bank") {
+      input.value = "bank";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await until(() => document.querySelectorAll(".drow").length === 1 && /^\d{6}$/.test(document.querySelector(".drow.sel .code").textContent), "counter result");
+      await report("ack", "quickbank");
+      press("Enter");
+      return;
+    }
     input.value = "git";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await until(() => document.querySelectorAll(".drow").length === 2 && /^\d{6}$/.test(document.querySelector(".drow.sel .code").textContent), "results");
