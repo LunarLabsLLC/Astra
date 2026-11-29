@@ -266,6 +266,15 @@ pub mod fuzzing {
                 let _ = store.trash_entry(personal, item);
                 let _ = store.delete_forever(personal, item);
             }
+            let replacement = astra_crypto::RecoveryKey::generate().expect("fuzz recovery key");
+            store
+                .rotate_keys(crate::Rotation {
+                    recovery: crate::RotationRecovery::Replace(&replacement),
+                    device_key: Some(&key),
+                    password: None,
+                    profile: None,
+                })
+                .expect("fuzz rotation");
             drop(store);
             let connection = rusqlite::Connection::open(&path).expect("fuzz template");
             let mut cells = Vec::new();
