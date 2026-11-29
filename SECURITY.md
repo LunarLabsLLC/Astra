@@ -27,10 +27,11 @@ Weaknesses in the proposed design, such as a gap in the key hierarchy, the sync 
 In scope now:
 
 - this repository: its documents, configuration, CI workflows and release tooling
+- the shared Rust core in `core/` and its file formats and test vectors
 
 In scope once the code exists:
 
-- the shared core and every client and extension that uses it
+- every client and extension that uses the core
 - the sync server and the approval relay, whether run by Scala Studios or self-hosted
 - the push gateway as used by Astra
 - the file formats and protocols Astra publishes
