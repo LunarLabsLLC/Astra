@@ -168,7 +168,7 @@ impl BackupContents {
         &self.vaults
     }
 
-    fn to_cbor(&self) -> Zeroizing<Vec<u8>> {
+    pub fn to_cbor(&self) -> Zeroizing<Vec<u8>> {
         let mut capacity = 64;
         let item = |id: &ItemId, record: Zeroizing<Vec<u8>>, capacity: &mut usize| {
             *capacity += record.len() + ID_LEN + 16;
@@ -210,7 +210,7 @@ impl BackupContents {
         )
     }
 
-    fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
         let wire: WireContents = decode_canonical(bytes, MAX_BACKUP_LEN)?;
         let vaults = wire
             .vaults

@@ -14,7 +14,7 @@ crate = "libfuzzer-sys"
 allow = ["NCSA"]
 
 [[licenses.exceptions]]
-crate = "foldhash"
+crate = "foldhash@0.2.0"
 allow = ["Zlib"]
 
 [licenses.private]
