@@ -9,8 +9,8 @@ license = "LicenseRef-Proprietary"
 cargo-fuzz = true
 
 [dependencies]
-astra-otp = { path = "../crates/astra-otp" }
-astra-vault = { path = "../crates/astra-vault" }
+astra-otp = { version = "0.0.0", path = "../crates/astra-otp" }
+astra-vault = { version = "0.0.0", path = "../crates/astra-vault" }
 libfuzzer-sys = "0.4.13"
 
 [workspace]
