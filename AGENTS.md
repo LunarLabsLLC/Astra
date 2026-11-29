@@ -27,7 +27,7 @@ Do not push, publish, deploy or release without explicit authorization from a ma
 
 Astra is a cross-platform authenticator by Scala Studios (developer, publisher and copyright holder). Tagline: "Your identity. Without boundaries." It works fully without Halo or any Scala Studios cloud service; Halo integration is optional. Never associate Astra with LunarLabs. Identifiers follow the Halo apps: `gg.scala.astra` on Apple and Android, domain `scala.gg`.
 
-Status: phase 2 in progress. The Rust core in `core/` has OTP (HOTP/TOTP), otpauth parsing, an encryption primitives wrapper, the vault record envelope and an encrypted local vault store with backups and restore. No app, platform keystore integration, sync or release exists, and nothing is audited. Never describe a feature as working, hardware-backed or audited unless code and tests in this repo prove it.
+Status: phase 2 in progress. The Rust core in `core/` has OTP (HOTP/TOTP), otpauth parsing, an encryption primitives wrapper, the vault record envelope, an encrypted local vault store with backups and restore, and a UniFFI binding layer for Swift and Kotlin (`core/crates/astra-ffi`). The Linux desktop and Apple keystore spikes passed their gates but are not product code and have manual checks open. No app, platform keystore integration, sync or release exists, and nothing is audited. Never describe a feature as working, hardware-backed or audited unless code and tests in this repo prove it.
 
 ## Model delegation
 

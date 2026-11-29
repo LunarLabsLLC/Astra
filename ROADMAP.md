@@ -1,6 +1,6 @@
 # Roadmap
 
-Astra is in phase 2. The Rust core in `core/` is in progress and has one-time codes, `otpauth://` parsing, crypto wrappers and an encrypted local vault store with backups and restore. There is no app, no platform keystore integration, no sync and no release, so every item below except that core is a plan. Phases and priorities come from the product requirements draft (v0.1) and are proposals until a maintainer approves them. No dates are set.
+Astra is in phase 2. The Rust core in `core/` is in progress and has one-time codes, `otpauth://` parsing, crypto wrappers, an encrypted local vault store with backups and restore, and a UniFFI binding layer for Swift and Kotlin. The Linux desktop and Apple keystore spikes passed their gates; the Apple spike's manual checks (Touch ID or iPhone prompts, enrolment change, unlocked-device run) and the Linux manual checks (KDE shortcut key press, ksecretd round trip, Orca speech) are still open. There is no app, no platform keystore integration, no sync and no release, so every item below except that core and the spikes is a plan. Phases and priorities come from the product requirements draft (v0.1) and are proposals until a maintainer approves them. No dates are set.
 
 Phases are build stages. A release is cut only when the phase 6 gate passes.
 
