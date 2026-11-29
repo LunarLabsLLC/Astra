@@ -85,6 +85,7 @@ pub(crate) enum EntryKind {
     ReplaceDevice {
         old: DeviceId,
         new: DeviceId,
+        last: BTreeMap<VaultId, u64>,
     },
     SetRecovery {
         recovery: Option<Box<RecoveryInfo>>,
@@ -137,18 +138,12 @@ impl EntryKind {
             }
             Self::RevokeDevice { device, last } => {
                 wire.device = Some(ByteArray::new(device.0));
-                wire.last = Some(
-                    last.iter()
-                        .map(|(vault, counter)| WireLast {
-                            vault: ByteArray::new(vault.0),
-                            counter: *counter,
-                        })
-                        .collect(),
-                );
+                wire.last = Some(last_to_wire(last));
             }
-            Self::ReplaceDevice { old, new } => {
+            Self::ReplaceDevice { old, new, last } => {
                 wire.old = Some(ByteArray::new(old.0));
                 wire.new = Some(ByteArray::new(new.0));
+                wire.last = Some(last_to_wire(last));
             }
             Self::SetRecovery { recovery } => {
                 wire.recovery = recovery.as_deref().map(WireRecovery::from_info);
@@ -203,26 +198,14 @@ impl EntryKind {
                 via: Via::from_name(wire.via.as_deref().ok_or(VaultError::Malformed)?)
                     .ok_or(VaultError::InvalidField)?,
             },
-            "revoke-device" => {
-                let list = wire.last.as_ref().ok_or(VaultError::Malformed)?;
-                let last: BTreeMap<VaultId, u64> = list
-                    .iter()
-                    .map(|item| (VaultId(item.vault.into_array()), item.counter))
-                    .collect();
-                if !list
-                    .windows(2)
-                    .all(|pair| pair[0].vault.into_array() < pair[1].vault.into_array())
-                {
-                    return Err(VaultError::NonCanonical);
-                }
-                Self::RevokeDevice {
-                    device: DeviceId(id(&wire.device)?),
-                    last,
-                }
-            }
+            "revoke-device" => Self::RevokeDevice {
+                device: DeviceId(id(&wire.device)?),
+                last: last_from_wire(wire)?,
+            },
             "replace-device" => Self::ReplaceDevice {
                 old: DeviceId(id(&wire.old)?),
                 new: DeviceId(id(&wire.new)?),
+                last: last_from_wire(wire)?,
             },
             "set-recovery" => Self::SetRecovery {
                 recovery: recovery()?,
@@ -541,12 +524,12 @@ impl Registry {
             EntryKind::RevokeDevice { device, last } => {
                 self.retire(*device, entry.seq, last.clone())?;
             }
-            EntryKind::ReplaceDevice { old, new } => {
+            EntryKind::ReplaceDevice { old, new, last } => {
                 if old == new || entry.signer != Signer::Device(*new) || self.active(*new).is_none()
                 {
                     return Err(VaultError::InvalidField);
                 }
-                self.retire(*old, entry.seq, BTreeMap::new())?;
+                self.retire(*old, entry.seq, last.clone())?;
             }
             EntryKind::SetRecovery { recovery } => self.recovery = recovery.as_deref().copied(),
             EntryKind::Keyring { keyring } => self.keyring = Some(keyring.clone()),
@@ -641,7 +624,8 @@ impl Registry {
         let record = self.devices.get(&device).ok_or(VaultError::UnknownSigner)?;
         let active_then =
             record.added <= at.0 && record.removed.is_none_or(|removed| removed > at.0);
-        let within_last = record.last.get(&vault).is_none_or(|last| counter <= *last);
+        let within_last = record.removed.is_none()
+            || record.last.get(&vault).is_some_and(|last| counter <= *last);
         if !active_then || !within_last {
             return Err(VaultError::UnknownSigner);
         }
@@ -651,6 +635,29 @@ impl Registry {
 
 fn signed_message(body: &[u8]) -> Vec<u8> {
     [ENTRY_SIGNATURE_LABEL, body].concat()
+}
+
+fn last_to_wire(last: &BTreeMap<VaultId, u64>) -> Vec<WireLast> {
+    last.iter()
+        .map(|(vault, counter)| WireLast {
+            vault: ByteArray::new(vault.0),
+            counter: *counter,
+        })
+        .collect()
+}
+
+fn last_from_wire(wire: &WireFields) -> Result<BTreeMap<VaultId, u64>, VaultError> {
+    let list = wire.last.as_ref().ok_or(VaultError::Malformed)?;
+    if !list
+        .windows(2)
+        .all(|pair| pair[0].vault.into_array() < pair[1].vault.into_array())
+    {
+        return Err(VaultError::NonCanonical);
+    }
+    Ok(list
+        .iter()
+        .map(|item| (VaultId(item.vault.into_array()), item.counter))
+        .collect())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -871,6 +878,7 @@ mod tests {
             EntryKind::ReplaceDevice {
                 old: FIRST,
                 new: SECOND,
+                last: BTreeMap::from([(PERSONAL, 9)]),
             },
             Signer::Device(SECOND),
             &[&keys.second],
@@ -1118,6 +1126,31 @@ mod tests {
                 .sigs,
         });
         rows.push(("an extra field", 0, extra, "malformed"));
+        let unbound = encode(&WireBody {
+            v: REGISTRY_VERSION,
+            seq: 5,
+            body: WireFields {
+                old: Some(ByteArray::new(THIRD.0)),
+                new: Some(ByteArray::new(SECOND.0)),
+                ..WireFields::default()
+            },
+            prev: ByteArray::new(entries[4].1.hash()),
+            kind: "replace-device".to_owned(),
+            epoch: 0,
+            signer: WireSigner::from_signer(Signer::Device(SECOND)),
+            account: ByteArray::new(ACCOUNT.0),
+        });
+        rows.push((
+            "a replace-device without final counters",
+            5,
+            encode(&WireEntry {
+                sigs: vec![ByteArray::new(
+                    keys.second.sign(&signed_message(&unbound)).to_bytes(),
+                )],
+                body: ByteBuf::from(unbound),
+            }),
+            "malformed",
+        ));
         rows.push((
             "trailing bytes",
             0,
@@ -1199,11 +1232,25 @@ mod tests {
             Some(VaultError::UnknownSigner)
         );
         assert_eq!(
+            registry.commit_signer(FIRST, at(3), PERSONAL, 10).err(),
+            Some(VaultError::UnknownSigner)
+        );
+        assert_eq!(
+            registry.commit_signer(FIRST, at(3), WORK, 1).err(),
+            Some(VaultError::UnknownSigner)
+        );
+        assert_eq!(
             registry.commit_signer(THIRD, at(5), WORK, 7),
             Ok(keys.third.verifying_key())
         );
         assert_eq!(
             registry.commit_signer(THIRD, at(5), WORK, 8).err(),
+            Some(VaultError::UnknownSigner)
+        );
+        assert_eq!(
+            registry
+                .commit_signer(THIRD, at(5), VaultId([0xa2; ID_LEN]), 1)
+                .err(),
             Some(VaultError::UnknownSigner)
         );
         assert_eq!(

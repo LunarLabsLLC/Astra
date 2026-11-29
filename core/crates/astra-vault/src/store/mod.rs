@@ -415,6 +415,7 @@ impl VaultStore {
                 (device, &vault_store.signer),
                 identity.map(|(identity, _)| identity),
                 fallback,
+                &vault_store.vaults,
             )?;
             vault_store.registry = registry;
         }
@@ -615,6 +616,7 @@ impl VaultStore {
                     EntryKind::ReplaceDevice {
                         old: self.device,
                         new: device,
+                        last: final_counters(&self.vaults, self.device),
                     },
                     Signer::Device(device),
                     &[&signer],
@@ -630,6 +632,7 @@ impl VaultStore {
                         EntryKind::ReplaceDevice {
                             old,
                             new: self.device,
+                            last: final_counters(&self.vaults, old),
                         },
                         Signer::Device(self.device),
                         &[&self.signer],
@@ -1904,6 +1907,7 @@ fn fallback_enrolment(
     (device, signer): (DeviceId, &SigningKey),
     identity: Option<DeviceId>,
     fallback: &Fallback,
+    vaults: &BTreeMap<VaultId, VaultState>,
 ) -> Result<Vec<Vec<u8>>, VaultError> {
     let mut entries = Vec::new();
     if registry.active(device).is_none() {
@@ -1948,12 +1952,33 @@ fn fallback_enrolment(
         .collect();
     for old in stale {
         entries.push(registry.append(
-            EntryKind::ReplaceDevice { old, new: device },
+            EntryKind::ReplaceDevice {
+                old,
+                new: device,
+                last: final_counters(vaults, old),
+            },
             Signer::Device(device),
             &[signer],
         )?);
     }
     Ok(entries)
+}
+
+fn final_counters(
+    vaults: &BTreeMap<VaultId, VaultState>,
+    device: DeviceId,
+) -> BTreeMap<VaultId, u64> {
+    vaults
+        .iter()
+        .filter_map(|(vault, state)| {
+            state
+                .head
+                .header()
+                .counters
+                .get(&device)
+                .map(|counter| (*vault, *counter))
+        })
+        .collect()
 }
 
 fn check_account(registry: &Registry, account: &AccountState) -> Result<(), VaultError> {
