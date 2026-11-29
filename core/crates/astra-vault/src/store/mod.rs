@@ -214,7 +214,13 @@ impl VaultStore {
             device_session,
         )
         .map_err(damage)?;
-        if legacy && let Some(device_key) = device_key {
+        if legacy
+            && let Some(device_key) = device_key
+            && !vault_store
+                .connection
+                .is_readonly(rusqlite::MAIN_DB)
+                .unwrap_or(true)
+        {
             let _ = vault_store.migrate_device_slot(device_key);
         }
         Ok(vault_store)
@@ -1707,10 +1713,12 @@ mod tests {
         drop(store);
 
         std::fs::set_permissions(&fixture.path, std::fs::Permissions::from_mode(0o400)).unwrap();
-        let read_only = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
-        assert_eq!(read_only.device_id(), device);
-        assert!(!read_only.needs_device_enrolment());
-        drop(read_only);
+        for _ in 0..2 {
+            let read_only = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
+            assert_eq!(key.take(), (0, 2));
+            assert_eq!(read_only.device_id(), device);
+            assert!(!read_only.needs_device_enrolment());
+        }
         std::fs::set_permissions(&fixture.path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let connection = db::open(&fixture.path).unwrap();
         assert_eq!(db::slot(&connection, DEVICE_SLOT).unwrap(), legacy);
