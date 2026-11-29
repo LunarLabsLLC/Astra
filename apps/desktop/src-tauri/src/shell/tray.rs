@@ -40,7 +40,6 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     TrayIconBuilder::with_id(TRAY)
         .icon(icon)
         .menu(&menu(app, false)?)
-        .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" | "unlock" => super::show_main(app),
             "quick" => super::open_quick(app),

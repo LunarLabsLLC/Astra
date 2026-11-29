@@ -37,7 +37,10 @@ macro_rules! commands {
 
 const QUICK_FLAG: &str = "--quick-search";
 
+const APP_ID: &str = "gg.scala.astra";
+
 fn main() {
+    gtk::glib::set_prgname(Some(APP_ID));
     let quick_first = std::env::args().any(|argument| argument == QUICK_FLAG);
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _| {
