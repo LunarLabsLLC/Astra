@@ -112,7 +112,9 @@ async function start() {
     if (place === "settings" && main) openSettings();
   });
   window.addEventListener("keydown", onKey);
-  window.addEventListener("contextmenu", (event) => event.preventDefault());
+  window.addEventListener("contextmenu", (event) => {
+    if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
+  });
   window.addEventListener("pointerdown", (event) => {
     if (menu && !menu.node.contains(event.target)) closeMenu(false);
   }, true);
@@ -1339,7 +1341,7 @@ function openMove(row, opener) {
       h("div", { class: "pfoot" }, submit, h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
     );
     node.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
+      if (event.key === "Enter" && event.target.getAttribute("role") === "radio") {
         event.preventDefault();
         send();
       }
@@ -1904,7 +1906,8 @@ const KEY_NAMES = { ArrowUp: "↑", ArrowDown: "↓", Escape: "Esc" };
 
 function chord(event) {
   const base = KEY_NAMES[event.key] ?? (event.key.length === 1 ? event.key.toUpperCase() : event.key);
-  return [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", base].filter(Boolean).join(" ");
+  const shift = event.shiftKey && !(event.key.length === 1 && !/\p{L}/u.test(event.key));
+  return [event.ctrlKey && "Ctrl", event.altKey && "Alt", shift && "Shift", base].filter(Boolean).join(" ");
 }
 
 function menuKey() {
