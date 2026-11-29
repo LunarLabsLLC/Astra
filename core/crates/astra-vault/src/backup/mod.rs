@@ -463,7 +463,7 @@ impl VaultStore {
             } else if self.vaults.contains_key(&backup.id) {
                 backup.id
             } else {
-                self.restored_vault_id(backup.id)
+                self.restored_vault_id(backup.id)?
             };
             if !targets.insert(target) {
                 return Err(VaultError::InvalidField);
@@ -627,6 +627,24 @@ impl VaultStore {
             changes,
             report,
         })
+    }
+}
+
+pub(crate) fn derive_restored_vault_id(
+    user_key: &SymmetricKey,
+    backup: VaultId,
+    retired: impl Fn(VaultId) -> bool,
+) -> Result<VaultId, VaultError> {
+    let key = user_key.derive(Purpose::RestoredVault);
+    let mut attempt = 0u64;
+    loop {
+        let digest = key.mac(&encode(&(ByteArray::new(backup.0), attempt)))?;
+        let mut id = [0; ID_LEN];
+        id.copy_from_slice(&digest[..ID_LEN]);
+        if !retired(VaultId(id)) {
+            return Ok(VaultId(id));
+        }
+        attempt = next_position(attempt)?;
     }
 }
 
@@ -864,6 +882,51 @@ mod tests {
             VaultKind::Organisation
         );
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod restored_ids {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const BACKUP_VAULT: VaultId = VaultId([0xa1; ID_LEN]);
+
+    fn user_key() -> SymmetricKey {
+        SymmetricKey::from_bytes([0x55; 32])
+    }
+
+    pub(super) fn render() -> Value {
+        let first = derive_restored_vault_id(&user_key(), BACKUP_VAULT, |_| false).unwrap();
+        let second = derive_restored_vault_id(&user_key(), BACKUP_VAULT, |id| id == first).unwrap();
+        json!({
+            "description": "Restored vault ids: the first 16 bytes of HMAC-SHA-256 under the User Key subkey HKDF-SHA-256(user key, \"astra/v1/restored-vault\") over the deterministic CBOR array [backup vault id, attempt], with attempt counting up from 0 past every retired id",
+            "confirmed_by": "HKDF, HMAC and the CBOR message rebuilt with the Python standard library in spec/tools/check_vectors.py",
+            "user_key_hex": hex::encode([0x55u8; 32]),
+            "backup_vault_id_hex": hex::encode(BACKUP_VAULT.0),
+            "cases": [
+                {"retired_hex": [], "id_hex": hex::encode(first.0)},
+                {"retired_hex": [hex::encode(first.0)], "id_hex": hex::encode(second.0)},
+            ],
+        })
+    }
+
+    #[test]
+    fn restored_ids_match_the_shared_vectors() {
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../../../../../spec/vectors/vault/restored-vault.json"
+        ))
+        .unwrap();
+        assert_eq!(render(), vectors);
+    }
+
+    #[test]
+    fn restored_ids_depend_on_the_user_key() {
+        let other = SymmetricKey::from_bytes([0x56; 32]);
+        assert_ne!(
+            derive_restored_vault_id(&user_key(), BACKUP_VAULT, |_| false),
+            derive_restored_vault_id(&other, BACKUP_VAULT, |_| false)
+        );
     }
 }
 

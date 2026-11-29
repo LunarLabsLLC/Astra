@@ -1,0 +1,18 @@
+{
+  "backup_vault_id_hex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "cases": [
+    {
+      "id_hex": "36a31945d8d1ac15fc91f3cba70f80a7",
+      "retired_hex": []
+    },
+    {
+      "id_hex": "d73900f5c35a8f96b906366d69758b3e",
+      "retired_hex": [
+        "36a31945d8d1ac15fc91f3cba70f80a7"
+      ]
+    }
+  ],
+  "confirmed_by": "HKDF, HMAC and the CBOR message rebuilt with the Python standard library in spec/tools/check_vectors.py",
+  "description": "Restored vault ids: the first 16 bytes of HMAC-SHA-256 under the User Key subkey HKDF-SHA-256(user key, \"astra/v1/restored-vault\") over the deterministic CBOR array [backup vault id, attempt], with attempt counting up from 0 past every retired id",
+  "user_key_hex": "5555555555555555555555555555555555555555555555555555555555555555"
+}

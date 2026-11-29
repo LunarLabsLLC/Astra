@@ -114,7 +114,7 @@ fn restoring_twice_adds_nothing_the_second_time() {
         target
             .vaults()
             .iter()
-            .all(|(id, _)| { contents.vaults().iter().all(|backup| backup.id() != *id) })
+            .all(|(id, _)| contents.vaults().iter().all(|backup| backup.id() != *id))
     );
     let again = target.restore_backup(&contents).unwrap();
     assert_eq!(counts(&again), (0, 0, 0, 2, 0));

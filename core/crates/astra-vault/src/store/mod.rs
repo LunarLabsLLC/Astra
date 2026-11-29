@@ -14,6 +14,7 @@ use astra_crypto::{
 use astra_otp::{OtpKind, OtpUri};
 use rusqlite::Connection;
 
+use crate::backup::derive_restored_vault_id;
 use crate::commit::{
     Commit, CommitHeader, RecordChange, record_set_digest, verify_chain, verify_signer,
 };
@@ -48,7 +49,6 @@ const BOUND_SLOTS: [&str; 6] = [
     IDENTITY_SLOT,
 ];
 const PERSONAL_NAME: &str = "Personal";
-const RESTORED_VAULT_LABEL: &str = "astra/v1/restored-vault";
 
 pub enum Protection<'a> {
     Device(&'a dyn DeviceWrappingKey),
@@ -865,22 +865,8 @@ impl VaultStore {
         self.registry.personal()
     }
 
-    pub(crate) fn restored_vault_id(&self, backup: VaultId) -> VaultId {
-        let mut attempt = 0u64;
-        loop {
-            let digest = sha256(&crate::cbor::encode(&(
-                RESTORED_VAULT_LABEL,
-                serde_bytes::ByteArray::new(self.registry.account().0),
-                serde_bytes::ByteArray::new(backup.0),
-                attempt,
-            )));
-            let mut id = [0; crate::ID_LEN];
-            id.copy_from_slice(&digest[..crate::ID_LEN]);
-            if !self.registry.retired(VaultId(id)) {
-                return VaultId(id);
-            }
-            attempt += 1;
-        }
+    pub(crate) fn restored_vault_id(&self, backup: VaultId) -> Result<VaultId, VaultError> {
+        derive_restored_vault_id(&self.user_key, backup, |id| self.registry.retired(id))
     }
 
     pub fn vaults(&self) -> Vec<(VaultId, &Vault)> {
@@ -2422,6 +2408,41 @@ mod tests {
             assert!(store.registry.active(genesis).is_none());
             assert_eq!(store.registry.active_devices().count(), 2);
         }
+    }
+
+    #[test]
+    fn a_restored_vault_id_is_not_derived_from_public_data() {
+        use crate::{BackupFile, BackupProtection, BackupUnlock};
+        use serde_bytes::ByteArray;
+        let source_fixture = fixture();
+        let target_fixture = fixture();
+        let mut source = VaultStore::create(&source_fixture.path, password()).unwrap();
+        let work = source.create_vault("Work").unwrap();
+        let backup_password = b"correct horse battery";
+        let bytes = source
+            .create_backup(BackupProtection::Password(backup_password), None)
+            .unwrap();
+        let contents = BackupFile::from_bytes(&bytes)
+            .unwrap()
+            .open(BackupUnlock::Password(backup_password))
+            .unwrap();
+        let mut target = VaultStore::create(&target_fixture.path, password()).unwrap();
+        target.restore_backup(&contents).unwrap();
+        let personal = target.personal_vault();
+        let restored = target
+            .vaults()
+            .into_iter()
+            .map(|(id, _)| id)
+            .find(|id| *id != personal)
+            .unwrap();
+        let public = sha256(&crate::cbor::encode(&(
+            "astra/v1/restored-vault",
+            ByteArray::new(target.registry.account().0),
+            ByteArray::new(work.0),
+            0u64,
+        )));
+        assert_ne!(restored, work);
+        assert_ne!(restored.0[..], public[..crate::ID_LEN]);
     }
 
     #[test]

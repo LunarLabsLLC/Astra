@@ -1,9 +1,11 @@
 import hashlib
+import hmac
 import json
 import sys
 from pathlib import Path
 
-VECTORS = Path(__file__).resolve().parents[1] / "vectors" / "vault"
+SPEC = Path(__file__).resolve().parents[1] / "vectors"
+VECTORS = SPEC / "vault"
 
 
 def head(major, value):
@@ -267,11 +269,40 @@ def check_key_wrap():
         canonical(f"key-wrap: {case['context']}: wrapped", unhex(case["wrapped_hex"]))
 
 
+def subkey(root, label):
+    prk = hmac.new(bytes(32), root, hashlib.sha256).digest()
+    return hmac.new(prk, label.encode() + b"\x01", hashlib.sha256).digest()
+
+
+def check_subkeys():
+    vectors = json.loads((SPEC / "crypto" / "hkdf-subkeys.json").read_text())
+    root = unhex(vectors["ikm_hex"])
+    for case in vectors["cases"]:
+        expect(f"hkdf: {case['label']}", subkey(root, case["label"]), unhex(case["okm_hex"]))
+
+
+def check_restored_ids():
+    vectors = load("restored-vault.json")
+    key = subkey(unhex(vectors["user_key_hex"]), "astra/v1/restored-vault")
+    backup = unhex(vectors["backup_vault_id_hex"])
+    for index, case in enumerate(vectors["cases"]):
+        retired = {unhex(id) for id in case["retired_hex"]}
+        attempt = 0
+        while True:
+            id = hmac.new(key, encode([backup, attempt]), hashlib.sha256).digest()[:16]
+            if id not in retired:
+                break
+            attempt += 1
+        expect(f"restored vault id: case {index}", id, unhex(case["id_hex"]))
+
+
 check_registry()
 check_commits()
 check_key_wrap()
+check_subkeys()
+check_restored_ids()
 for failure in failures:
     print(f"mismatch: {failure}", file=sys.stderr)
 if failures:
     sys.exit(1)
-print("registry, commit and key-wrap vectors match the independent encoder")
+print("registry, commit, key-wrap, subkey and restored-id vectors match the independent checks")
