@@ -50,7 +50,7 @@ pub(super) fn migrate(
     let vaults = verified_vaults(connection, user_key, &chain)?;
     let recovery_slot = db::slot(connection, RECOVERY_SLOT)?;
     let recovery = match (fallback, &recovery_slot) {
-        (Some(Fallback::Recovery(key, id)), Some(slot)) => Some((
+        (Some(Fallback::Recovery(key, id, _)), Some(slot)) => Some((
             RecoveryInfo {
                 id: *id,
                 sign: key.verifying_key(),

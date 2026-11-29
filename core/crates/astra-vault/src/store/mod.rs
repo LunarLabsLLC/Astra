@@ -110,7 +110,7 @@ pub(crate) enum Change {
 }
 
 pub(crate) enum Fallback {
-    Recovery(Box<SigningKey>, Hash),
+    Recovery(Box<SigningKey>, Hash, SealingPublicKey),
     Password,
 }
 
@@ -265,6 +265,7 @@ impl VaultStore {
                 Some(Fallback::Recovery(
                     Box::new(recovery_key.signing_key()),
                     *recovery_key.recovery_id().as_bytes(),
+                    recovery_key.sealing_key()?.public_key(),
                 )),
             ),
             Unlock::Password(_) => (None, Some(Fallback::Password)),
@@ -368,6 +369,7 @@ impl VaultStore {
             &keyring,
             recovery_public,
             db::slot(&connection, RECOVERY_SLOT)?.as_deref(),
+            fallback.as_ref(),
         )?;
         let identity = if enrolled {
             if registry.active(device) != Some(signer.verifying_key()) {
@@ -1951,7 +1953,7 @@ fn fallback_enrolment(
     if registry.active(device).is_none() {
         let key = signer.verifying_key();
         entries.push(match fallback {
-            Fallback::Recovery(recovery, id)
+            Fallback::Recovery(recovery, id, _)
                 if registry.recovery().is_some_and(|known| known.id == *id) =>
             {
                 registry.append(
@@ -2031,7 +2033,14 @@ fn check_recovery(
     keyring: &Keyring,
     recovery_public: Option<SealingPublicKey>,
     recovery_slot: Option<&[u8]>,
+    fallback: Option<&Fallback>,
 ) -> Result<(), VaultError> {
+    if let Some(Fallback::Recovery(_, _, seal)) = fallback
+        && (recovery_public.is_some_and(|public| public != *seal)
+            || keyring.recovery.is_some_and(|public| public.seal != *seal))
+    {
+        return Err(VaultError::Tampered);
+    }
     let consistent = match (registry.recovery(), keyring.recovery) {
         (Some(info), Some(public)) => {
             recovery_slot.map(sha256) == Some(info.blob)
@@ -2410,6 +2419,105 @@ mod tests {
         assert_eq!(store.vaults().len(), 1);
         assert_eq!(store.create_vault("Work").err(), Some(VaultError::TooLarge));
         drop(store);
+        assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
+    }
+
+    fn planted_recovery_public(store: &VaultStore) -> Vec<Change> {
+        let planted = RecoveryKey::from_key(SymmetricKey::from_bytes([6; 32]))
+            .sealing_key()
+            .unwrap()
+            .public_key();
+        let sealed = WrappedKey::seal_bytes(
+            &store.user_key.derive(Purpose::KeyWrap),
+            &WrapContext::RecoveryPublicKey,
+            &planted.to_bytes(),
+        )
+        .unwrap();
+        let mut changes = vec![Change::Slot(RECOVERY_PUBLIC_SLOT, sealed.to_cbor())];
+        if let Some(public) = store.keyring.recovery {
+            let keyring = store.keyring.with_recovery(Some(RecoveryPublic {
+                seal: planted,
+                sign: public.sign,
+            }));
+            changes.push(Change::Registry(
+                store
+                    .registry
+                    .clone()
+                    .append(
+                        EntryKind::Keyring {
+                            keyring: keyring
+                                .seal(
+                                    &store.user_key,
+                                    store.registry.account(),
+                                    store.registry.epoch(),
+                                )
+                                .unwrap(),
+                        },
+                        Signer::Device(store.device),
+                        &[&store.signer],
+                    )
+                    .unwrap(),
+            ));
+        }
+        changes
+    }
+
+    #[test]
+    fn a_recovery_key_unlock_refuses_a_sealing_key_it_does_not_derive() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let recovery_key = store.create_recovery_key().unwrap();
+        store.apply(planted_recovery_public(&store)).unwrap();
+        drop(store);
+        assert!(
+            VaultStore::unlock(&fixture.path, Unlock::Password(b"correct horse battery")).is_ok()
+        );
+        assert_eq!(
+            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).err(),
+            Some(VaultError::Tampered)
+        );
+    }
+
+    #[test]
+    fn a_migration_refuses_a_recovery_public_slot_the_recovery_key_does_not_derive() {
+        let fixture = fixture();
+        std::fs::create_dir_all(&fixture.directory).unwrap();
+        std::fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/v1-password.sqlite"
+            ),
+            &fixture.path,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fixture.path, std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }
+        let recovery_key = RecoveryKey::from_key(SymmetricKey::from_bytes([5; 32]));
+        let (connection, _) = db::open(&fixture.path).unwrap();
+        let store = StoreId([0; crate::ID_LEN]);
+        let (user_key, ..) =
+            open_user_key(&connection, store, Unlock::RecoveryKey(&recovery_key)).unwrap();
+        let planted = RecoveryKey::from_key(SymmetricKey::from_bytes([6; 32]))
+            .sealing_key()
+            .unwrap()
+            .public_key();
+        let sealed = WrappedKey::seal_bytes(
+            &user_key.derive(Purpose::KeyWrap),
+            &WrapContext::RecoveryPublicKey,
+            &planted.to_bytes(),
+        )
+        .unwrap();
+        db::put_slot(&connection, RECOVERY_PUBLIC_SLOT, &sealed.to_cbor()).unwrap();
+        drop(connection);
+        let before = std::fs::read(&fixture.path).unwrap();
+        assert_eq!(
+            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).err(),
+            Some(VaultError::Tampered)
+        );
         assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
     }
 
