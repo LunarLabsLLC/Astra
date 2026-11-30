@@ -11,14 +11,30 @@ use super::{Clipboard, Desktop, DeviceKey, Keystore, KeystoreError, Theme, UiErr
 const PASSWORD: &str = "correct horse battery staple twice";
 const SECRET: &str = "JBSWY3DPEHPK3PXP";
 
-#[derive(Default)]
 struct MemoryKeystore {
-    present: bool,
+    present: AtomicBool,
     failing: AtomicBool,
     created: AtomicU64,
     items: Mutex<BTreeMap<String, Vec<u8>>>,
     anchors: Mutex<BTreeMap<String, (u64, [u8; KEY_LEN])>>,
     gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+    fail_reads: AtomicBool,
+    anchor_writes: AtomicU64,
+}
+
+impl Default for MemoryKeystore {
+    fn default() -> Self {
+        Self {
+            present: AtomicBool::new(false),
+            failing: AtomicBool::new(false),
+            created: AtomicU64::new(0),
+            items: Mutex::new(BTreeMap::new()),
+            anchors: Mutex::new(BTreeMap::new()),
+            gate: Mutex::new(None),
+            fail_reads: AtomicBool::new(false),
+            anchor_writes: AtomicU64::new(u64::MAX),
+        }
+    }
 }
 
 impl MemoryKeystore {
@@ -33,7 +49,7 @@ impl MemoryKeystore {
 
 impl Keystore for Arc<MemoryKeystore> {
     fn available(&self) -> bool {
-        self.present
+        self.present.load(Ordering::SeqCst)
     }
 
     fn create(&self, binding: &str) -> Result<DeviceKey, KeystoreError> {
@@ -52,7 +68,7 @@ impl Keystore for Arc<MemoryKeystore> {
             started.send(()).unwrap();
             go.recv().unwrap();
         }
-        if !self.present {
+        if !self.present.load(Ordering::SeqCst) {
             return Err(KeystoreError::Unavailable);
         }
         if self.failing.load(Ordering::SeqCst) {
@@ -67,6 +83,9 @@ impl Keystore for Arc<MemoryKeystore> {
     }
 
     fn read_anchor(&self, store: &str) -> Result<Option<(u64, [u8; KEY_LEN])>, KeystoreError> {
+        if self.fail_reads.load(Ordering::SeqCst) {
+            return Err(KeystoreError::Failed);
+        }
         Ok(self.anchors.lock().unwrap().get(store).copied())
     }
 
@@ -76,6 +95,13 @@ impl Keystore for Arc<MemoryKeystore> {
         generation: u64,
         digest: &[u8; KEY_LEN],
     ) -> Result<(), KeystoreError> {
+        let left = self.anchor_writes.load(Ordering::SeqCst);
+        if left == 0 {
+            return Err(KeystoreError::Failed);
+        }
+        if left != u64::MAX {
+            self.anchor_writes.fetch_sub(1, Ordering::SeqCst);
+        }
         self.anchors
             .lock()
             .unwrap()
@@ -130,7 +156,7 @@ struct Fixture {
 
 fn fixture(keyring: bool) -> Fixture {
     let keystore = Arc::new(MemoryKeystore {
-        present: keyring,
+        present: AtomicBool::new(keyring),
         ..MemoryKeystore::default()
     });
     fixture_with(keystore)
@@ -205,6 +231,63 @@ fn a_rolled_back_vault_file_is_refused() {
     std::fs::copy(&rolled, &path).unwrap();
     assert_eq!(fixture.desktop.unlock(password()), Err(UiError::Damaged));
     assert!(!fixture.desktop.is_unlocked());
+}
+
+#[test]
+fn a_keyring_that_answered_does_not_open_without_the_anchor() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(password()).unwrap();
+    fixture.desktop.lock();
+    fixture.keystore.present.store(false, Ordering::SeqCst);
+    assert_eq!(fixture.desktop.unlock(password()), Err(UiError::Storage));
+    assert!(!fixture.desktop.is_unlocked());
+    fixture.keystore.present.store(true, Ordering::SeqCst);
+    fixture.keystore.fail_reads.store(true, Ordering::SeqCst);
+    assert_eq!(fixture.desktop.unlock(password()), Err(UiError::Storage));
+    assert!(!fixture.desktop.is_unlocked());
+}
+
+#[test]
+fn a_failed_anchor_write_on_resume_is_not_a_successful_unlock() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(password()).unwrap();
+    let groups = fixture.desktop.take_recovery_key().unwrap().unwrap();
+    fixture.desktop.finish_recovery_key(true).unwrap();
+    let status = fixture.desktop.status().unwrap();
+    assert!(status.keyring && status.password);
+    let recovery_key = astra_crypto::RecoveryKey::parse(&groups.join("-")).unwrap();
+    let binding = std::fs::read_to_string(&fixture.desktop.binding_path).unwrap();
+    let device_key = fixture.keystore.load(binding.trim()).unwrap();
+    fixture.keystore.anchor_writes.store(0, Ordering::SeqCst);
+    assert_eq!(
+        fixture.desktop.with(|session| {
+            session.store.rotate_keys(astra_vault::Rotation {
+                recovery: astra_vault::RotationRecovery::Entered(&recovery_key),
+                device_key: Some(&device_key),
+                password: Some(astra_vault::RotationPassword::Current(PASSWORD.as_bytes())),
+            })?;
+            Ok(())
+        }),
+        Err(UiError::Storage)
+    );
+    assert!(
+        fixture
+            .desktop
+            .with(|session| Ok(session.store.rotation_pending()?))
+            .unwrap()
+    );
+    fixture.keystore.anchor_writes.store(1, Ordering::SeqCst);
+    fixture.desktop.lock();
+    assert_eq!(fixture.desktop.unlock(password()), Err(UiError::Storage));
+    assert!(!fixture.desktop.is_unlocked());
+    fixture
+        .keystore
+        .anchor_writes
+        .store(u64::MAX, Ordering::SeqCst);
+    assert_eq!(
+        fixture.desktop.unlock(password()).unwrap(),
+        Protection::DesktopKeyring
+    );
 }
 
 #[test]
@@ -464,7 +547,7 @@ fn two_creates_at_once_make_one_vault_and_one_keyring_item() {
 #[test]
 fn each_vault_has_its_own_keyring_item() {
     let keystore = Arc::new(MemoryKeystore {
-        present: true,
+        present: AtomicBool::new(true),
         ..MemoryKeystore::default()
     });
     let first = fixture_with(keystore.clone());
@@ -1011,7 +1094,7 @@ fn a_skipped_recovery_key_is_not_reported_as_saved() {
     let status = fixture.desktop.status().unwrap();
     assert!(status.recovery_key && !status.recovery_key_saved);
     let saved = fixture_with(Arc::new(MemoryKeystore {
-        present: true,
+        present: AtomicBool::new(true),
         ..MemoryKeystore::default()
     }));
     saved.desktop.create_vault(None).unwrap();
