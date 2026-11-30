@@ -18,6 +18,7 @@ pub struct Status {
     pub recovery_key_saved: bool,
     pub protection: Option<Protection>,
     pub recovery_pending: bool,
+    pub password_reentry: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -28,7 +28,7 @@ use crate::registry::{
 use crate::store::account::{AccountState, Keyring, RecoveryPublic};
 use crate::store::identity::{Identity, StoredIdentity, store_from_cbor, store_to_cbor};
 use crate::store::recovery::{RecoveryBlob, RecoverySlot};
-pub use crate::store::rotation::{Rotation, RotationRecovery};
+pub use crate::store::rotation::{Rotation, RotationPassword, RotationRecovery};
 use crate::{
     AccountId, DeviceId, Entry, EntryEdit, EnvelopeError, Folder, ItemId, KeyId, Match,
     PasswordSlot, PasswordTarget, RecordContext, StoreId, Vault, VaultError, VaultId, VaultKind,
@@ -248,6 +248,7 @@ impl VaultStore {
                 vaults: BTreeMap::new(),
                 slots: BTreeMap::new(),
                 fallback: None,
+                password_reentry: false,
             },
             registry,
             pending,
@@ -902,8 +903,8 @@ impl VaultStore {
             return Err(VaultError::Downgrade);
         }
         let rotate = self.has_master_password()?;
-        if rotate && device_key.is_none() && db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
-            return Err(VaultError::CredentialRequired);
+        if rotate && db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
+            self.check_device_key(device_key.ok_or(VaultError::CredentialRequired)?)?;
         }
         let (slot, identity_key) = PasswordSlot::seal_deriving(
             password,
@@ -1740,9 +1741,17 @@ impl VaultStore {
         if !registry.within_cap() {
             return Err(VaultError::TooLarge);
         }
-        for (old, since) in registry.superseded() {
-            if self.registry.superseded().get(old) != Some(since)
-                && !quiet_since(&tx, &registry, *old, *since)?
+        for bytes in &entries {
+            let entry = RegistryEntry::from_cbor(bytes)?;
+            if let EntryKind::ReplaceDevice { old, new, .. } = entry.kind
+                && !entry.cosigned()
+                && !registry.is_legacy_device(old)
+                && !quiet_since(
+                    &tx,
+                    &registry,
+                    old,
+                    registry.added(new).ok_or(VaultError::InvalidField)?,
+                )?
             {
                 return Err(VaultError::InvalidField);
             }
@@ -1795,6 +1804,12 @@ impl VaultStore {
             account
                 .vaults
                 .insert(*vault, (head.header().seq, head.hash()));
+        }
+        if changes
+            .iter()
+            .any(|change| matches!(change, Change::Slot(PASSWORD_SLOT, _)))
+        {
+            account.password_reentry = false;
         }
         account.slots = slot_digests(&tx)?;
         let sealed = account.seal(&self.user_key, self.store)?;
@@ -2141,7 +2156,7 @@ pub(crate) fn remove_store_files(path: &Path) {
 pub(crate) fn decode_slot(selector: u8, bytes: &[u8], device_key: &dyn DeviceWrappingKey) -> bool {
     let ids = DeviceId([7; crate::ID_LEN]);
     let store = StoreId([9; crate::ID_LEN]);
-    match selector % 6 {
+    match selector % 7 {
         0 => device::open_keys(device_key, ids, store, bytes).is_ok(),
         1 => StoredIdentity::from_cbor(bytes).is_ok(),
         2 => AccountState::open(&SymmetricKey::from_bytes([3; 32]), store, bytes).is_ok(),
@@ -2153,8 +2168,9 @@ pub(crate) fn decode_slot(selector: u8, bytes: &[u8], device_key: &dyn DeviceWra
             bytes,
         )
         .is_ok(),
-        _ => RecoveryBlob::from_cbor(bytes)
+        5 => RecoveryBlob::from_cbor(bytes)
             .is_ok_and(|blob| blob.to_cbor() == bytes && RecoverySlot::from_cbor(bytes).is_ok()),
+        _ => rotation::Plan::from_cbor(bytes).is_ok_and(|plan| plan.to_cbor() == bytes),
     }
 }
 
@@ -2990,8 +3006,7 @@ mod tests {
             .rotate_keys(Rotation {
                 recovery: RotationRecovery::Entered(&recovery_key),
                 device_key: None,
-                password: Some(FIXTURE_PASSWORD),
-                profile: None,
+                password: Some(RotationPassword::Current(FIXTURE_PASSWORD)),
             })
             .unwrap();
         drop(store);
@@ -3039,7 +3054,6 @@ mod tests {
         let retired = store.device;
         store.apply(vec![Change::Registry(consented)]).unwrap();
         assert!(store.registry.active(retired).is_none());
-        assert!(store.registry.superseded().is_empty());
     }
 
     #[test]
@@ -3050,11 +3064,36 @@ mod tests {
         let (other, other_key) = paired_device(&mut store);
         let retired = store.device;
         let entry = replace(&store, (other, &other_key), false);
+        assert!(!RegistryEntry::from_cbor(&entry).unwrap().cosigned());
         store.apply(vec![Change::Registry(entry)]).unwrap();
         assert!(store.registry.active(retired).is_none());
+    }
+
+    #[test]
+    fn a_pending_entry_that_retires_a_device_still_in_use_is_refused() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let (other, other_key) = paired_device(&mut store);
+        store.create_vault("Still in use").unwrap();
+        let mut registry = store.registry.clone();
+        let takeover = registry
+            .append(
+                EntryKind::ReplaceDevice {
+                    old: store.device,
+                    new: other,
+                    last: final_counters(&store.vaults, store.device),
+                },
+                Signer::Device(other),
+                &[&other_key],
+            )
+            .unwrap();
+        store.registry = registry;
+        store.pending = vec![takeover];
+        store.device = other;
+        store.signer = other_key;
         assert_eq!(
-            store.registry.superseded().get(&retired),
-            store.registry.added(other).as_ref()
+            store.create_vault("After").err(),
+            Some(VaultError::InvalidField)
         );
     }
 

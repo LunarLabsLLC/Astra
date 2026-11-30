@@ -4,6 +4,7 @@ use astra_crypto::{
     Argon2Profile, CryptoError, DeviceWrappingKey, Purpose, RecoveryKey, SigningKey, Suite,
     SymmetricKey, VerifyingKey, sha256,
 };
+use serde::{Deserialize, Serialize};
 
 use super::account::{AccountState, Keyring};
 use super::identity::{Identity, StoredIdentity};
@@ -15,12 +16,15 @@ use super::{
     device_slot, final_counters, next_position, open_recovery_public, password_identity_slot,
     slot_digests,
 };
+use crate::cbor::{decode_canonical, encode};
 use crate::commit::{Commit, CommitHeader, record_set_digest, verify_signer};
 use crate::registry::{EntryKind, Registry, Signer, Via};
 use crate::{
-    DeviceId, KeyId, PasswordSlot, PasswordTarget, RecordContext, VaultError, VaultId, VaultKind,
-    WrapContext, WrappedKey,
+    DeviceId, FORMAT_VERSION, KeyId, PasswordSlot, PasswordTarget, RecordContext, VaultError,
+    VaultId, VaultKind, WrapContext, WrappedKey,
 };
+
+const MAX_PLAN_LEN: usize = 128;
 
 pub enum RotationRecovery<'a> {
     Entered(&'a RecoveryKey),
@@ -28,11 +32,77 @@ pub enum RotationRecovery<'a> {
     None,
 }
 
+#[derive(Clone, Copy)]
+pub enum RotationPassword<'a> {
+    Current(&'a [u8]),
+    New(&'a [u8], Argon2Profile),
+}
+
 pub struct Rotation<'a> {
     pub recovery: RotationRecovery<'a>,
     pub device_key: Option<&'a dyn DeviceWrappingKey>,
-    pub password: Option<&'a [u8]>,
-    pub profile: Option<Argon2Profile>,
+    pub password: Option<RotationPassword<'a>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reason {
+    Rotate,
+    RevokeDevice,
+    ReplaceRecoveryKey,
+}
+
+impl Reason {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Rotate => "rotate",
+            Self::RevokeDevice => "revoke-device",
+            Self::ReplaceRecoveryKey => "replace-recovery-key",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        [Self::Rotate, Self::RevokeDevice, Self::ReplaceRecoveryKey]
+            .into_iter()
+            .find(|reason| reason.name() == name)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Plan {
+    pub(crate) epoch: u64,
+    pub(crate) reason: Reason,
+    pub(crate) new_password: bool,
+}
+
+impl Plan {
+    pub(crate) fn to_cbor(self) -> Vec<u8> {
+        encode(&WirePlan {
+            v: FORMAT_VERSION,
+            epoch: self.epoch,
+            reason: self.reason.name().to_owned(),
+            new_password: self.new_password,
+        })
+    }
+
+    pub(crate) fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
+        let wire: WirePlan = decode_canonical(bytes, MAX_PLAN_LEN)?;
+        if wire.v != FORMAT_VERSION {
+            return Err(VaultError::UnsupportedVersion);
+        }
+        Ok(Self {
+            epoch: wire.epoch,
+            reason: Reason::from_name(&wire.reason).ok_or(VaultError::InvalidField)?,
+            new_password: wire.new_password,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct WirePlan {
+    v: u64,
+    epoch: u64,
+    reason: String,
+    new_password: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +114,7 @@ pub(crate) enum Stage {
 pub(crate) struct RotationSeals<'a> {
     device_key: Option<&'a dyn DeviceWrappingKey>,
     password: Option<&'a [u8]>,
+    new_password: bool,
     argon2: Argon2Profile,
     via: Via,
 }
@@ -83,7 +154,7 @@ impl VaultStore {
     pub fn resume_rotation(
         &mut self,
         device_key: Option<&dyn DeviceWrappingKey>,
-        password: Option<&[u8]>,
+        password: Option<RotationPassword<'_>>,
     ) -> Result<(), VaultError> {
         if !self.rotation_pending()? {
             return Ok(());
@@ -92,9 +163,12 @@ impl VaultStore {
             recovery: RotationRecovery::None,
             device_key,
             password,
-            profile: None,
         })?;
         self.finish_rotation(&seals, &|_| Ok(()))
+    }
+
+    pub fn master_password_needs_reentry(&self) -> bool {
+        self.account.password_reentry
     }
 
     pub fn rotation_pending(&self) -> Result<bool, VaultError> {
@@ -112,7 +186,7 @@ impl VaultStore {
         interrupt: impl Fn(Stage) -> Result<(), VaultError>,
     ) -> Result<(), VaultError> {
         let seals = self.rotation_seals(rotation)?;
-        self.prepare_rotation(&rotation.recovery, revoke)?;
+        self.prepare_rotation(&rotation.recovery, revoke, seals.new_password)?;
         interrupt(Stage::Prepared)?;
         self.finish_rotation(&seals, &interrupt)
     }
@@ -131,12 +205,14 @@ impl VaultStore {
             (Some(device_key), _) if !password_slot => RotationSeals {
                 device_key: Some(device_key),
                 password: None,
+                new_password: false,
                 argon2: self.argon2,
                 via: Via::DeviceCredential,
             },
             (None, Some(password)) if !device_slot => RotationSeals {
                 device_key: None,
                 password: Some(password),
+                new_password: false,
                 argon2: self.argon2,
                 via: Via::PasswordCredential,
             },
@@ -151,45 +227,43 @@ impl VaultStore {
             return Err(error);
         }
         let device_key = match (
-            db::slot(&self.connection, DEVICE_SLOT)?,
+            db::slot(&self.connection, DEVICE_SLOT)?.is_some(),
             rotation.device_key,
         ) {
-            (Some(slot), Some(device_key)) => {
-                let sealed = StoredIdentity::from_cbor(
-                    &db::slot(&self.connection, IDENTITY_SLOT)?.ok_or(VaultError::NotFound)?,
-                )?
-                .device;
-                let opened = device::open_keys(device_key, sealed, self.store, &slot)?;
-                if opened.user_key.user_key_id() != self.user_key.user_key_id() {
-                    return Err(VaultError::UnknownSigner);
-                }
+            (true, Some(device_key)) => {
+                self.check_device_key(device_key)?;
                 Some(device_key)
             }
-            (Some(_), None) => return Err(VaultError::CredentialRequired),
-            (None, _) => None,
+            (true, None) => return Err(VaultError::CredentialRequired),
+            (false, _) => None,
         };
-        let argon2 = rotation.profile.unwrap_or(self.argon2);
-        if let Some(password) = rotation.password {
-            crate::keys::require_strength(password)?;
-            if self
-                .vaults
-                .values()
-                .any(|state| argon2.is_weaker_than(state.head.header().argon2))
-            {
-                return Err(VaultError::Downgrade);
+        let (password, new_password, argon2) = match rotation.password {
+            Some(RotationPassword::Current(password)) => {
+                self.check_password(password)?;
+                (Some(password), false, self.argon2)
             }
-        } else if device_key.is_none() && self.has_master_password()? {
-            return Err(VaultError::CredentialRequired);
-        }
+            Some(RotationPassword::New(password, profile)) => {
+                crate::keys::require_strength(password)?;
+                if self
+                    .vaults
+                    .values()
+                    .any(|state| profile.is_weaker_than(state.head.header().argon2))
+                {
+                    return Err(VaultError::Downgrade);
+                }
+                (Some(password), true, profile)
+            }
+            None if device_key.is_none() && self.has_master_password()? => {
+                return Err(VaultError::CredentialRequired);
+            }
+            None => (None, false, self.argon2),
+        };
         Ok(RotationSeals {
             device_key,
-            password: rotation.password,
-            argon2: if rotation.password.is_some() {
-                argon2
-            } else {
-                self.argon2
-            },
-            via: if rotation.password.is_some() {
+            password,
+            new_password,
+            argon2,
+            via: if password.is_some() {
                 Via::PasswordCredential
             } else {
                 Via::DeviceCredential
@@ -197,10 +271,40 @@ impl VaultStore {
         })
     }
 
+    pub(super) fn check_device_key(
+        &self,
+        device_key: &dyn DeviceWrappingKey,
+    ) -> Result<(), VaultError> {
+        let slot = db::slot(&self.connection, DEVICE_SLOT)?.ok_or(VaultError::NotFound)?;
+        let sealed = StoredIdentity::from_cbor(
+            &db::slot(&self.connection, IDENTITY_SLOT)?.ok_or(VaultError::NotFound)?,
+        )?
+        .device;
+        let opened = device::open_keys(device_key, sealed, self.store, &slot)?;
+        if opened.user_key.user_key_id() == self.user_key.user_key_id() {
+            Ok(())
+        } else {
+            Err(VaultError::UnknownSigner)
+        }
+    }
+
+    fn check_password(&self, password: &[u8]) -> Result<(), VaultError> {
+        let slot = db::slot(&self.connection, PASSWORD_SLOT)?
+            .ok_or(VaultError::Crypto(CryptoError::Decrypt))?;
+        let (user_key, _) =
+            PasswordSlot::from_cbor(&slot)?.open_deriving(password, PasswordTarget::UserKey)?;
+        if user_key.user_key_id() == self.user_key.user_key_id() {
+            Ok(())
+        } else {
+            Err(VaultError::Crypto(CryptoError::Decrypt))
+        }
+    }
+
     fn prepare_rotation(
         &mut self,
         recovery: &RotationRecovery<'_>,
         revoke: Option<DeviceId>,
+        new_password: bool,
     ) -> Result<(), VaultError> {
         let mut registry = self.registry.clone();
         let mut changes = Vec::new();
@@ -228,16 +332,15 @@ impl VaultStore {
             }
             RotationRecovery::None => {}
         }
-        let next = SymmetricKey::generate()?;
-        let plan = WrappedKey::wrap(
-            &self.user_key.derive(Purpose::KeyWrap),
-            &WrapContext::PendingEpoch {
-                store: self.store,
-                account: registry.account(),
-                epoch: next_position(registry.epoch())?,
+        let plan = Plan {
+            epoch: next_position(registry.epoch())?,
+            reason: match (revoke, recovery) {
+                (Some(_), _) => Reason::RevokeDevice,
+                (None, RotationRecovery::Replace(_)) => Reason::ReplaceRecoveryKey,
+                (None, _) => Reason::Rotate,
             },
-            &next,
-        )?;
+            new_password,
+        };
         changes.push(Change::Slot(PENDING_EPOCH_SLOT, plan.to_cbor()));
         self.apply(changes)?;
         if let Some((keyring, public)) = installed {
@@ -304,17 +407,21 @@ impl VaultStore {
         }
         let account = self.registry.account();
         let epoch = next_position(self.registry.epoch())?;
-        let next = WrappedKey::from_cbor(
+        let plan = Plan::from_cbor(
             &db::slot(connection, PENDING_EPOCH_SLOT)?.ok_or(VaultError::NotFound)?,
-        )?
-        .unwrap(
-            &self.user_key.derive(Purpose::KeyWrap),
-            &WrapContext::PendingEpoch {
-                store: self.store,
-                account,
-                epoch,
-            },
         )?;
+        if plan.epoch != epoch {
+            return Err(VaultError::Tampered);
+        }
+        if plan.new_password && seals.password.is_some() && !seals.new_password {
+            return Err(VaultError::PasswordChangeRequired);
+        }
+        if db::slot(connection, RECOVERY_PENDING_SLOT)?.is_some() {
+            return Err(VaultError::RecoveryKeyUnconfirmed);
+        }
+        let password_reentry = seals.password.is_none()
+            && (self.account.password_reentry || db::slot(connection, PASSWORD_SLOT)?.is_some());
+        let next = SymmetricKey::generate()?;
         let mut registry = self.registry.clone();
         let mut entries = self.pending.clone();
         let (fresh, identity) = self.identity_changes(&mut registry, seals.via, true)?;
@@ -352,6 +459,7 @@ impl VaultStore {
         state.epoch = epoch;
         state.vaults.extend(heads);
         state.fallback = None;
+        state.password_reentry = password_reentry;
         state.slots = slot_digests(connection)?;
         let sealed = state.seal(&next, self.store)?;
         db::put_slot(connection, ACCOUNT_SLOT, &sealed)?;
@@ -508,7 +616,6 @@ impl VaultStore {
                 }
             }
         }
-        changes.push(Change::DeleteSlot(RECOVERY_PENDING_SLOT));
         changes.push(Change::DeleteSlot(PENDING_EPOCH_SLOT));
         for change in changes {
             match change {
@@ -636,9 +743,8 @@ mod tests {
             },
             password: match kind {
                 Kind::Device => None,
-                Kind::Password | Kind::Both => Some(PASSWORD),
+                Kind::Password | Kind::Both => Some(RotationPassword::Current(PASSWORD)),
             },
-            profile: None,
         }
     }
 
@@ -890,6 +996,268 @@ mod tests {
         recovered.create_vault("After recovery").unwrap();
     }
 
+    fn interrupted(
+        store: &mut VaultStore,
+        rotation: &Rotation<'_>,
+        at: Stage,
+        revoke: Option<DeviceId>,
+    ) {
+        let failing = |stage: Stage| {
+            if stage == at {
+                Err(VaultError::Storage)
+            } else {
+                Ok(())
+            }
+        };
+        assert_eq!(
+            store.rotate_with(rotation, revoke, failing).err(),
+            Some(VaultError::Storage)
+        );
+        assert!(store.rotation_pending().unwrap());
+    }
+
+    fn plan(store: &VaultStore) -> Plan {
+        Plan::from_cbor(
+            &db::slot(&store.connection, PENDING_EPOCH_SLOT)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_pending_plan_records_intent_and_holds_no_key() {
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Device, &key);
+        let paired = add_devices(&mut store, 1)[0];
+        interrupted(
+            &mut store,
+            &rotation(Kind::Device, &key, &recovery_key),
+            Stage::Prepared,
+            Some(paired),
+        );
+        let bytes = db::slot(&store.connection, PENDING_EPOCH_SLOT)
+            .unwrap()
+            .unwrap();
+        assert!(bytes.len() < 64);
+        assert_eq!(
+            Plan::from_cbor(&bytes).unwrap(),
+            Plan {
+                epoch: 1,
+                reason: Reason::RevokeDevice,
+                new_password: false,
+            }
+        );
+        let replacement = RecoveryKey::generate().unwrap();
+        interrupted(
+            &mut store,
+            &Rotation {
+                recovery: RotationRecovery::Replace(&replacement),
+                ..rotation(Kind::Device, &key, &recovery_key)
+            },
+            Stage::Written,
+            None,
+        );
+        assert_eq!(plan(&store).reason, Reason::ReplaceRecoveryKey);
+        store
+            .rotate_keys(Rotation {
+                recovery: RotationRecovery::Replace(&replacement),
+                ..rotation(Kind::Device, &key, &recovery_key)
+            })
+            .unwrap();
+        assert_eq!(store.epoch(), 1);
+        drop(store);
+        assert_eq!(
+            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&replacement))
+                .unwrap()
+                .epoch(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_rotation_or_a_resume_refuses_a_password_that_does_not_open_the_store() {
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Both, &key);
+        let wrong = Rotation {
+            password: Some(RotationPassword::Current(b"not the master password")),
+            ..rotation(Kind::Both, &key, &recovery_key)
+        };
+        assert_eq!(
+            store.rotate_keys(wrong).err(),
+            Some(VaultError::Crypto(CryptoError::Decrypt))
+        );
+        assert!(!store.rotation_pending().unwrap());
+        interrupted(
+            &mut store,
+            &rotation(Kind::Both, &key, &recovery_key),
+            Stage::Written,
+            None,
+        );
+        assert_eq!(
+            store
+                .resume_rotation(
+                    Some(&key),
+                    Some(RotationPassword::Current(b"not the master password"))
+                )
+                .err(),
+            Some(VaultError::Crypto(CryptoError::Decrypt))
+        );
+        assert_eq!(store.epoch(), 0);
+        store
+            .resume_rotation(Some(&key), Some(RotationPassword::Current(PASSWORD)))
+            .unwrap();
+        assert_eq!(store.epoch(), 1);
+        drop(store);
+        assert!(VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).is_ok());
+    }
+
+    #[test]
+    fn a_leaked_password_rotation_never_resumes_with_the_old_password() {
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Password, &key);
+        let fresh: &[u8] = b"a completely new master password";
+        let leaked = Rotation {
+            password: Some(RotationPassword::New(fresh, Argon2Profile::Constrained)),
+            ..rotation(Kind::Password, &key, &recovery_key)
+        };
+        interrupted(&mut store, &leaked, Stage::Written, None);
+        assert!(plan(&store).new_password);
+        drop(store);
+        let mut store = VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
+        assert_eq!(store.epoch(), 0);
+        assert!(store.rotation_pending().unwrap());
+        assert_eq!(
+            store
+                .resume_rotation(None, Some(RotationPassword::Current(PASSWORD)))
+                .err(),
+            Some(VaultError::PasswordChangeRequired)
+        );
+        store
+            .resume_rotation(
+                None,
+                Some(RotationPassword::New(fresh, Argon2Profile::Constrained)),
+            )
+            .unwrap();
+        assert_eq!(store.epoch(), 1);
+        drop(store);
+        assert!(VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).is_err());
+        assert_eq!(
+            VaultStore::unlock(&fixture.path, Unlock::Password(fresh))
+                .unwrap()
+                .epoch(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_rotation_does_not_finish_while_a_recovery_key_waits_unconfirmed() {
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Device, &key);
+        interrupted(
+            &mut store,
+            &rotation(Kind::Device, &key, &recovery_key),
+            Stage::Prepared,
+            None,
+        );
+        store
+            .install_pending_recovery_key(&RecoveryKey::generate().unwrap())
+            .unwrap();
+        assert_eq!(
+            store.resume_rotation(Some(&key), None).err(),
+            Some(VaultError::RecoveryKeyUnconfirmed)
+        );
+        assert_eq!(store.epoch(), 0);
+        assert!(
+            db::slot(&store.connection, RECOVERY_PENDING_SLOT)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_rotation_that_drops_the_password_asks_for_it_again() {
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Both, &key);
+        assert!(!store.master_password_needs_reentry());
+        store
+            .rotate_keys(Rotation {
+                password: None,
+                ..rotation(Kind::Both, &key, &recovery_key)
+            })
+            .unwrap();
+        assert!(store.master_password_needs_reentry());
+        drop(store);
+        let mut store = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
+        assert!(store.master_password_needs_reentry());
+        store
+            .set_master_password(PASSWORD, Argon2Profile::Constrained, None)
+            .unwrap();
+        assert!(!store.master_password_needs_reentry());
+        drop(store);
+        assert!(
+            !VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD))
+                .unwrap()
+                .master_password_needs_reentry()
+        );
+    }
+
+    #[test]
+    fn a_password_change_refuses_a_device_key_that_does_not_open_the_store() {
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, _) = seeded(&fixture.path, Kind::Both, &key);
+        let other = FixedKey {
+            key: SymmetricKey::from_bytes([8; 32]).derive(Purpose::KeyWrap),
+        };
+        let device = store.device_id();
+        assert!(
+            store
+                .set_master_password(
+                    b"another rotation master password",
+                    Argon2Profile::Constrained,
+                    Some(&other)
+                )
+                .is_err()
+        );
+        assert_eq!(store.device_id(), device);
+        drop(store);
+        assert!(VaultStore::unlock(&fixture.path, Unlock::Device(&key)).is_ok());
+        assert!(VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).is_ok());
+    }
+
+    #[test]
+    fn plans_match_the_shared_vectors() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../spec/vectors/vault/pending-epoch.json"
+        ))
+        .unwrap();
+        for case in vectors["cases"].as_array().unwrap() {
+            let plan = Plan {
+                epoch: case["epoch"].as_u64().unwrap(),
+                reason: Reason::from_name(case["reason"].as_str().unwrap()).unwrap(),
+                new_password: case["new_password"].as_bool().unwrap(),
+            };
+            let bytes = hex::decode(case["plan_hex"].as_str().unwrap()).unwrap();
+            assert_eq!(plan.to_cbor(), bytes);
+            assert_eq!(Plan::from_cbor(&bytes).unwrap(), plan);
+        }
+        for failure in vectors["decode_failures"].as_array().unwrap() {
+            let bytes = hex::decode(failure["plan_hex"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                Plan::from_cbor(&bytes).err().map(crate::tests::error_name),
+                failure["error"].as_str(),
+                "{}",
+                failure["name"]
+            );
+        }
+    }
+
     #[test]
     fn a_rotation_refuses_missing_or_wrong_credentials() {
         let key = FixedKey::fixed();
@@ -930,7 +1298,7 @@ mod tests {
             ),
             (
                 Rotation {
-                    password: Some(b"short"),
+                    password: Some(RotationPassword::New(b"short", Argon2Profile::Constrained)),
                     ..rotation(Kind::Both, &key, &recovery_key)
                 },
                 VaultError::WeakPassword,

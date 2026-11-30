@@ -425,16 +425,33 @@ def check_restored_ids():
         expect(f"restored vault id: case {index}", id, unhex(case["id_hex"]))
 
 
-check_registry()
-check_device_slots()
-check_password_identity()
-check_commits()
-check_key_wrap()
-check_subkeys()
-check_restored_ids()
-check_recovery_blob()
-for failure in failures:
-    print(f"mismatch: {failure}", file=sys.stderr)
-if failures:
-    sys.exit(1)
-print("registry, device-slot, password-identity, commit, key-wrap, subkey, restored-id and recovery-blob vectors match the independent checks")
+def check_plans():
+    vectors = load("pending-epoch.json")
+    for case in vectors["cases"]:
+        plan = {"v": 1, "epoch": case["epoch"], "reason": case["reason"], "new_password": case["new_password"]}
+        expect(f"pending epoch: {case['reason']}", encode(plan), unhex(case["plan_hex"]))
+        canonical(f"pending epoch: {case['reason']}: canonical", unhex(case["plan_hex"]))
+    for failure in vectors["decode_failures"]:
+        if failure["error"] != "non_canonical":
+            canonical(f"pending epoch failure: {failure['name']}", unhex(failure["plan_hex"]))
+
+
+def main():
+    check_registry()
+    check_device_slots()
+    check_password_identity()
+    check_commits()
+    check_key_wrap()
+    check_subkeys()
+    check_restored_ids()
+    check_recovery_blob()
+    check_plans()
+    for failure in failures:
+        print(f"mismatch: {failure}", file=sys.stderr)
+    if failures:
+        sys.exit(1)
+    print("registry, device-slot, password-identity, commit, key-wrap, subkey, restored-id, recovery-blob and pending-epoch vectors match the independent checks")
+
+
+if __name__ == "__main__":
+    main()

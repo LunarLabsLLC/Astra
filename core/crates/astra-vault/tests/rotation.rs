@@ -2,7 +2,8 @@ mod support;
 
 use astra_crypto::{Argon2Profile, RecoveryKey};
 use astra_vault::{
-    AddOutcome, ItemId, Protection, Rotation, RotationRecovery, Unlock, VaultError, VaultStore,
+    AddOutcome, ItemId, Protection, Rotation, RotationPassword, RotationRecovery, Unlock,
+    VaultError, VaultStore,
 };
 use rusqlite::Connection;
 use support::{MemoryDeviceKey, TempDir, otp};
@@ -78,8 +79,10 @@ fn an_old_recovery_key_an_old_password_and_an_old_file_open_nothing_written_afte
         .rotate_keys(Rotation {
             recovery: RotationRecovery::Replace(&new_key),
             device_key: Some(&device_key),
-            password: Some(NEW_PASSWORD),
-            profile: None,
+            password: Some(RotationPassword::New(
+                NEW_PASSWORD,
+                Argon2Profile::Constrained,
+            )),
         })
         .unwrap();
     assert_eq!(store.epoch(), 1);
@@ -140,8 +143,7 @@ fn a_planted_recovery_key_does_not_survive_a_rotation_after_a_compromise() {
         store.rotate_keys(Rotation {
             recovery: RotationRecovery::Entered(&own_key),
             device_key: Some(&device_key),
-            password: Some(PASSWORD),
-            profile: None,
+            password: Some(RotationPassword::Current(PASSWORD)),
         }),
         Err(VaultError::Crypto(_))
     ));
@@ -151,8 +153,7 @@ fn a_planted_recovery_key_does_not_survive_a_rotation_after_a_compromise() {
             .rotate_keys(Rotation {
                 recovery: RotationRecovery::None,
                 device_key: Some(&device_key),
-                password: Some(PASSWORD),
-                profile: None,
+                password: Some(RotationPassword::Current(PASSWORD)),
             })
             .err(),
         Some(VaultError::CredentialRequired)
@@ -162,8 +163,7 @@ fn a_planted_recovery_key_does_not_survive_a_rotation_after_a_compromise() {
         .rotate_keys(Rotation {
             recovery: RotationRecovery::Replace(&fresh),
             device_key: Some(&device_key),
-            password: Some(PASSWORD),
-            profile: None,
+            password: Some(RotationPassword::Current(PASSWORD)),
         })
         .unwrap();
     drop(store);
@@ -188,8 +188,7 @@ fn a_pending_or_skipped_recovery_key_allows_only_a_rotation_that_replaces_it() {
     let entered = |recovery_key| Rotation {
         recovery: RotationRecovery::Entered(recovery_key),
         device_key: None,
-        password: Some(PASSWORD),
-        profile: None,
+        password: Some(RotationPassword::Current(PASSWORD)),
     };
     assert_eq!(
         store.rotate_keys(entered(&skipped)).err(),
@@ -206,8 +205,7 @@ fn a_pending_or_skipped_recovery_key_allows_only_a_rotation_that_replaces_it() {
         .rotate_keys(Rotation {
             recovery: RotationRecovery::Replace(&replacement),
             device_key: None,
-            password: Some(PASSWORD),
-            profile: None,
+            password: Some(RotationPassword::Current(PASSWORD)),
         })
         .unwrap();
     assert!(store.recovery_key_displayed());
@@ -235,7 +233,6 @@ fn a_rotation_without_the_password_on_a_device_store_drops_the_old_password() {
             recovery: RotationRecovery::Entered(&recovery_key),
             device_key: Some(&device_key),
             password: None,
-            profile: None,
         })
         .unwrap();
     drop(store);
@@ -270,7 +267,6 @@ fn a_password_only_store_cannot_rotate_without_a_password() {
                 recovery: RotationRecovery::None,
                 device_key: None,
                 password: None,
-                profile: None,
             })
             .err(),
         Some(VaultError::CredentialRequired)
@@ -280,8 +276,10 @@ fn a_password_only_store_cannot_rotate_without_a_password() {
             .rotate_keys(Rotation {
                 recovery: RotationRecovery::None,
                 device_key: None,
-                password: Some(NEW_PASSWORD),
-                profile: Some(Argon2Profile::Constrained),
+                password: Some(RotationPassword::New(
+                    NEW_PASSWORD,
+                    Argon2Profile::Constrained
+                )),
             })
             .map(|()| store.epoch()),
         Ok(1)

@@ -575,6 +575,7 @@ fn a_master_password_that_may_have_leaked_rotates_every_key() {
         fixture.desktop.unlock(replacement()).unwrap(),
         Protection::DesktopKeyring
     );
+    assert!(!fixture.desktop.status().unwrap().password_reentry);
     fixture.desktop.lock();
     assert!(
         fixture

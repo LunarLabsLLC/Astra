@@ -7,7 +7,8 @@ use astra_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
 use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
 use astra_vault::{
     AddOutcome, BackupFile, BackupUnlock, Entry, EntryEdit, Existing, ID_LEN, ItemId, Protection,
-    RestoreReport, Rotation, RotationRecovery, Unlock, VaultError, VaultId, VaultStore,
+    RestoreReport, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError, VaultId,
+    VaultStore,
 };
 use data_encoding::HEXLOWER;
 use zeroize::Zeroizing;
@@ -187,8 +188,9 @@ impl AstraStore {
                 device_key: platform
                     .as_ref()
                     .map(|platform| platform as &dyn DeviceWrappingKey),
-                password: password.as_ref().map(SecretBytes::bytes),
-                profile: None,
+                password: password
+                    .as_ref()
+                    .map(|password| RotationPassword::Current(password.bytes())),
             });
             if let Err(error) = rotated {
                 session.pending_recovery_key = Some(recovery_key);
@@ -206,10 +208,15 @@ impl AstraStore {
         self.with(|session| Ok(session.store.rotation_pending()?))
     }
 
+    pub fn master_password_needs_reentry(&self) -> Result<bool, AstraError> {
+        self.with(|session| Ok(session.store.master_password_needs_reentry()))
+    }
+
     pub fn resume_rotation(
         &self,
         key: Option<DeviceKey>,
         password: Option<SecretBytes>,
+        new_password_profile: Option<PasswordProfile>,
     ) -> Result<(), AstraError> {
         self.with_released_write(|session| {
             let platform = key.as_ref().map(PlatformKey::new);
@@ -219,7 +226,14 @@ impl AstraStore {
                     platform
                         .as_ref()
                         .map(|platform| platform as &dyn DeviceWrappingKey),
-                    password.as_ref().map(SecretBytes::bytes),
+                    password
+                        .as_ref()
+                        .map(|password| match new_password_profile {
+                            Some(profile) => {
+                                RotationPassword::New(password.bytes(), argon2(profile))
+                            }
+                            None => RotationPassword::Current(password.bytes()),
+                        }),
                 )
                 .map_err(
                     |error| match platform.as_ref().and_then(PlatformKey::failure) {
@@ -269,8 +283,7 @@ impl AstraStore {
                         None => RotationRecovery::None,
                     },
                     device_key,
-                    password: Some(password.bytes()),
-                    profile: Some(argon2(profile)),
+                    password: Some(RotationPassword::New(password.bytes(), argon2(profile))),
                 }))
             })?;
             set.map_err(

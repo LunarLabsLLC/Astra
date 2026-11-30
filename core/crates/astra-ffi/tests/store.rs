@@ -19,6 +19,7 @@ struct TestKey {
     key: SubKey,
     level: Result<ProtectionLevel, DeviceKeyError>,
     refuse: Mutex<Option<DeviceKeyError>>,
+    refuse_wraps: Mutex<bool>,
     calls: Mutex<(u32, u32)>,
 }
 
@@ -28,6 +29,7 @@ impl TestKey {
             key: SymmetricKey::generate().unwrap().derive(Purpose::KeyWrap),
             level,
             refuse: Mutex::new(None),
+            refuse_wraps: Mutex::new(false),
             calls: Mutex::new((0, 0)),
         })
     }
@@ -49,6 +51,9 @@ impl WrappingKey for TestKey {
     fn wrap(&self, aad: Vec<u8>, key: Vec<u8>) -> Result<Vec<u8>, DeviceKeyError> {
         self.calls.lock().unwrap().0 += 1;
         self.check()?;
+        if *self.refuse_wraps.lock().unwrap() {
+            return Err(DeviceKeyError::Failed);
+        }
         let nonce = Nonce::generate().unwrap();
         let mut wrapped = nonce.as_bytes().to_vec();
         wrapped.extend(astra_crypto::encrypt(&self.key, &nonce, &aad, &key).unwrap());
@@ -2081,7 +2086,7 @@ fn confirming_a_replacement_recovery_key_rotates_every_key() {
         store.unlock(credential).unwrap();
         assert_eq!(store.search("GitHub".to_owned()).unwrap().len(), 1);
     }
-    store.resume_rotation(None, None).unwrap();
+    store.resume_rotation(None, None, None).unwrap();
 }
 
 #[test]
@@ -2183,4 +2188,95 @@ fn a_keyring_store_changes_its_master_password_with_the_device_key_passed_separa
     store
         .unlock(Credential::Password { password: new() })
         .unwrap();
+}
+
+#[test]
+fn a_replacement_recovery_key_confirms_only_with_the_master_password_and_after_a_failure() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::StrongBox));
+    create(&store, new_device(&key));
+    let password = || -> SecretBytes { b"long master password".to_vec().into() };
+    store
+        .set_master_password(
+            device(&key),
+            password(),
+            PasswordProfile::Constrained,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+    let second = store.replace_recovery_key(device(&key)).unwrap();
+    assert_eq!(
+        store
+            .confirm_recovery_key(
+                Some(wrapping(&key)),
+                Some(b"not the master password".to_vec().into())
+            )
+            .err(),
+        Some(AstraError::WrongCredential)
+    );
+    *key.refuse_wraps.lock().unwrap() = true;
+    assert_eq!(
+        store
+            .confirm_recovery_key(Some(wrapping(&key)), Some(password()))
+            .err(),
+        Some(AstraError::DeviceKey {
+            reason: DeviceKeyError::Failed
+        })
+    );
+    assert!(store.rotation_pending().unwrap());
+    *key.refuse_wraps.lock().unwrap() = false;
+    assert_eq!(
+        store
+            .resume_rotation(
+                Some(wrapping(&key)),
+                Some(b"not the master password".to_vec().into()),
+                None
+            )
+            .err(),
+        Some(AstraError::WrongCredential)
+    );
+    store
+        .confirm_recovery_key(Some(wrapping(&key)), Some(password()))
+        .unwrap();
+    assert!(!store.rotation_pending().unwrap());
+    assert!(!store.master_password_needs_reentry().unwrap());
+    store.lock();
+    store
+        .unlock(Credential::RecoveryKey {
+            recovery_key: second.grouped().into_bytes().into(),
+        })
+        .unwrap();
+    store.lock();
+    store
+        .unlock(Credential::Password {
+            password: password(),
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_rotation_that_drops_the_master_password_reports_it() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::StrongBox));
+    create(&store, new_device(&key));
+    store
+        .set_master_password(
+            device(&key),
+            b"long master password".to_vec().into(),
+            PasswordProfile::Constrained,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+    store.replace_recovery_key(device(&key)).unwrap();
+    store
+        .confirm_recovery_key(Some(wrapping(&key)), None)
+        .unwrap();
+    assert!(store.master_password_needs_reentry().unwrap());
+    assert!(!store.unlock_methods().unwrap().password);
 }

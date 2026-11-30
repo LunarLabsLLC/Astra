@@ -26,7 +26,8 @@ pub use model::{
     VaultKind, classify,
 };
 pub use store::{
-    AddOutcome, Existing, Protection, Rotation, RotationRecovery, Unlock, UnlockMethods, VaultStore,
+    AddOutcome, Existing, Protection, Rotation, RotationPassword, RotationRecovery, Unlock,
+    UnlockMethods, VaultStore,
 };
 
 #[cfg(feature = "fuzzing")]
@@ -88,7 +89,7 @@ pub mod fuzzing {
         let Some((selector, rest)) = bytes.split_first() else {
             return false;
         };
-        match selector % 8 {
+        match selector % 9 {
             0 => crate::PasswordSlot::from_cbor(rest).is_ok_and(|slot| {
                 assert_eq!(slot.to_cbor(), rest);
                 true
@@ -272,7 +273,6 @@ pub mod fuzzing {
                     recovery: crate::RotationRecovery::Replace(&replacement),
                     device_key: Some(&key),
                     password: None,
-                    profile: None,
                 })
                 .expect("fuzz rotation");
             drop(store);

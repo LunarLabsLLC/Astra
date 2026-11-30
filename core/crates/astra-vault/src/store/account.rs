@@ -25,6 +25,7 @@ pub(crate) struct AccountState {
     pub(crate) vaults: BTreeMap<VaultId, (u64, Hash)>,
     pub(crate) slots: BTreeMap<String, Hash>,
     pub(crate) fallback: Option<DeviceId>,
+    pub(crate) password_reentry: bool,
 }
 
 impl AccountState {
@@ -70,6 +71,7 @@ impl AccountState {
             vaults: BTreeMap::new(),
             slots: BTreeMap::new(),
             fallback: None,
+            password_reentry: false,
         };
         let plaintext = astra_crypto::decrypt(
             &user_key.derive(Purpose::KeyWrap),
@@ -101,6 +103,7 @@ impl AccountState {
         state.fallback = contents
             .fallback
             .map(|device| DeviceId(device.into_array()));
+        state.password_reentry = contents.password_reentry;
         if state.contents() != plaintext.as_bytes() {
             return Err(VaultError::NonCanonical);
         }
@@ -142,6 +145,7 @@ impl AccountState {
                 seq: self.registry.0,
                 hash: ByteArray::new(self.registry.1),
             },
+            password_reentry: self.password_reentry,
         })
     }
 }
@@ -259,6 +263,8 @@ struct WireContents {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fallback: Option<ByteArray<ID_LEN>>,
     registry: WireRegistryPin,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    password_reentry: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -347,9 +353,11 @@ mod tests {
             vaults: BTreeMap::from([(VaultId([2; ID_LEN]), (5, [3; KEY_LEN]))]),
             slots: BTreeMap::from([("password".to_owned(), [4; KEY_LEN])]),
             fallback: None,
+            password_reentry: false,
         };
         let with_fallback = AccountState {
             fallback: Some(DeviceId([6; ID_LEN])),
+            password_reentry: true,
             ..state.clone()
         };
         let sealed = with_fallback.seal(&user_key, store).unwrap();

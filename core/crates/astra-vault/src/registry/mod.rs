@@ -366,6 +366,10 @@ impl Entry {
         sha256(&self.body)
     }
 
+    pub(crate) fn cosigned(&self) -> bool {
+        self.signatures.len() == 2
+    }
+
     fn verify(&self, keys: &[VerifyingKey]) -> Result<(), VaultError> {
         if keys.len() != self.signatures.len() {
             return Err(VaultError::UnknownSigner);
@@ -402,7 +406,6 @@ pub(crate) struct Registry {
     recovery: Option<RecoveryInfo>,
     vaults: BTreeMap<VaultId, VaultKind>,
     retired: BTreeSet<VaultId>,
-    superseded: BTreeMap<DeviceId, u64>,
     keyring: Option<SealedKeyring>,
     user_key: Option<Hash>,
 }
@@ -481,7 +484,6 @@ impl Registry {
             recovery: recovery.as_deref().copied(),
             vaults: BTreeMap::from([(*personal, VaultKind::Personal)]),
             retired: BTreeSet::new(),
-            superseded: BTreeMap::new(),
             keyring: None,
             user_key: None,
         })
@@ -650,18 +652,11 @@ impl Registry {
                 self.retire(*device, entry.seq, last.clone())?;
             }
             EntryKind::ReplaceDevice { old, new, last } => {
-                let added = self
-                    .devices
-                    .get(new)
-                    .filter(|record| record.removed.is_none())
-                    .map(|record| record.added);
-                if old == new || entry.signer != Signer::Device(*new) || added.is_none() {
+                if old == new || entry.signer != Signer::Device(*new) || self.active(*new).is_none()
+                {
                     return Err(VaultError::InvalidField);
                 }
                 self.retire(*old, entry.seq, last.clone())?;
-                if entry.signatures.len() == 1 && !self.is_legacy_device(*old) {
-                    self.superseded.insert(*old, added.unwrap_or_default());
-                }
             }
             EntryKind::SetRecovery { recovery } => self.recovery = recovery.as_deref().copied(),
             EntryKind::Keyring { keyring } => self.keyring = Some(keyring.clone()),
@@ -779,10 +774,6 @@ impl Registry {
         self.devices
             .get(&device)
             .is_some_and(|record| record.legacy)
-    }
-
-    pub(crate) fn superseded(&self) -> &BTreeMap<DeviceId, u64> {
-        &self.superseded
     }
 
     pub(crate) fn active(&self, device: DeviceId) -> Option<VerifyingKey> {
@@ -1877,10 +1868,6 @@ mod tests {
         assert_eq!(registry.active_devices().collect::<Vec<_>>(), [FOURTH]);
         assert_eq!(registry.encryption_key(FOURTH), Some(dek(0x44)));
         assert_eq!(registry.encryption_key(SECOND), None);
-        assert_eq!(
-            registry.superseded().keys().copied().collect::<Vec<_>>(),
-            [FIRST]
-        );
         assert_eq!(registry.encryption_key(THIRD), None);
         assert!(!registry.is_legacy());
         assert_eq!(registry.recovery(), None);

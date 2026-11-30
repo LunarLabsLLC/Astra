@@ -16,7 +16,8 @@ use astra_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
 use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Secret};
 use astra_vault::{
     AddOutcome, Entry, EntryEdit, Existing, ID_LEN, ItemId, PasswordStrength, Protection as Lock,
-    Rotation, RotationRecovery, Unlock, VaultError, VaultId, VaultKind, VaultStore,
+    Rotation, RotationPassword, RotationRecovery, Unlock, VaultError, VaultId, VaultKind,
+    VaultStore,
 };
 use data_encoding::HEXLOWER;
 use zeroize::Zeroizing;
@@ -103,7 +104,7 @@ impl Desktop {
     }
 
     pub fn status(&self) -> Outcome<Status> {
-        let (unlocked, protection, recovery_pending, displayed) = {
+        let (unlocked, protection, recovery_pending, displayed, password_reentry) = {
             let session = self.session();
             (
                 session.is_some(),
@@ -117,6 +118,9 @@ impl Desktop {
                 session
                     .as_ref()
                     .map(|session| session.store.recovery_key_displayed()),
+                session
+                    .as_ref()
+                    .is_some_and(|session| session.store.master_password_needs_reentry()),
             )
         };
         let exists = self.vault_path.exists();
@@ -138,6 +142,7 @@ impl Desktop {
                 && methods.is_some_and(|methods| methods.recovery_key),
             protection,
             recovery_pending,
+            password_reentry,
         })
     }
 
@@ -269,7 +274,10 @@ impl Desktop {
                     if methods.password {
                         let password = password.ok_or(UiError::PasswordRequired)?;
                         store.keep_password_identity(password.as_bytes())?;
-                        let _ = store.resume_rotation(Some(&key), Some(password.as_bytes()));
+                        let _ = store.resume_rotation(
+                            Some(&key),
+                            Some(RotationPassword::Current(password.as_bytes())),
+                        );
                     }
                     (store, Protection::DesktopKeyring)
                 }
@@ -338,8 +346,7 @@ impl Desktop {
                 return Ok(session.store.rotate_keys(Rotation {
                     recovery: RotationRecovery::Entered(&recovery_key),
                     device_key,
-                    password: Some(password.as_bytes()),
-                    profile: Some(PROFILE),
+                    password: Some(RotationPassword::New(password.as_bytes(), PROFILE)),
                 })?);
             }
             Ok(session
