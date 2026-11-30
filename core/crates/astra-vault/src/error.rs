@@ -42,6 +42,8 @@ pub enum VaultError {
     RecoveryKeyUnconfirmed,
     #[error("the master password may have leaked; set a new one to finish the key rotation")]
     PasswordChangeRequired,
+    #[error("this store has to rotate keys before it can be uploaded")]
+    RotationRequired,
     #[error("a vault store already exists at this path")]
     AlreadyExists,
     #[error("the vault storage failed")]

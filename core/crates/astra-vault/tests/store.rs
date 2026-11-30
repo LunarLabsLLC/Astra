@@ -2,7 +2,8 @@ mod support;
 
 use astra_crypto::Argon2Profile;
 use astra_vault::{
-    AddOutcome, EntryEdit, Existing, Protection, Unlock, UnlockMethods, VaultError, VaultStore,
+    AddOutcome, EntryEdit, Existing, Protection, Rotation, RotationRecovery, Unlock, UnlockMethods,
+    VaultError, VaultStore,
 };
 use support::{MemoryDeviceKey, TempDir, UnwrapFailsKey, otp};
 
@@ -1265,13 +1266,22 @@ fn the_recovery_key_display_state_follows_the_current_key() {
     let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
     assert!(store.recovery_key_displayed());
     let second = astra_crypto::RecoveryKey::generate().unwrap();
-    store.install_recovery_key(&second, false).unwrap();
-    assert!(!store.recovery_key_displayed());
-    drop(store);
-    let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
-    assert!(!store.recovery_key_displayed());
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(
+        store.install_recovery_key(&second, false).err(),
+        Some(VaultError::InvalidField)
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(store.recovery_key_displayed());
     let third = astra_crypto::RecoveryKey::generate().unwrap();
-    store.install_recovery_key(&third, true).unwrap();
+    store
+        .rotate_keys(Rotation {
+            recovery: RotationRecovery::Replace(&third),
+            device_key: Some(&device_key),
+            password: None,
+        })
+        .unwrap();
+    assert!(store.recovery_key_displayed());
     drop(store);
     assert!(
         VaultStore::unlock(&path, Unlock::Device(&device_key))

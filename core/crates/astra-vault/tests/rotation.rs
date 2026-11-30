@@ -138,40 +138,28 @@ fn a_planted_recovery_key_does_not_survive_a_rotation_after_a_compromise() {
     let device_key = MemoryDeviceKey::new();
     let (mut store, own_key) = store(&path, &device_key);
     let planted = RecoveryKey::generate().unwrap();
-    store.install_recovery_key(&planted, true).unwrap();
-    assert!(matches!(
-        store.rotate_keys(Rotation {
-            recovery: RotationRecovery::Entered(&own_key),
-            device_key: Some(&device_key),
-            password: Some(RotationPassword::Current(PASSWORD)),
-        }),
-        Err(VaultError::Crypto(_))
-    ));
-    assert_eq!(store.epoch(), 0);
+    let before = std::fs::read(&path).unwrap();
     assert_eq!(
-        store
-            .rotate_keys(Rotation {
-                recovery: RotationRecovery::None,
-                device_key: Some(&device_key),
-                password: Some(RotationPassword::Current(PASSWORD)),
-            })
-            .err(),
-        Some(VaultError::CredentialRequired)
+        store.install_recovery_key(&planted, true).err(),
+        Some(VaultError::InvalidField)
     );
-    let fresh = RecoveryKey::generate().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(store.epoch(), 0);
     store
         .rotate_keys(Rotation {
-            recovery: RotationRecovery::Replace(&fresh),
+            recovery: RotationRecovery::Entered(&own_key),
             device_key: Some(&device_key),
             password: Some(RotationPassword::Current(PASSWORD)),
         })
         .unwrap();
     drop(store);
     assert!(VaultStore::unlock(&path, Unlock::RecoveryKey(&planted)).is_err());
-    assert!(VaultStore::unlock(&path, Unlock::RecoveryKey(&own_key)).is_err());
-    let recovered = VaultStore::unlock(&path, Unlock::RecoveryKey(&fresh)).unwrap();
-    assert_eq!(recovered.epoch(), 1);
-    assert!(recovered.recovery_key_displayed());
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::RecoveryKey(&own_key))
+            .unwrap()
+            .epoch(),
+        1
+    );
 }
 
 #[test]

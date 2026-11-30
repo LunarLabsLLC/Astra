@@ -10,7 +10,8 @@ use serde_bytes::{ByteArray, ByteBuf};
 use crate::cbor::{decode_canonical, encode};
 use crate::registry::{Hash, Registry};
 use crate::{
-    DeviceId, FORMAT_VERSION, ID_LEN, ItemId, Vault, VaultError, VaultId, VaultKind, WrappedKey,
+    DeviceId, Envelope, FORMAT_VERSION, ID_LEN, ItemId, RecordContext, Vault, VaultError, VaultId,
+    VaultKind, WrapContext, WrappedKey,
 };
 
 pub(crate) const COMMIT_SIGNATURE_LABEL: &[u8] = b"astra/v1/vault-commit";
@@ -218,6 +219,7 @@ impl Commit {
         if header.vault != before.vault
             || header.kind != before.kind
             || header.vault_key.is_some() != header.rekey
+            || (header.rekey && !header.changes.is_empty())
         {
             return Err(VaultError::InvalidField);
         }
@@ -293,10 +295,86 @@ pub(crate) struct Received<'a> {
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct SealedRecord {
+    pub(crate) item: ItemId,
+    pub(crate) version: u64,
+    pub(crate) wrapped_key: WrappedKey,
+    pub(crate) envelope: Envelope,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct RekeyRecords<'a> {
+    pub(crate) key: &'a SymmetricKey,
+    pub(crate) records: &'a [SealedRecord],
+    pub(crate) tombstones: &'a BTreeMap<ItemId, u64>,
+}
+
+pub(crate) fn verify_rekey(
+    vault: VaultId,
+    before: RekeyRecords<'_>,
+    after: RekeyRecords<'_>,
+    before_meta: &crate::Vault,
+    after_meta: &crate::Vault,
+    min_suite: u64,
+) -> Result<(), VaultError> {
+    if before_meta != after_meta {
+        return Err(VaultError::Tampered);
+    }
+    if before.tombstones != after.tombstones {
+        return Err(VaultError::Tampered);
+    }
+    let opened = |side: RekeyRecords<'_>| open_record_set(vault, side.key, side.records, min_suite);
+    if opened(before)? == opened(after)? {
+        Ok(())
+    } else {
+        Err(VaultError::Tampered)
+    }
+}
+
+fn open_record_set(
+    vault: VaultId,
+    vault_key: &SymmetricKey,
+    records: &[SealedRecord],
+    min_suite: u64,
+) -> Result<BTreeMap<ItemId, (u64, Vec<u8>)>, VaultError> {
+    let mut opened = BTreeMap::new();
+    for record in records {
+        if record.envelope.suite().id() < min_suite {
+            return Err(VaultError::Downgrade);
+        }
+        let kid = *record.envelope.kid();
+        let item_key = record.wrapped_key.unwrap(
+            &vault_key.derive(Purpose::KeyWrap),
+            &WrapContext::ItemKey {
+                vault,
+                item: record.item,
+                kid,
+            },
+        )?;
+        let plaintext = record.envelope.open(
+            &item_key.derive(Purpose::Item),
+            &RecordContext {
+                vault_id: vault,
+                item_id: record.item,
+                item_version: record.version,
+            },
+        )?;
+        if opened
+            .insert(record.item, (record.version, plaintext.as_bytes().to_vec()))
+            .is_some()
+        {
+            return Err(VaultError::InvalidField);
+        }
+    }
+    Ok(opened)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn receive_commits<'a>(
     registry: &Registry,
     pinned: &Commit,
     incoming: &'a [Commit],
+    rekey: &mut dyn FnMut(&Commit) -> Result<(), VaultError>,
 ) -> Result<Received<'a>, VaultError> {
     let mut previous = pinned;
     for (index, commit) in incoming.iter().enumerate() {
@@ -314,6 +392,9 @@ pub(crate) fn receive_commits<'a>(
             });
         }
         verify_signer(registry, commit)?;
+        if header.rekey {
+            rekey(commit)?;
+        }
         previous = commit;
     }
     Ok(Received {
@@ -1027,25 +1108,44 @@ mod tests {
             )
             .unwrap();
         let incoming = [kept.clone(), beyond.clone(), after.clone()];
-        let received = receive_commits(&registry, &pinned, &incoming).unwrap();
+        let received = receive_commits(&registry, &pinned, &incoming, &mut |_| {
+            Err(VaultError::InvalidField)
+        })
+        .unwrap();
         assert_eq!(received.accepted, std::slice::from_ref(&kept));
         assert_eq!(received.dropped, [beyond.clone(), after]);
         let forged = build(Some(&pinned), SECOND, &signer(3));
         assert_eq!(
-            receive_commits(&registry, &pinned, &[forged]).err(),
+            receive_commits(&registry, &pinned, &[forged], &mut |_| {
+                Err(VaultError::InvalidField)
+            })
+            .err(),
             Some(VaultError::Tampered)
         );
         let forged_beyond = build(Some(&kept), SECOND, &signer(3));
         assert_eq!(
-            receive_commits(&registry, &pinned, &[kept.clone(), forged_beyond]).err(),
+            receive_commits(
+                &registry,
+                &pinned,
+                &[kept.clone(), forged_beyond],
+                &mut |_| { Err(VaultError::InvalidField) }
+            )
+            .err(),
             Some(VaultError::Tampered)
         );
         let stranger = build(Some(&pinned), DeviceId([0x33; ID_LEN]), &signer(3));
         assert_eq!(
-            receive_commits(&registry, &pinned, &[stranger]).err(),
+            receive_commits(&registry, &pinned, &[stranger], &mut |_| {
+                Err(VaultError::InvalidField)
+            })
+            .err(),
             Some(VaultError::UnknownSigner)
         );
-        let received = receive_commits(&registry, &pinned, std::slice::from_ref(&kept)).unwrap();
+        let received =
+            receive_commits(&registry, &pinned, std::slice::from_ref(&kept), &mut |_| {
+                Err(VaultError::InvalidField)
+            })
+            .unwrap();
         assert!(received.dropped.is_empty());
     }
 

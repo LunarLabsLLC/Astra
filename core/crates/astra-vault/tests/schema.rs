@@ -3,7 +3,9 @@ mod support;
 use std::path::Path;
 
 use astra_crypto::RecoveryKey;
-use astra_vault::{AddOutcome, ItemId, Protection, Unlock, VaultError, VaultStore};
+use astra_vault::{
+    AddOutcome, ItemId, Protection, Rotation, RotationRecovery, Unlock, VaultError, VaultStore,
+};
 use support::{MemoryDeviceKey, TempDir, otp};
 
 const PLANTED_TRIGGERS: &str = "
@@ -87,8 +89,15 @@ fn triggers_planted_while_a_session_is_open_never_run_inside_its_writes() {
     plant(&path, PLANTED_TRIGGERS);
     store.trash_entry(personal, item).unwrap();
     store.delete_forever(personal, item).unwrap();
+    store.mark_recovery_key_displayed().unwrap();
     let new_key = RecoveryKey::generate().unwrap();
-    store.install_recovery_key(&new_key, true).unwrap();
+    store
+        .rotate_keys(Rotation {
+            recovery: RotationRecovery::Replace(&new_key),
+            device_key: Some(&device_key),
+            password: None,
+        })
+        .unwrap();
     drop(store);
     assert_eq!(record_count(&path), 0);
     plant(

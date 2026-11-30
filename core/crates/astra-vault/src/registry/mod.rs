@@ -556,7 +556,12 @@ impl Registry {
         pinned: &BTreeMap<VaultId, BTreeMap<DeviceId, u64>>,
     ) -> Result<(), VaultError> {
         let mut next = self.clone();
+        let mut needs_epoch = false;
+        let mut epoch_signer = None;
         for entry in entries {
+            let replaces_recovery =
+                matches!(entry.kind, EntryKind::SetRecovery { recovery: Some(_) })
+                    && next.recovery().is_some();
             next.accept(entry)?;
             if let EntryKind::RevokeDevice { device, last }
             | EntryKind::ReplaceDevice {
@@ -570,6 +575,30 @@ impl Registry {
             {
                 return Err(VaultError::RetirementBelowPin);
             }
+            match &entry.kind {
+                EntryKind::RevokeDevice { .. } => {
+                    needs_epoch = true;
+                    epoch_signer = None;
+                }
+                EntryKind::SetRecovery { .. } if replaces_recovery => {
+                    needs_epoch = true;
+                    epoch_signer = None;
+                }
+                EntryKind::Epoch { .. } => {
+                    needs_epoch = false;
+                    epoch_signer = match entry.signer {
+                        Signer::Device(device) => Some(device),
+                        Signer::Recovery(_) => None,
+                    };
+                }
+                _ => {}
+            }
+        }
+        if needs_epoch {
+            return Err(VaultError::InvalidField);
+        }
+        if epoch_signer.is_some_and(|device| next.active(device).is_none()) {
+            return Err(VaultError::UnknownSigner);
         }
         if next.over_cap {
             return Err(VaultError::TooLarge);
@@ -2215,9 +2244,142 @@ mod tests {
                 assert_eq!(receiver, registry);
             }
             let mut receiver = registry.clone();
-            receiver.receive(&[exact], &pinned).unwrap();
-            assert!(receiver.active(SECOND).is_none());
+            if replace {
+                receiver.receive(&[exact], &pinned).unwrap();
+                assert!(receiver.active(SECOND).is_none());
+            } else {
+                assert_eq!(
+                    receiver
+                        .receive(std::slice::from_ref(&exact), &pinned)
+                        .err(),
+                    Some(VaultError::InvalidField)
+                );
+                assert_eq!(receiver, registry);
+                let mut staged = registry.clone();
+                staged.accept(&exact).unwrap();
+                let epoch = Entry::from_cbor(
+                    &staged
+                        .append(epoch_kind(&[], None), Signer::Device(FIRST), &[&keys.first])
+                        .unwrap(),
+                )
+                .unwrap();
+                receiver.receive(&[exact, epoch], &pinned).unwrap();
+                assert!(receiver.active(SECOND).is_none());
+                assert_eq!(receiver.epoch(), 1);
+            }
         }
+    }
+
+    #[test]
+    fn a_revocation_or_recovery_replacement_without_a_following_epoch_is_refused() {
+        let keys = keys();
+        let mut registry = genesis_with_recovery(&keys, LOCAL_SERVER);
+        paired(&mut registry, &keys);
+        let revoke = |signer, signing: &[&SigningKey]| {
+            Entry::from_cbor(
+                &registry
+                    .clone()
+                    .append(
+                        EntryKind::RevokeDevice {
+                            device: SECOND,
+                            last: BTreeMap::new(),
+                        },
+                        signer,
+                        signing,
+                    )
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let bare = revoke(Signer::Device(FIRST), &[&keys.first]);
+        let mut receiver = registry.clone();
+        assert_eq!(
+            receiver
+                .receive(std::slice::from_ref(&bare), &BTreeMap::new())
+                .err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(receiver, registry);
+        let by_recovery = revoke(Signer::Recovery(keys.recovery_id), &[&keys.recovery]);
+        assert_eq!(
+            registry
+                .clone()
+                .receive(std::slice::from_ref(&by_recovery), &BTreeMap::new())
+                .err(),
+            Some(VaultError::InvalidField)
+        );
+        let mut staged = registry.clone();
+        staged.accept(&by_recovery).unwrap();
+        let epoch = Entry::from_cbor(
+            &staged
+                .append(
+                    epoch_kind(&[], Some([0xbc; KEY_LEN])),
+                    Signer::Device(FIRST),
+                    &[&keys.first],
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let mut receiver = registry.clone();
+        receiver
+            .receive(&[by_recovery, epoch], &BTreeMap::new())
+            .unwrap();
+        assert!(receiver.active(SECOND).is_none());
+        assert_eq!(receiver.epoch(), 1);
+        let replaced = Entry::from_cbor(
+            &registry
+                .clone()
+                .append(
+                    EntryKind::SetRecovery {
+                        recovery: Some(Box::new(next_recovery_info(&keys))),
+                    },
+                    Signer::Device(FIRST),
+                    &[&keys.first, &keys.next_recovery],
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            registry
+                .clone()
+                .receive(std::slice::from_ref(&replaced), &BTreeMap::new())
+                .err(),
+            Some(VaultError::InvalidField)
+        );
+        let mut staged = registry.clone();
+        staged.accept(&replaced).unwrap();
+        let covered = Entry::from_cbor(
+            &staged
+                .append(
+                    epoch_kind(&[SECOND], Some([0xbc; KEY_LEN])),
+                    Signer::Device(FIRST),
+                    &[&keys.first],
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        registry
+            .receive(&[replaced, covered], &BTreeMap::new())
+            .unwrap();
+        assert_eq!(
+            registry.recovery().map(|recovery| recovery.id),
+            Some(keys.next_recovery_id)
+        );
+        let (fresh, _) = genesis(&keys, LOCAL_SERVER);
+        let first = Entry::from_cbor(
+            &fresh
+                .clone()
+                .append(
+                    EntryKind::SetRecovery {
+                        recovery: Some(Box::new(recovery_info(&keys))),
+                    },
+                    Signer::Device(FIRST),
+                    &[&keys.first, &keys.recovery],
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        fresh.clone().receive(&[first], &BTreeMap::new()).unwrap();
     }
 
     #[test]

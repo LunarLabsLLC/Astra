@@ -58,6 +58,8 @@ pub enum AstraError {
     Stale,
     #[error("the vault storage failed")]
     Storage,
+    #[error("this store has to rotate keys before it can be uploaded")]
+    RotationRequired,
     #[error("an internal error occurred")]
     Internal,
 }
@@ -74,6 +76,7 @@ impl From<VaultError> for AstraError {
             | VaultError::UnknownSigner
             | VaultError::Tampered => Self::Tampered,
             VaultError::CredentialRequired => Self::CredentialTooWeak,
+            VaultError::RotationRequired => Self::RotationRequired,
             VaultError::NotEnrolled => Self::NotEnrolled,
             VaultError::NotFound => Self::NotFound,
             VaultError::PersonalVault
