@@ -2987,7 +2987,7 @@ mod tests {
         let good = epoch_entry(&mut matching, real_uek, real_ask, &real);
         assert_eq!(
             store
-                .adopt_epoch(&[good.clone()], other, &other_key, &blob)
+                .adopt_epoch(std::slice::from_ref(&good), other, &other_key, &blob)
                 .err(),
             Some(VaultError::RotationRequired)
         );
