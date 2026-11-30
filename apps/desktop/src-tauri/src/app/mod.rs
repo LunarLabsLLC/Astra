@@ -8,7 +8,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -60,6 +60,7 @@ pub struct Desktop {
     session: Mutex<Option<Session>>,
     creating: Mutex<()>,
     locks: AtomicU64,
+    anchor_latched: AtomicBool,
     settings: Mutex<Settings>,
     activity: Mutex<Instant>,
     #[cfg(test)]
@@ -88,6 +89,7 @@ impl Desktop {
             session: Mutex::new(None),
             creating: Mutex::new(()),
             locks: AtomicU64::new(0),
+            anchor_latched: AtomicBool::new(false),
             activity: Mutex::new(Instant::now()),
             #[cfg(test)]
             recovery_fault: std::sync::atomic::AtomicBool::new(false),
@@ -275,10 +277,13 @@ impl Desktop {
                     if methods.password {
                         let password = password.ok_or(UiError::PasswordRequired)?;
                         store.keep_password_identity(password.as_bytes())?;
-                        let _ = store.resume_rotation(
+                        if let Err(error) = store.resume_rotation(
                             Some(&key),
                             Some(RotationPassword::Current(password.as_bytes())),
-                        );
+                        ) && !store.rotation_pending()?
+                        {
+                            return Err(error.into());
+                        }
                     }
                     (store, Protection::DesktopKeyring)
                 }
@@ -430,21 +435,26 @@ impl Desktop {
         }
     }
 
-    fn anchor(&self) -> Option<Arc<dyn FreshnessAnchor>> {
-        self.keystore.available().then(|| {
-            Arc::new(KeystoreAnchor(Arc::clone(&self.keystore))) as Arc<dyn FreshnessAnchor>
-        })
+    fn anchor(&self) -> Result<Option<Arc<dyn FreshnessAnchor>>, VaultError> {
+        if self.keystore.available() {
+            self.anchor_latched.store(true, Ordering::SeqCst);
+            return Ok(Some(Arc::new(KeystoreAnchor(Arc::clone(&self.keystore)))));
+        }
+        if self.anchor_latched.load(Ordering::SeqCst) {
+            return Err(VaultError::Storage);
+        }
+        Ok(None)
     }
 
     fn create_store(&self, protection: Lock<'_>) -> Result<VaultStore, VaultError> {
-        match self.anchor() {
+        match self.anchor()? {
             Some(anchor) => VaultStore::create_anchored(&self.vault_path, protection, anchor),
             None => VaultStore::create(&self.vault_path, protection),
         }
     }
 
     fn open_store(&self, unlock: Unlock<'_>) -> Result<VaultStore, VaultError> {
-        match self.anchor() {
+        match self.anchor()? {
             Some(anchor) => VaultStore::unlock_anchored(&self.vault_path, unlock, anchor),
             None => VaultStore::unlock(&self.vault_path, unlock),
         }

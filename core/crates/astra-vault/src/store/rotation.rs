@@ -393,7 +393,11 @@ impl VaultStore {
             },
             _ => return Ok(()),
         };
-        let _ = self.finish_rotation(&seals, None, None, &|_| Ok(()));
+        if let Err(error) = self.finish_rotation(&seals, None, None, &|_| Ok(()))
+            && !self.rotation_pending()?
+        {
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -567,6 +571,7 @@ impl VaultStore {
         outcome?;
         self.pending.clear();
         self.revision = self.revision.wrapping_add(1);
+        self.remember_owed_anchor()?;
         self.publish_anchor()
     }
 
