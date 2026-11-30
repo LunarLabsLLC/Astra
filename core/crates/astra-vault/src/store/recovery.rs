@@ -185,7 +185,7 @@ mod tests {
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "description": "Recovery copy of the User Key: HPKE base mode (DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305) to the Recovery Sealing Key HKDF(RK, \"astra/v1/recovery-seal\"), info \"astra/v1/recovery-blob\", aad canonical CBOR {epoch, account, recovery_id}; the slot is canonical CBOR {v, ct, enc, epoch, suite, account}. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
-                "confirmed_by": "AAD, slot layout and recovery_id rebuilt by the standard-library CBOR encoder and HKDF in spec/tools/check_vectors.py; the seal opened to user_key_hex with an RFC 9180 base-mode open written on the Python cryptography package",
+                "confirmed_by": "AAD, slot layout and recovery_id rebuilt by the standard-library CBOR encoder and HKDF in spec/tools/check_vectors.py; the seal opened to user_key_hex by the RFC 9180 base-mode open in spec/tools/check_signatures.py, built on the Python cryptography package",
                 "recovery_key_hex": hex::encode([0x5e; KEY_LEN]),
                 "user_key_hex": hex::encode([0x55; KEY_LEN]),
                 "account_id_hex": hex::encode(account.0),
