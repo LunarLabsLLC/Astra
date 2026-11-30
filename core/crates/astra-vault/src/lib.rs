@@ -5,6 +5,7 @@ mod envelope;
 mod error;
 mod keys;
 mod model;
+mod receipt;
 mod registry;
 mod store;
 

@@ -782,6 +782,7 @@ impl VaultStore {
         state.generation = next_position(state.generation)?;
         state.registry = registry.head();
         state.epoch = epoch;
+        state.adopt_server(&registry);
         state.vaults.extend(heads);
         state.stale.clear();
         state.password_reentry = password_reentry;

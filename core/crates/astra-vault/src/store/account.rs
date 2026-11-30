@@ -9,12 +9,11 @@ use serde_bytes::{ByteArray, ByteBuf};
 use zeroize::Zeroizing;
 
 use crate::cbor::{SecretBytes, decode_canonical, encode, encode_secret};
-use crate::registry::{Hash, SealedKeyring};
+use crate::registry::{Hash, LOCAL_SERVER, Registry, SealedKeyring, server_url};
 use crate::{AccountId, DeviceId, ID_LEN, StoreId, VaultError, VaultId, WrapContext};
 
 const MAX_STATE_LEN: usize = 64 * 1024;
 const STATE_VERSION: u64 = 3;
-const LOCAL_SERVER: &str = "local";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AccountState {
@@ -26,14 +25,22 @@ pub(crate) struct AccountState {
     pub(crate) slots: BTreeMap<String, Hash>,
     pub(crate) stale: BTreeSet<DeviceId>,
     pub(crate) password_reentry: bool,
+    pub(crate) server: String,
+    pub(crate) receipt_key: Option<VerifyingKey>,
 }
 
 impl AccountState {
+    pub(crate) fn adopt_server(&mut self, registry: &Registry) {
+        self.server = registry.server().to_owned();
+        self.receipt_key = registry.receipt_key();
+    }
+
     pub(crate) fn seal(
         &self,
         user_key: &SymmetricKey,
         store: StoreId,
     ) -> Result<Vec<u8>, VaultError> {
+        self.server_consistent()?;
         let nonce = Nonce::generate()?;
         let ciphertext = astra_crypto::encrypt(
             &user_key.derive(Purpose::KeyWrap),
@@ -72,6 +79,8 @@ impl AccountState {
             slots: BTreeMap::new(),
             stale: BTreeSet::new(),
             password_reentry: false,
+            server: LOCAL_SERVER.to_owned(),
+            receipt_key: None,
         };
         let plaintext = astra_crypto::decrypt(
             &user_key.derive(Purpose::KeyWrap),
@@ -80,9 +89,12 @@ impl AccountState {
             &wire.ct,
         )?;
         let contents: WireContents = decode_canonical(plaintext.as_bytes(), MAX_STATE_LEN)?;
-        if contents.server != LOCAL_SERVER {
-            return Err(VaultError::UnsupportedVersion);
-        }
+        state.receipt_key = contents
+            .receipt_key
+            .map(|key| VerifyingKey::from_bytes(&key.into_array()))
+            .transpose()?;
+        state.server = contents.server;
+        state.server_consistent()?;
         state.epoch = contents.epoch;
         state.registry = (contents.registry.seq, contents.registry.hash.into_array());
         state.vaults = contents
@@ -132,7 +144,8 @@ impl AccountState {
                     digest: ByteArray::new(*digest),
                 })
                 .collect(),
-            server: LOCAL_SERVER.to_owned(),
+            server: self.server.clone(),
+            receipt_key: self.receipt_key.map(|key| ByteArray::new(key.to_bytes())),
             vaults: self
                 .vaults
                 .iter()
@@ -153,6 +166,14 @@ impl AccountState {
             },
             password_reentry: self.password_reentry,
         })
+    }
+
+    fn server_consistent(&self) -> Result<(), VaultError> {
+        match (self.server.as_str(), self.receipt_key) {
+            (LOCAL_SERVER, None) => Ok(()),
+            (url, Some(_)) => server_url(url),
+            _ => Err(VaultError::InvalidField),
+        }
     }
 }
 
@@ -275,6 +296,8 @@ struct WireContents {
     server: String,
     vaults: Vec<WirePin>,
     registry: WireRegistryPin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt_key: Option<ByteArray<PUBLIC_KEY_LEN>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     password_reentry: bool,
 }
@@ -366,6 +389,8 @@ mod tests {
             slots: BTreeMap::from([("password".to_owned(), [4; KEY_LEN])]),
             stale: BTreeSet::new(),
             password_reentry: false,
+            server: LOCAL_SERVER.to_owned(),
+            receipt_key: None,
         };
         let with_fallback = AccountState {
             stale: BTreeSet::from([DeviceId([6; ID_LEN]), DeviceId([7; ID_LEN])]),
@@ -391,5 +416,28 @@ mod tests {
         let mut regenerated = Vec::new();
         ciborium::into_writer(&wire, &mut regenerated).unwrap();
         assert!(AccountState::open(&user_key, store, &regenerated).is_err());
+        let pinned = AccountState {
+            server: "https://sync.scala.gg/astra".to_owned(),
+            receipt_key: Some(
+                SigningKey::from_seed(SymmetricKey::from_bytes([0x71; KEY_LEN])).verifying_key(),
+            ),
+            password_reentry: true,
+            ..with_fallback
+        };
+        let sealed = pinned.seal(&user_key, store).unwrap();
+        assert_eq!(
+            AccountState::open(&user_key, store, &sealed).unwrap(),
+            pinned
+        );
+        assert_eq!(
+            AccountState {
+                server: "https://sync.scala.gg".to_owned(),
+                receipt_key: None,
+                ..state
+            }
+            .seal(&user_key, store)
+            .err(),
+            Some(VaultError::InvalidField)
+        );
     }
 }
