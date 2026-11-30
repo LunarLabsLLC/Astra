@@ -233,6 +233,8 @@ jobs:
           export DBUS_SESSION_BUS_ADDRESS="$(head -n 1 "$root/address")"
           export XDG_RUNTIME_DIR="$root/run"
           export XDG_DATA_HOME="$root/data"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
           export HOME="$root/home"
           export ASTRA_ANCHOR_BUS=1
           printf '%s' "anchor-bus-only" | gnome-keyring-daemon --foreground --unlock --components=secrets >"$root/keyring.out" &
