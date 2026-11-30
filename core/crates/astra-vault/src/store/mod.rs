@@ -1806,6 +1806,16 @@ impl VaultStore {
             .map(|bytes| RegistryEntry::from_cbor(bytes))
             .collect::<Result<Vec<_>, _>>()?;
         registry.receive(&received, &pinned_counters(&self.vaults))?;
+        if registry.epoch() == self.registry.epoch() {
+            let keyring = Keyring::open(
+                &self.user_key,
+                registry.account(),
+                registry.epoch(),
+                registry.keyring().ok_or(VaultError::Tampered)?,
+            )
+            .map_err(|_| VaultError::Tampered)?;
+            check_account_keys(&registry, &keyring)?;
+        }
         Ok(registry)
     }
 

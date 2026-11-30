@@ -276,7 +276,7 @@ fn a_rotation_seals_the_new_user_key_to_every_other_active_device() {
 }
 
 #[test]
-fn a_keyring_entry_that_changes_the_account_keys_is_refused_at_unlock() {
+fn a_keyring_entry_that_changes_the_account_keys_is_refused_and_the_store_still_opens() {
     let fixture = fixture();
     let mut store = VaultStore::create(&fixture.path, password()).unwrap();
     let recovery_key = confirmed_recovery_key(&mut store);
@@ -301,10 +301,28 @@ fn a_keyring_entry_that_changes_the_account_keys_is_refused_at_unlock() {
             &[&store.signer],
         )
         .unwrap();
-    store.apply(vec![Change::Registry(entry)]).unwrap();
-    drop(store);
     assert_eq!(
-        VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).err(),
+        store.apply(vec![Change::Registry(entry)]).err(),
         Some(VaultError::Tampered)
     );
+    let junk = store
+        .registry
+        .clone()
+        .append(
+            EntryKind::Keyring {
+                keyring: crate::registry::SealedKeyring {
+                    nonce: astra_crypto::Nonce::from_bytes([7; astra_crypto::NONCE_LEN]),
+                    ciphertext: vec![0xcc; 64],
+                },
+            },
+            Signer::Device(store.device),
+            &[&store.signer],
+        )
+        .unwrap();
+    assert_eq!(
+        store.apply(vec![Change::Registry(junk)]).err(),
+        Some(VaultError::Tampered)
+    );
+    drop(store);
+    assert!(VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).is_ok());
 }
