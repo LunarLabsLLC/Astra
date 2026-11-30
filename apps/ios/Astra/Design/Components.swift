@@ -387,11 +387,30 @@ struct CaptureHidden<Content: View>: View {
     @State private var captured = UIScreen.main.isCaptured
 
     var body: some View {
-        SecureCanvas(content: content)
-            .opacity(captured ? 0 : 1)
-            .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
-                captured = UIScreen.main.isCaptured
-            }
+        if SecureCanvasProbe.available {
+            SecureCanvas(content: content)
+                .opacity(captured ? 0 : 1)
+                .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
+                    captured = UIScreen.main.isCaptured
+                }
+        } else {
+            InfoBox(title: "Recovery Key hidden", text: Messages.recoveryKeyNotShown)
+        }
+    }
+}
+
+@MainActor
+enum SecureCanvasProbe {
+    static let available = canvas(of: secureField()) != nil
+
+    static func secureField() -> UITextField {
+        let field = UITextField()
+        field.isSecureTextEntry = true
+        return field
+    }
+
+    static func canvas(of field: UITextField) -> UIView? {
+        field.subviews.first { String(describing: type(of: $0)).contains("CanvasView") }
     }
 }
 
@@ -399,15 +418,13 @@ private struct SecureCanvas<Content: View>: UIViewRepresentable {
     let content: Content
 
     func makeUIView(context: Context) -> UIView {
-        let field = UITextField()
-        field.isSecureTextEntry = true
+        let field = SecureCanvasProbe.secureField()
         field.isUserInteractionEnabled = false
         let host = UIHostingController(rootView: content)
         host.view.backgroundColor = .clear
         host.view.translatesAutoresizingMaskIntoConstraints = false
         context.coordinator.host = host
-        let canvas = field.subviews.first { String(describing: type(of: $0)).contains("CanvasView") }
-        let container = canvas ?? field
+        guard let container = SecureCanvasProbe.canvas(of: field) else { return UIView() }
         container.isUserInteractionEnabled = true
         container.addSubview(host.view)
         NSLayoutConstraint.activate([
