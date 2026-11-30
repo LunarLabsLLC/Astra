@@ -30,8 +30,9 @@ use crate::commit::{
 };
 use crate::hlc::Hlc;
 use crate::merge::{
-    FieldClock, MetaDelta, MetaSides, OutboxItem, Presence, VaultMeta, VaultOutbox,
-    live_from_entry, rebase, stamp_edit, vault_outbox_from_cbor, vault_outbox_to_cbor,
+    FieldClock, LiveEntry, MergeFlag, MetaDelta, MetaSides, OutboxItem, Presence, Rebased,
+    VaultMeta, VaultOutbox, live_from_entry, rebase, rerun_vault_delete, stamp_edit,
+    vault_outbox_from_cbor, vault_outbox_to_cbor,
 };
 use crate::model::duplicates::account_key;
 use crate::model::folder::{RecordKind, record_kind};
@@ -884,13 +885,18 @@ impl VaultStore {
         folders: &BTreeSet<ItemId>,
         remote_meta: &VaultMeta,
     ) -> Result<crate::merge::Rebased, VaultError> {
-        let state = self.state(vault)?;
-        let current = VaultMeta {
-            name: state.vault.name().to_owned(),
-            order: state.vault.order(),
-            hlc: state.head.header().hlc,
-        };
         let outbox = self.outbox.get(&vault);
+        let current = match self.vaults.get(&vault) {
+            Some(state) => VaultMeta {
+                name: state.vault.name().to_owned(),
+                order: state.vault.order(),
+                hlc: state.head.header().hlc,
+            },
+            None => outbox
+                .and_then(|outbox| outbox.meta.as_ref().map(|delta| delta.local.clone()))
+                .ok_or(VaultError::NotFound)?,
+        };
+        let delete_vault = outbox.is_some_and(|outbox| outbox.delete_vault);
         let base = outbox
             .and_then(|outbox| outbox.meta.as_ref().map(|delta| delta.base.clone()))
             .unwrap_or_else(|| current.clone());
@@ -901,7 +907,7 @@ impl VaultStore {
             .map(|outbox| outbox.items.clone())
             .unwrap_or_default();
         let mut spawned = crate::envelope::random_id()?;
-        Ok(rebase(
+        let mut rebased = rebase(
             &items,
             snapshot,
             folders,
@@ -915,7 +921,11 @@ impl VaultStore {
                 spawned[15] = spawned[15].wrapping_add(1);
                 ItemId(spawned)
             },
-        ))
+        );
+        if delete_vault {
+            trash_surviving_entries(&mut rebased, unix_now());
+        }
+        Ok(rebased)
     }
 
     pub fn device_id(&self) -> DeviceId {
@@ -2199,7 +2209,7 @@ impl VaultStore {
                         put: None,
                     },
                 );
-                self.stage_delete(staged, *vault, *item);
+                self.stage_delete(staged, *vault, *item)?;
             }
         }
         Ok(())
@@ -2347,28 +2357,20 @@ impl VaultStore {
         let previous = self.staged_outbox(staged, vault).items.get(&item).cloned();
         let (base, local) = match previous {
             Some(slot) => {
+                let base = match slot.base {
+                    Some(base) => Some(base),
+                    None => self.landed_ancestor(vault, item, live_hint(&slot.local))?,
+                };
                 let live = match &slot.local {
                     Presence::Live(before) => stamp_edit(before, entry, version, hlc)?,
                     Presence::Deleted { .. } => {
                         live_from_entry(entry, version, FieldClock::at(hlc))?
                     }
                 };
-                (slot.base, Presence::Live(Box::new(live)))
+                (base, Presence::Live(Box::new(live)))
             }
             None => {
-                let base = self
-                    .vaults
-                    .get(&vault)
-                    .and_then(|state| {
-                        state.entries.get(&item).map(|sealed| {
-                            live_from_entry(
-                                &sealed.value,
-                                sealed.version,
-                                FieldClock::at(Hlc::at(0, self.device)),
-                            )
-                        })
-                    })
-                    .transpose()?;
+                let base = self.landed_ancestor(vault, item, None)?;
                 let local = match &base {
                     Some(before) => stamp_edit(before, entry, version, hlc)?,
                     None => live_from_entry(entry, version, FieldClock::at(hlc))?,
@@ -2382,7 +2384,12 @@ impl VaultStore {
         Ok(())
     }
 
-    fn stage_delete(&self, staged: &mut Staged, vault: VaultId, item: ItemId) {
+    fn stage_delete(
+        &self,
+        staged: &mut Staged,
+        vault: VaultId,
+        item: ItemId,
+    ) -> Result<(), VaultError> {
         let existing = self.staged_outbox(staged, vault).items.get(&item).cloned();
         let counter = existing
             .as_ref()
@@ -2403,19 +2410,11 @@ impl VaultStore {
             })
             .unwrap_or(0);
         let base = match existing {
-            Some(slot) => slot.base,
-            None => self
-                .vaults
-                .get(&vault)
-                .and_then(|state| state.entries.get(&item))
-                .and_then(|sealed| {
-                    live_from_entry(
-                        &sealed.value,
-                        sealed.version,
-                        FieldClock::at(Hlc::at(0, self.device)),
-                    )
-                    .ok()
-                }),
+            Some(slot) => match slot.base {
+                Some(base) => Some(base),
+                None => self.landed_ancestor(vault, item, live_hint(&slot.local))?,
+            },
+            None => self.landed_ancestor(vault, item, None)?,
         };
         self.staged_outbox(staged, vault).items.insert(
             item,
@@ -2424,6 +2423,51 @@ impl VaultStore {
                 local: Presence::Deleted { counter },
             },
         );
+        Ok(())
+    }
+
+    fn landed_ancestor(
+        &self,
+        vault: VaultId,
+        item: ItemId,
+        hint: Option<&LiveEntry>,
+    ) -> Result<Option<LiveEntry>, VaultError> {
+        let Some(sealed) = self
+            .vaults
+            .get(&vault)
+            .and_then(|state| state.entries.get(&item))
+        else {
+            return Ok(None);
+        };
+        let clock = match hint {
+            Some(hint) => {
+                let current = live_from_entry(&sealed.value, sealed.version, hint.clock)?;
+                if current.fields == hint.fields {
+                    hint.clock
+                } else {
+                    self.field_clock_from_commits(vault, item)?
+                }
+            }
+            None => self.field_clock_from_commits(vault, item)?,
+        };
+        Ok(Some(live_from_entry(&sealed.value, sealed.version, clock)?))
+    }
+
+    fn field_clock_from_commits(
+        &self,
+        vault: VaultId,
+        item: ItemId,
+    ) -> Result<FieldClock, VaultError> {
+        let mut written = None;
+        for bytes in db::commits(&self.connection, vault)? {
+            let commit = Commit::from_cbor(&bytes)?;
+            for change in &commit.header().changes {
+                if change.item == item && change.put.is_some() {
+                    written = Some(change.hlc);
+                }
+            }
+        }
+        written.map(FieldClock::at).ok_or(VaultError::NotFound)
     }
 
     fn persist_outbox(&self, connection: &Connection, staged: &Staged) -> Result<(), VaultError> {
@@ -2516,6 +2560,31 @@ impl VaultStore {
         for (vault, outbox) in staged.outbox {
             self.outbox.insert(vault, outbox);
         }
+    }
+}
+
+fn live_hint(local: &Presence) -> Option<&LiveEntry> {
+    match local {
+        Presence::Live(entry) => Some(entry),
+        Presence::Deleted { .. } => None,
+    }
+}
+
+fn trash_surviving_entries(rebased: &mut Rebased, now: u64) {
+    let mut ids = Vec::new();
+    let mut live = Vec::new();
+    for (id, presence) in &rebased.entries {
+        if let Presence::Live(entry) = presence {
+            ids.push(*id);
+            live.push((**entry).clone());
+        }
+    }
+    let (moved, flagged) = rerun_vault_delete(&live, now);
+    for (id, entry) in ids.into_iter().zip(moved) {
+        if let Some(kind) = flagged {
+            rebased.flags.push(MergeFlag { item: id, kind });
+        }
+        rebased.entries.insert(id, Presence::Live(Box::new(entry)));
     }
 }
 
@@ -3146,6 +3215,12 @@ mod tests {
         ));
         let stamped = newest_device_hlc(&store, vault);
         assert!(stamped > future);
+        let unchanged = store.vaults.get(&vault).unwrap().vault.clone();
+        store.apply(vec![Change::Vault(vault, unchanged)]).unwrap();
+        let copied = db::commits(&store.connection, vault).unwrap();
+        let copied = Commit::from_cbor(copied.last().unwrap()).unwrap();
+        assert!(copied.header().changes.is_empty());
+        assert!(copied.header().hlc < stamped);
         drop(store);
 
         let mut store = unlock_with_password(&fixture.path);
@@ -3226,6 +3301,192 @@ mod tests {
         ));
         assert_eq!(rebased.meta.name, "Renamed");
         assert_eq!(rebased.meta.order, 0);
+    }
+
+    #[test]
+    fn a_rename_after_create_keeps_its_name_against_the_committed_entry() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let vault = store.personal_vault();
+        let item = added(&mut store, vault);
+        let before = live_of(&store, vault, item);
+        assert!(store.outbox[&vault].items[&item].base.is_none());
+        store
+            .edit_entry(vault, item, EntryEdit::Name(Some("Local".to_owned())))
+            .unwrap();
+        let slot = &store.outbox[&vault].items[&item];
+        let base = slot.base.as_ref().expect("committed create");
+        assert_eq!(base.fields.name, before.fields.name);
+        assert_eq!(base.clock.name, before.clock.name);
+        assert_ne!(base.clock.name.ms(), 0);
+        let Presence::Live(local) = &slot.local else {
+            panic!("rename dropped the entry");
+        };
+        assert_eq!(local.fields.name.as_deref(), Some("Local"));
+        assert!(local.clock.name > base.clock.name);
+        let rebased = store
+            .rebase_outbox(
+                vault,
+                &BTreeMap::from([(item, Presence::Live(Box::new(before)))]),
+                &BTreeSet::new(),
+                &vault_meta(&store, vault),
+            )
+            .unwrap();
+        let Presence::Live(merged) = &rebased.entries[&item] else {
+            panic!("rename dropped");
+        };
+        assert_eq!(merged.fields.name.as_deref(), Some("Local"));
+    }
+
+    #[test]
+    fn a_delete_after_create_stays_deleted_against_the_committed_entry() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let vault = store.personal_vault();
+        let item = added(&mut store, vault);
+        let before = live_of(&store, vault, item);
+        store.trash_entry(vault, item).unwrap();
+        store.delete_forever(vault, item).unwrap();
+        let slot = &store.outbox[&vault].items[&item];
+        assert!(slot.base.is_some());
+        assert!(matches!(slot.local, Presence::Deleted { .. }));
+        let rebased = store
+            .rebase_outbox(
+                vault,
+                &BTreeMap::from([(item, Presence::Live(Box::new(before)))]),
+                &BTreeSet::new(),
+                &vault_meta(&store, vault),
+            )
+            .unwrap();
+        assert!(matches!(
+            rebased.entries.get(&item),
+            Some(Presence::Deleted { .. })
+        ));
+        assert!(
+            !rebased
+                .flags
+                .iter()
+                .any(|flag| flag.kind == crate::merge::FlagKind::Revived)
+        );
+    }
+
+    #[test]
+    fn a_vault_base_uses_the_commit_clock_and_does_not_revive_on_an_older_remote() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let vault = store.personal_vault();
+        let item = added(&mut store, vault);
+        let written = put_hlc(&store, vault, item);
+        assert!(written.ms() > 1_700_000_000_000);
+        store.outbox.get_mut(&vault).unwrap().items.remove(&item);
+        store.trash_entry(vault, item).unwrap();
+        let base = store.outbox[&vault].items[&item]
+            .base
+            .clone()
+            .expect("vault ancestor");
+        assert_eq!(base.clock.name, written);
+        assert_eq!(base.clock.account, written);
+        assert_eq!(base.clock.secret, written);
+        assert_eq!(base.clock.issuer, written);
+        store.delete_forever(vault, item).unwrap();
+        let mut remote = base.clone();
+        remote.clock = FieldClock::at(Hlc::at(1_700_000_000_000, DeviceId([0x44; crate::ID_LEN])));
+        let rebased = store
+            .rebase_outbox(
+                vault,
+                &BTreeMap::from([(item, Presence::Live(Box::new(remote)))]),
+                &BTreeSet::new(),
+                &vault_meta(&store, vault),
+            )
+            .unwrap();
+        assert!(matches!(
+            rebased.entries.get(&item),
+            Some(Presence::Deleted { .. })
+        ));
+        assert!(
+            !rebased
+                .flags
+                .iter()
+                .any(|flag| flag.kind == crate::merge::FlagKind::Revived)
+        );
+    }
+
+    #[test]
+    fn rebase_trashes_entries_added_after_a_vault_delete() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let client = store.create_vault("Calder").unwrap();
+        store.delete_vault(client, true).unwrap();
+        assert!(store.outbox.get(&client).unwrap().delete_vault);
+        let entry = Entry::new(
+            otp("otpauth://totp/GitHub:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub"),
+            10,
+        );
+        let live = live_from_entry(&entry, 1, FieldClock::at(Hlc::at(50, store.device))).unwrap();
+        let item = ItemId([0xab; crate::ID_LEN]);
+        let remote = VaultMeta {
+            name: "Calder".to_owned(),
+            order: 1,
+            hlc: Hlc::at(50, store.device),
+        };
+        let rebased = store
+            .rebase_outbox(
+                client,
+                &BTreeMap::from([(item, Presence::Live(Box::new(live)))]),
+                &BTreeSet::new(),
+                &remote,
+            )
+            .unwrap();
+        let Presence::Live(merged) = &rebased.entries[&item] else {
+            panic!("added entry missing");
+        };
+        assert!(merged.fields.trashed.is_some());
+        assert_eq!(merged.fields.folder, None);
+        assert!(rebased.flags.iter().any(|flag| {
+            flag.item == item && flag.kind == crate::merge::FlagKind::VaultEntriesMoved
+        }));
+    }
+
+    fn added(store: &mut VaultStore, vault: VaultId) -> ItemId {
+        let AddOutcome::Added(item) = store
+            .add_entry(
+                vault,
+                otp("otpauth://totp/GitHub:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub"),
+                false,
+            )
+            .unwrap()
+        else {
+            panic!("entry was not added");
+        };
+        item
+    }
+
+    fn live_of(store: &VaultStore, vault: VaultId, item: ItemId) -> LiveEntry {
+        match &store.outbox[&vault].items[&item].local {
+            Presence::Live(entry) => (**entry).clone(),
+            Presence::Deleted { .. } => panic!("entry was deleted"),
+        }
+    }
+
+    fn vault_meta(store: &VaultStore, vault: VaultId) -> VaultMeta {
+        let state = &store.vaults[&vault];
+        VaultMeta {
+            name: state.vault.name().to_owned(),
+            order: state.vault.order(),
+            hlc: state.head.header().hlc,
+        }
+    }
+
+    fn put_hlc(store: &VaultStore, vault: VaultId, item: ItemId) -> Hlc {
+        db::commits(&store.connection, vault)
+            .unwrap()
+            .iter()
+            .map(|bytes| Commit::from_cbor(bytes).unwrap())
+            .flat_map(|commit| commit.header().changes.clone())
+            .filter(|change| change.item == item && change.put.is_some())
+            .map(|change| change.hlc)
+            .next_back()
+            .unwrap()
     }
 
     fn otp(uri: &str) -> OtpUri {
