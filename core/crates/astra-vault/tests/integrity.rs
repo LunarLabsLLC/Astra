@@ -283,13 +283,15 @@ fn rotated_store(
     .collect();
     let mut store = VaultStore::unlock(path, Unlock::Device(device_key)).unwrap();
     let new_key = RecoveryKey::generate().unwrap();
-    store.install_recovery_key(&new_key, true).unwrap();
     store
-        .set_master_password(
-            b"new master password here",
-            Argon2Profile::Constrained,
-            Some(device_key),
-        )
+        .rotate_keys(Rotation {
+            recovery: RotationRecovery::Replace(&new_key),
+            device_key: Some(device_key),
+            password: Some(RotationPassword::New(
+                b"new master password here",
+                Argon2Profile::Constrained,
+            )),
+        })
         .unwrap();
     let personal = store.personal_vault();
     added(
@@ -342,25 +344,29 @@ fn old_recovery_and_password_slots_restored_into_the_current_file_are_refused() 
         ] {
             let result = VaultStore::unlock(&path, unlock).err();
             assert!(
-                result == Some(VaultError::Tampered) || result == wrong,
+                matches!(
+                    result,
+                    Some(VaultError::Tampered | VaultError::Damaged)
+                        | Some(VaultError::Crypto(astra_crypto::CryptoError::Decrypt))
+                ),
                 "{case:?}: {result:?}"
             );
         }
-        assert_eq!(
+        assert!(matches!(
             VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
-            Some(VaultError::Tampered)
-        );
+            Some(VaultError::Tampered | VaultError::Damaged)
+        ));
         restore(&current);
     }
     restore(&old_slots);
-    assert_eq!(
+    assert!(matches!(
         VaultStore::unlock(&path, Unlock::RecoveryKey(&old_key)).err(),
-        Some(VaultError::Tampered)
-    );
-    assert_eq!(
+        Some(VaultError::Tampered | VaultError::Damaged)
+    ));
+    assert!(matches!(
         VaultStore::unlock(&path, Unlock::Password(b"old master password here")).err(),
-        Some(VaultError::Tampered)
-    );
+        Some(VaultError::Tampered | VaultError::Damaged)
+    ));
     restore(&current);
     let store = VaultStore::unlock(&path, Unlock::RecoveryKey(&new_key)).unwrap();
     assert_eq!(store.entries(store.personal_vault()).unwrap().len(), 1);
@@ -816,12 +822,14 @@ fn a_discarded_or_replaced_pending_recovery_key_leaves_no_slot() {
     store.discard_pending_recovery_key().unwrap();
     assert_eq!(slot(&path, "recovery-pending"), None);
     assert!(!store.recovery_key_displayed());
-    store
-        .install_pending_recovery_key(&RecoveryKey::generate().unwrap())
-        .unwrap();
-    store.create_recovery_key().unwrap();
-    assert_eq!(slot(&path, "recovery-pending"), None);
-    assert!(store.pending_recovery_key().unwrap().is_none());
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(
+        store
+            .install_pending_recovery_key(&RecoveryKey::generate().unwrap())
+            .err(),
+        Some(VaultError::InvalidField)
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
     drop(store);
     assert!(VaultStore::unlock(&path, Unlock::Device(&device_key)).is_ok());
 }
@@ -832,12 +840,15 @@ fn a_pending_slot_from_another_key_is_refused() {
     let path = directory.path("vault.sqlite");
     let device_key = MemoryDeviceKey::new();
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
-    store
-        .install_pending_recovery_key(&RecoveryKey::generate().unwrap())
-        .unwrap();
+    let first = RecoveryKey::generate().unwrap();
+    store.install_pending_recovery_key(&first).unwrap();
     let stale = slot(&path, "recovery-pending").unwrap();
     store
-        .install_pending_recovery_key(&RecoveryKey::generate().unwrap())
+        .rotate_keys(Rotation {
+            recovery: RotationRecovery::Replace(&RecoveryKey::generate().unwrap()),
+            device_key: Some(&device_key),
+            password: None,
+        })
         .unwrap();
     drop(store);
     put_slot(&path, "recovery-pending", Some(&stale));

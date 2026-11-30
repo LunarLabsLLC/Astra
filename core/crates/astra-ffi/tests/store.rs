@@ -2316,3 +2316,97 @@ fn a_rotation_that_drops_the_master_password_reports_it() {
     assert!(store.master_password_needs_reentry().unwrap());
     assert!(!store.unlock_methods().unwrap().password);
 }
+
+#[test]
+fn revoking_a_device_refuses_a_weak_or_unreported_credential() {
+    let unknown = "00".repeat(16);
+    for level in [
+        ProtectionLevel::Software,
+        ProtectionLevel::Keyring,
+        ProtectionLevel::Keychain,
+    ] {
+        let directory = TempDir::new();
+        let store = directory.store("vault.sqlite");
+        let key = TestKey::new(Ok(ProtectionLevel::Tee));
+        create(&store, new_device(&key));
+        let weak = TestKey::new(Ok(level));
+        assert_eq!(
+            store
+                .revoke_device(unknown.clone(), device(&weak), None, None, None)
+                .err(),
+            Some(AstraError::CredentialTooWeak)
+        );
+    }
+    let directory = TempDir::new();
+    let store = directory.store("password.sqlite");
+    store
+        .create(NewProtection::Password {
+            password: b"correct horse battery".to_vec().into(),
+            profile: PasswordProfile::Constrained,
+        })
+        .unwrap();
+    assert_eq!(store.sync_ready().err(), None);
+    for level in [
+        ProtectionLevel::Software,
+        ProtectionLevel::Keyring,
+        ProtectionLevel::Keychain,
+        ProtectionLevel::Tee,
+    ] {
+        assert_eq!(
+            store
+                .revoke_device(
+                    unknown.clone(),
+                    device(&TestKey::new(Ok(level))),
+                    None,
+                    None,
+                    None,
+                )
+                .err(),
+            Some(AstraError::CredentialTooWeak)
+        );
+    }
+    assert_eq!(
+        store
+            .revoke_device(
+                unknown.clone(),
+                Credential::Password {
+                    password: b"correct horse battery".to_vec().into(),
+                },
+                None,
+                Some(b"correct horse battery".to_vec().into()),
+                None,
+            )
+            .err(),
+        Some(AstraError::NotFound)
+    );
+    let directory = TempDir::new();
+    let store = directory.store("hardware.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let recovery_key = create(&store, new_device(&key));
+    assert_eq!(
+        store
+            .revoke_device(
+                unknown.clone(),
+                device(&key),
+                Some(wrapping(&key)),
+                None,
+                None
+            )
+            .err(),
+        Some(AstraError::NotFound)
+    );
+    assert_eq!(
+        store
+            .revoke_device(
+                unknown,
+                Credential::RecoveryKey {
+                    recovery_key: recovery_key.grouped().into_bytes().into(),
+                },
+                Some(wrapping(&key)),
+                None,
+                Some(recovery_key.grouped().into_bytes().into()),
+            )
+            .err(),
+        Some(AstraError::NotFound)
+    );
+}

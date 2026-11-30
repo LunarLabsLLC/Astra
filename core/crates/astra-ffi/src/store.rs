@@ -242,6 +242,57 @@ impl AstraStore {
         self.with(|session| Ok(session.store.master_password_needs_reentry()))
     }
 
+    pub fn sync_ready(&self) -> Result<(), AstraError> {
+        self.with(|session| Ok(session.store.sync_ready()?))
+    }
+
+    pub fn revoke_device(
+        &self,
+        device_id: String,
+        credential: Credential,
+        key: Option<DeviceKey>,
+        password: Option<SecretBytes>,
+        recovery_key: Option<SecretBytes>,
+    ) -> Result<(), AstraError> {
+        let device = id(&device_id).map(astra_vault::DeviceId)?;
+        self.with_released_write(|session| {
+            require_hardware(session, &credential)?;
+            let entered = recovery_key.as_ref().map(recovery).transpose()?;
+            let platform = key.as_ref().map(PlatformKey::new);
+            let extra = platform
+                .as_ref()
+                .map(|platform| platform as &dyn DeviceWrappingKey);
+            with_credential(credential, |unlock| {
+                let (device_key, typed) = match &unlock {
+                    Unlock::Device(key) => (Some(*key), None),
+                    Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
+                    Unlock::Password(_) => (extra, None),
+                };
+                session.store.revoke_device(
+                    device,
+                    unlock,
+                    Rotation {
+                        recovery: match typed.or(entered.as_ref()) {
+                            Some(recovery_key) => RotationRecovery::Entered(recovery_key),
+                            None => RotationRecovery::None,
+                        },
+                        device_key,
+                        password: password
+                            .as_ref()
+                            .map(|password| RotationPassword::Current(password.bytes())),
+                    },
+                )
+            })
+            .map(|_| ())
+            .map_err(
+                |error| match platform.as_ref().and_then(PlatformKey::failure) {
+                    Some(reason) => AstraError::DeviceKey { reason },
+                    None => error,
+                },
+            )
+        })
+    }
+
     pub fn resume_rotation(
         &self,
         key: Option<DeviceKey>,

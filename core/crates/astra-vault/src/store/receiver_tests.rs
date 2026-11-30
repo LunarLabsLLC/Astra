@@ -200,15 +200,14 @@ fn a_resumed_rotation_refuses_a_skipped_recovery_key() {
             password: Some(RotationPassword::Current(PASSWORD)),
         },
         None,
+        None,
         |stage| match stage {
             Stage::Prepared => Err(VaultError::Storage),
             Stage::Written => Ok(()),
         },
     );
     assert_eq!(interrupted.err(), Some(VaultError::Storage));
-    store
-        .install_recovery_key(&RecoveryKey::generate().unwrap(), false)
-        .unwrap();
+    store.hold_recovery_unconfirmed(&confirmed).unwrap();
     assert_eq!(
         store
             .resume_rotation(None, Some(RotationPassword::Current(PASSWORD)))
@@ -294,8 +293,18 @@ fn a_rotation_seals_the_new_user_key_to_every_other_active_device() {
     assert_eq!(blobs.len(), 1);
     assert_eq!(Some(&sha256(&blobs[0])), sealed.get(&other));
     let recipient = SealingKey::from_seed(&seed).unwrap();
-    let (device, opened) = open_rotation_blob(&recipient, &blobs[0]).unwrap();
-    assert_eq!(device, other);
+    let opened = open_rotation_blob(
+        &recipient,
+        &blobs[0],
+        &super::rotation::ExpectedRotationBlob {
+            account: store.registry.account(),
+            epoch: store.epoch(),
+            device: other,
+            blob_hash: sha256(&blobs[0]),
+            user_key_id: store.user_key.user_key_id(),
+        },
+    )
+    .unwrap();
     assert_eq!(opened.user_key_id(), store.user_key.user_key_id());
     drop(store);
     assert!(VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).is_ok());
