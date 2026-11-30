@@ -84,7 +84,7 @@ impl AstraStore {
     }
 
     pub fn create(&self, protection: NewProtection) -> Result<(), AstraError> {
-        self.create_with(protection, |store, recovery_key| {
+        self.create_with(protection, true, |store, recovery_key| {
             store.install_recovery_key(recovery_key, false)
         })
     }
@@ -93,7 +93,7 @@ impl AstraStore {
         &self,
         protection: NewProtection,
     ) -> Result<(), AstraError> {
-        self.create_with(protection, |store, recovery_key| {
+        self.create_with(protection, false, |store, recovery_key| {
             store.install_pending_recovery_key(recovery_key)
         })
     }
@@ -904,6 +904,7 @@ impl AstraStore {
     fn create_with(
         &self,
         protection: NewProtection,
+        show_once: bool,
         install: impl FnOnce(&mut VaultStore, &RecoveryKey) -> Result<(), VaultError>,
     ) -> Result<(), AstraError> {
         self.open_with(true, || {
@@ -929,7 +930,9 @@ impl AstraStore {
             }
             let store = created.0.take().ok_or(AstraError::Internal)?;
             let mut session = Session::new(store, protection);
-            session.new_recovery_key = Some(recovery_key);
+            if show_once {
+                session.new_recovery_key = Some(recovery_key);
+            }
             Ok(session)
         })
     }
@@ -1186,7 +1189,7 @@ mod tests {
         };
         assert_eq!(
             store
-                .create_with(protection(), |_, _| Err(VaultError::Storage))
+                .create_with(protection(), true, |_, _| Err(VaultError::Storage))
                 .err(),
             Some(AstraError::Storage)
         );
@@ -1212,6 +1215,7 @@ mod tests {
                     password: b"correct horse battery".to_vec().into(),
                     profile: PasswordProfile::Constrained,
                 },
+                true,
                 |_, _| panic!("injected"),
             )
         }));

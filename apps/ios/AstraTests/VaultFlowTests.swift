@@ -133,6 +133,26 @@ final class VaultFlowTests: XCTestCase {
         XCTAssertNil(try store.pendingNewRecoveryKey())
     }
 
+    @MainActor
+    func testAFailedDeviceKeySaveRemovesTheNewVaultSoCreatingCanBeRetried() async throws {
+        let blocker = directory.appendingPathComponent("device-key.json", isDirectory: true)
+        try FileManager.default.createDirectory(at: blocker.appendingPathComponent("held"), withIntermediateDirectories: true)
+        let model = AppModel(directory: directory)
+        do {
+            try await model.createVault(method: .biometry)
+            XCTFail("created without saving the device key")
+        } catch {}
+        XCTAssertFalse(model.store.exists())
+        XCTAssertTrue(model.store.isLocked())
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasPrefix("vault.sqlite") }, [])
+        try FileManager.default.removeItem(at: blocker)
+        try await model.createVault(method: .biometry)
+        XCTAssertTrue(model.store.exists())
+        XCTAssertNotNil(model.pendingRecoveryKey())
+        model.store.lock()
+        try model.keys.delete()
+    }
+
     func testTheSimulatorNeverGetsTheSecureEnclaveLabel() throws {
         #if targetEnvironment(simulator)
         XCTAssertFalse(DeviceKeys.secureEnclaveUsable)

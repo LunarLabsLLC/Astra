@@ -125,6 +125,7 @@ enum Messages {
     static let noRecoveryKeyWayBack = "Without your Recovery Key, Astra can't open this vault. Scala Studios can't either."
     static let noSecretWayBack = "Without your master password or your Recovery Key, Astra can't open this vault. Scala Studios can't either."
     static let passwordChanged = "Master password changed. The old one no longer opens Astra. Your Recovery Key stays the same."
+    static let recoveryKeyNotShown = "Astra can't keep it out of screenshots on this iPhone, so it isn't shown. Use Copy or Save as a file."
     static let passwordNotChanged = "Your master password wasn't changed. To set a new one, lock Astra and use your Recovery Key again."
 
     static func added(_ service: String, to place: String) -> String {

@@ -42,6 +42,7 @@ final class AppModel: ObservableObject {
 
     let store: AstraStore
     let keys: DeviceKeys
+    private let vaultURL: URL
     private var lastActivity = Date()
     private var scene: ScenePhase = .active
     private var shownCounterCodes: [String: String] = [:]
@@ -71,9 +72,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    init() {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let directory = support.appendingPathComponent("Vault", isDirectory: true)
+    init(directory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Vault", isDirectory: true)) {
         let keys = DeviceKeys(recordURL: directory.appendingPathComponent("device-key.json"), service: "gg.scala.astra.device")
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-astra-reset") {
@@ -84,7 +83,9 @@ final class AppModel: ObservableObject {
         }
         #endif
         Self.prepare(directory)
-        let store = AstraStore(path: directory.appendingPathComponent("vault.sqlite").path)
+        let vaultURL = directory.appendingPathComponent("vault.sqlite")
+        let store = AstraStore(path: vaultURL.path)
+        self.vaultURL = vaultURL
         self.keys = keys
         self.store = store
         lockDelay = UserDefaults.standard.object(forKey: "lockDelay") as? Int ?? LockDelay.standard
@@ -174,15 +175,29 @@ final class AppModel: ObservableObject {
         let key = staged.key
         do {
             try await Task.detached { try store.createWithPendingRecoveryKey(protection: .device(key: key)) }.value
-            try keys.commit(staged)
         } catch {
             keys.discard(staged)
             store.lock()
             throw error
         }
+        do {
+            try keys.commit(staged)
+        } catch {
+            keys.discard(staged)
+            store.lock()
+            removeVaultFiles()
+            throw error
+        }
         vaultCreated = true
+        lastActivity = Date()
         refreshMethods()
         if scene == .background { lockCreation() }
+    }
+
+    private func removeVaultFiles() {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            try? FileManager.default.removeItem(atPath: vaultURL.path + suffix)
+        }
     }
 
     func setFirstPassword(_ password: Data) async throws {
@@ -250,6 +265,9 @@ final class AppModel: ObservableObject {
         } catch AstraError.WrongCredential, AstraError.NotEnrolled {
             phase = .keyMissing
             return nil
+        } catch AstraError.Locked {
+            phase = .locked
+            return nil
         } catch {
             phase = .unlockFailed
             return nil
@@ -289,6 +307,8 @@ final class AppModel: ObservableObject {
             return Messages.wrongPassword
         } catch AstraError.RecoveryKeyMistyped, AstraError.InvalidInput {
             return Messages.mistypedRecoveryKey
+        } catch AstraError.Locked {
+            return nil
         } catch {
             return Messages.unlockFailed
         }
@@ -339,6 +359,7 @@ final class AppModel: ObservableObject {
     func setNewPassword(_ password: Data) async -> Bool {
         guard let recovery = recoveryCredential, recovery.until > Date() else {
             endPasswordReplacement()
+            show(Messages.passwordNotChanged, failure: true)
             return false
         }
         recoveryCredential = nil
@@ -367,6 +388,7 @@ final class AppModel: ObservableObject {
             return true
         } catch {
             setNewPasswordAfterRecovery = false
+            show(Messages.passwordNotChanged, failure: true)
             return false
         }
     }
@@ -412,6 +434,7 @@ final class AppModel: ObservableObject {
                 clearSession()
             }
         default:
+            store.lock()
             clearSession()
         }
     }
@@ -428,7 +451,7 @@ final class AppModel: ObservableObject {
             clearSession()
             phase = .locked
         }
-        if phase == .open || phase == .recoveryKey, LockDelay.expired(lastActivity: lastActivity, now: now, delay: lockDelay) {
+        if phase == .open || phase == .recoveryKey || (phase == .creating && vaultCreated), LockDelay.expired(lastActivity: lastActivity, now: now, delay: lockDelay) {
             lock()
         }
     }

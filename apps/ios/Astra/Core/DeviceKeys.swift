@@ -131,7 +131,7 @@ struct DeviceKeys {
     func commit(_ staged: StagedDeviceKey) throws {
         let previous = record
         try save(staged.record)
-        if let previous, previous.kind == .keychain, previous.account != staged.record.account {
+        if let previous, previous.kind == .keychain, (previous.account ?? Self.legacyAccount) != staged.record.account {
             SecItemDelete(query(account: previous.account ?? Self.legacyAccount) as CFDictionary)
         }
     }
