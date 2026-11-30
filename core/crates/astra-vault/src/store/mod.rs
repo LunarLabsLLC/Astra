@@ -236,6 +236,8 @@ impl VaultStore {
             encryption,
         } = identity;
         let (connection, file) = db::create(path)?;
+        let server = registry.server().to_owned();
+        let receipt_key = registry.receipt_key();
         let mut vault_store = Self {
             connection,
             user_key,
@@ -253,6 +255,8 @@ impl VaultStore {
                 slots: BTreeMap::new(),
                 stale: BTreeSet::new(),
                 password_reentry: false,
+                server,
+                receipt_key,
             },
             registry,
             pending,
@@ -1690,6 +1694,21 @@ impl VaultStore {
             .collect()
     }
 
+    pub fn pin_server(&mut self, url: &str, receipt_key: VerifyingKey) -> Result<(), VaultError> {
+        let entry = {
+            let mut registry = self.registry.clone();
+            registry.append(
+                EntryKind::Server {
+                    url: url.to_owned(),
+                    receipt_key,
+                },
+                Signer::Device(self.device),
+                &[&self.signer],
+            )?
+        };
+        self.apply(vec![Change::Registry(entry)])
+    }
+
     pub(crate) fn apply(&mut self, changes: Vec<Change>) -> Result<(), VaultError> {
         if changes.is_empty() {
             return Ok(());
@@ -1777,6 +1796,7 @@ impl VaultStore {
         account.generation = next_position(account.generation)?;
         account.registry = registry.head();
         account.epoch = registry.epoch();
+        account.adopt_server(&registry);
         for vault in &deleted {
             account.vaults.remove(vault);
         }
@@ -2305,7 +2325,11 @@ fn final_counters(
 }
 
 fn check_account(registry: &Registry, account: &AccountState) -> Result<(), VaultError> {
-    if registry.account() != account.account || registry.epoch() != account.epoch {
+    if registry.account() != account.account
+        || registry.epoch() != account.epoch
+        || registry.server() != account.server
+        || registry.receipt_key() != account.receipt_key
+    {
         return Err(VaultError::Tampered);
     }
     match registry.head().0.cmp(&account.registry.0) {
@@ -2640,6 +2664,41 @@ mod tests {
             crate::registry::LOCAL_SERVER
         )));
         assert!(!recovery_hold_ended(&registry("https://sync.scala.gg")));
+    }
+
+    #[test]
+    fn pinning_a_server_keeps_the_chain_and_ends_the_local_hold() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let account = store.account.account;
+        let head = store.registry.head();
+        let key = SigningKey::from_seed(SymmetricKey::from_bytes([0x71; astra_crypto::KEY_LEN]))
+            .verifying_key();
+        let url = "https://sync.scala.gg/astra";
+        store.pin_server(url, key).unwrap();
+        assert_eq!(store.account.account, account);
+        assert!(store.registry.head().0 > head.0);
+        assert_eq!(store.registry.server(), url);
+        assert_eq!(store.registry.receipt_key(), Some(key));
+        assert_eq!(store.account.server, url);
+        assert_eq!(store.account.receipt_key, Some(key));
+        assert!(!recovery_hold_ended(&store.registry));
+        let mut local = store.account.clone();
+        local.server = crate::registry::LOCAL_SERVER.to_owned();
+        local.receipt_key = None;
+        assert_eq!(
+            check_account(&store.registry, &local).err(),
+            Some(VaultError::Tampered)
+        );
+        assert_eq!(
+            store.pin_server("https://other.example/astra", key).err(),
+            Some(VaultError::InvalidField)
+        );
+        drop(store);
+        let store = unlock_with_password(&fixture.path);
+        assert_eq!(store.registry.server(), url);
+        assert_eq!(store.account.receipt_key, Some(key));
+        assert_eq!(check_account(&store.registry, &store.account), Ok(()));
     }
 
     fn password() -> Protection<'static> {

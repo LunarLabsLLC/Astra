@@ -194,6 +194,10 @@ def check_registry():
             "recovery_blob_hash": bytes([0xBE] * 32),
         }),
         ("vault-add at epoch 1", "vault-add", device(fourth), {"vault": bytes([0xA3] * 16), "kind": "personal"}),
+        ("server pin", "server", device(fourth), {
+            "url": "https://sync.scala.gg/astra",
+            "receipt_key": unhex(keys["receipt"]["public_hex"]),
+        }),
     ]
     cosigned = {
         "genesis with a recovery key",
@@ -436,8 +440,41 @@ def check_plans():
             canonical(f"pending epoch failure: {failure['name']}", unhex(failure["plan_hex"]))
 
 
+def check_receipts():
+    vectors = load("receipt.json")
+    vaults = [
+        {
+            "seq": vault["seq"],
+            "hash": unhex(vault["hash_hex"]),
+            "vault": unhex(vault["vault_hex"]),
+            "counter": vault["counter"],
+        }
+        for vault in vectors["vaults"]
+    ]
+    body = encode({
+        "jti": unhex(vectors["jti_hex"]),
+        "time": vectors["time"],
+        "device": unhex(vectors["device_hex"]),
+        "server": vectors["server"],
+        "vaults": vaults,
+        "account": unhex(vectors["account_hex"]),
+        "registry": {
+            "seq": vectors["registry"]["seq"],
+            "hash": unhex(vectors["registry"]["hash_hex"]),
+        },
+    })
+    expect("receipt: body", body, unhex(vectors["body_hex"]))
+    signed = encode({"sig": unhex(vectors["signature_hex"]), "body": body})
+    expect("receipt: envelope", signed, unhex(vectors["receipt_hex"]))
+    canonical("receipt: canonical envelope", unhex(vectors["receipt_hex"]))
+    canonical("receipt: canonical body", unhex(vectors["body_hex"]))
+    for failure in vectors["failures"]:
+        canonical(f"receipt failure: {failure['name']}", unhex(failure["receipt_hex"]))
+
+
 def main():
     check_registry()
+    check_receipts()
     check_rotation_blob()
     check_device_slots()
     check_password_identity()
@@ -451,7 +488,7 @@ def main():
         print(f"mismatch: {failure}", file=sys.stderr)
     if failures:
         sys.exit(1)
-    print("registry, device-slot, password-identity, commit, key-wrap, subkey, restored-id, recovery-blob, rotation-blob and pending-epoch vectors match the independent checks")
+    print("registry, receipt, device-slot, password-identity, commit, key-wrap, subkey, restored-id, recovery-blob, rotation-blob and pending-epoch vectors match the independent checks")
 
 
 if __name__ == "__main__":

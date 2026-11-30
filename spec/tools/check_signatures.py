@@ -62,6 +62,8 @@ def check_registry():
     expect("registry: uek public key", raw(uek.public_key()).hex() == keys["uek"]["public_hex"])
     ask = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["ask"]["seed_hex"]))
     expect("registry: ask public key", raw(ask.public_key()).hex() == keys["ask"]["public_hex"])
+    receipt = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["receipt"]["seed_hex"]))
+    expect("registry: receipt public key", raw(receipt.public_key()).hex() == keys["receipt"]["public_hex"])
     for entry in vectors["entries"]:
         body = bytes.fromhex(entry["body_hex"])
         expect(f"registry: {entry['name']}: hash", hashlib.sha256(body).hexdigest() == entry["hash_hex"])
@@ -76,6 +78,24 @@ def check_registry():
         expect(f"registry: {entry['name']}: signature count", len(signatures) == len(signers))
         for public, signature in zip(signers, signatures):
             expect(f"registry: {entry['name']}: signature", verifies(public, signature, b"astra/v1/registry-entry" + body))
+
+
+def check_receipts():
+    vectors = json.loads((VECTORS / "receipt.json").read_text())
+    signing = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(vectors["receipt_seed_hex"]))
+    public = raw(signing.public_key())
+    expect("receipt public key", public.hex() == vectors["receipt_public_hex"])
+    body = bytes.fromhex(vectors["body_hex"])
+    expect(
+        "receipt signature",
+        verifies(public, bytes.fromhex(vectors["signature_hex"]), b"astra/v1/server-receipt" + body),
+    )
+    other = next(failure for failure in vectors["failures"] if failure["name"] == "signed by another key")
+    opened = decode(bytes.fromhex(other["receipt_hex"]))
+    expect(
+        "receipt signed by another key",
+        not verifies(public, opened["sig"], b"astra/v1/server-receipt" + opened["body"]),
+    )
 
 
 def check_commits():
@@ -139,6 +159,7 @@ def hpke_open(seal, vectors):
 
 
 check_registry()
+check_receipts()
 check_commits()
 check_recovery_blob()
 check_rotation_blob()
@@ -146,4 +167,4 @@ for failure in failures:
     print(f"mismatch: {failure}", file=sys.stderr)
 if failures:
     sys.exit(1)
-print("registry and commit signatures, public keys and the HPKE recovery and rotation blobs verify with the cryptography package")
+print("registry, receipt and commit signatures, public keys and the HPKE recovery and rotation blobs verify with the cryptography package")

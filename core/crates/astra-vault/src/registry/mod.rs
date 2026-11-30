@@ -114,6 +114,10 @@ pub(crate) enum EntryKind {
     VaultDelete {
         vault: VaultId,
     },
+    Server {
+        url: String,
+        receipt_key: VerifyingKey,
+    },
 }
 
 impl EntryKind {
@@ -128,6 +132,7 @@ impl EntryKind {
             Self::Epoch { .. } => "epoch",
             Self::VaultAdd { .. } => "vault-add",
             Self::VaultDelete { .. } => "vault-delete",
+            Self::Server { .. } => "server",
         }
     }
 
@@ -201,6 +206,10 @@ impl EntryKind {
                 wire.kind = Some(kind.name().to_owned());
             }
             Self::VaultDelete { vault } => wire.vault = Some(ByteArray::new(vault.0)),
+            Self::Server { url, receipt_key } => {
+                wire.url = Some(url.clone());
+                wire.receipt_key = Some(ByteArray::new(receipt_key.to_bytes()));
+            }
         }
         wire
     }
@@ -276,6 +285,12 @@ impl EntryKind {
             },
             "vault-delete" => Self::VaultDelete {
                 vault: VaultId(id(&wire.vault)?),
+            },
+            "server" => Self::Server {
+                url: wire.url.clone().ok_or(VaultError::Malformed)?,
+                receipt_key: VerifyingKey::from_bytes(
+                    &wire.receipt_key.ok_or(VaultError::Malformed)?.into_array(),
+                )?,
             },
             _ => return Err(VaultError::UnsupportedVersion),
         };
@@ -406,6 +421,7 @@ pub(crate) struct Registry {
     over_cap: bool,
     account: AccountId,
     server: String,
+    receipt_key: Option<VerifyingKey>,
     epoch: u64,
     personal: VaultId,
     hashes: Vec<Hash>,
@@ -483,6 +499,7 @@ impl Registry {
             over_cap: false,
             account: entry.account,
             server: server.clone(),
+            receipt_key: None,
             epoch: 0,
             personal: *personal,
             hashes: vec![entry.hash()],
@@ -680,7 +697,9 @@ impl Registry {
                 encryption,
                 via,
             } => {
-                if self.devices.contains_key(device) || (*via == Via::Recovery && !self.is_local())
+                if self.devices.contains_key(device)
+                    || (*via == Via::Recovery && !self.is_local())
+                    || (*via == Via::Pairing && self.receipt_key.is_some())
                 {
                     return Err(VaultError::InvalidField);
                 }
@@ -760,6 +779,14 @@ impl Registry {
                 }
                 self.retired.insert(*vault);
             }
+            EntryKind::Server { url, receipt_key } => {
+                if self.server != LOCAL_SERVER || self.receipt_key.is_some() {
+                    return Err(VaultError::InvalidField);
+                }
+                server_url(url)?;
+                self.server = url.clone();
+                self.receipt_key = Some(*receipt_key);
+            }
         }
         Ok(())
     }
@@ -792,6 +819,14 @@ impl Registry {
 
     pub(crate) fn account(&self) -> AccountId {
         self.account
+    }
+
+    pub(crate) fn server(&self) -> &str {
+        &self.server
+    }
+
+    pub(crate) fn receipt_key(&self) -> Option<VerifyingKey> {
+        self.receipt_key
     }
 
     pub(crate) fn is_local(&self) -> bool {
@@ -888,6 +923,34 @@ impl Registry {
 
 fn signed_message(body: &[u8]) -> Vec<u8> {
     [ENTRY_SIGNATURE_LABEL, body].concat()
+}
+
+pub(crate) fn server_url(url: &str) -> Result<(), VaultError> {
+    const MAX_SERVER_URL: usize = 2048;
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or(VaultError::InvalidField)?;
+    if rest.is_empty()
+        || url.len() > MAX_SERVER_URL
+        || rest.contains(['@', '#', '?', ' '])
+        || rest.chars().any(char::is_control)
+    {
+        return Err(VaultError::InvalidField);
+    }
+    let authority = rest
+        .split('/')
+        .next()
+        .filter(|part| !part.is_empty())
+        .ok_or(VaultError::InvalidField)?;
+    if let Some(inner) = authority.strip_prefix('[') {
+        let (host, after) = inner.split_once(']').ok_or(VaultError::InvalidField)?;
+        if host.is_empty() || !(after.is_empty() || after.starts_with(':')) {
+            return Err(VaultError::InvalidField);
+        }
+    } else if authority.split(':').next().is_none_or(str::is_empty) {
+        return Err(VaultError::InvalidField);
+    }
+    Ok(())
 }
 
 fn sealed_keyring(wire: &WireFields) -> Result<SealedKeyring, VaultError> {
@@ -1031,6 +1094,10 @@ struct WireFields {
     recovery: Option<WireRecovery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recovery_blob_hash: Option<ByteArray<KEY_LEN>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt_key: Option<ByteArray<PUBLIC_KEY_LEN>>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -1099,6 +1166,7 @@ mod tests {
     const FOURTH: DeviceId = DeviceId([0x44; ID_LEN]);
     const PERSONAL: VaultId = VaultId([0xa0; ID_LEN]);
     const WORK: VaultId = VaultId([0xa1; ID_LEN]);
+    const SERVER_URL: &str = "https://sync.scala.gg/astra";
 
     struct Keys {
         first: SigningKey,
@@ -1338,7 +1406,21 @@ mod tests {
                 Signer::Device(FOURTH),
                 &[&keys.fourth],
             );
+            push(
+                "server pin",
+                REGISTRY_VERSION,
+                EntryKind::Server {
+                    url: SERVER_URL.to_owned(),
+                    receipt_key: receipt_signing_key(),
+                },
+                Signer::Device(FOURTH),
+                &[&keys.fourth],
+            );
         })
+    }
+
+    fn receipt_signing_key() -> VerifyingKey {
+        SigningKey::from_seed(SymmetricKey::from_bytes([0x71; KEY_LEN])).verifying_key()
     }
 
     fn next_keyring() -> SealedKeyring {
@@ -1870,6 +1952,57 @@ mod tests {
             [genesis.to_cbor(), vec![0]].concat(),
             "non_canonical",
         ));
+        let server = |url: &str| EntryKind::Server {
+            url: url.to_owned(),
+            receipt_key: receipt_signing_key(),
+        };
+        rows.push(current(
+            "a server pin signed by the recovery key",
+            13,
+            server(SERVER_URL),
+            Signer::Recovery(keys.recovery_id),
+            &[&keys.recovery],
+            "unknown_signer",
+        ));
+        rows.push(current(
+            "a server pin signed by a replaced device",
+            13,
+            server(SERVER_URL),
+            Signer::Device(FIRST),
+            &[&keys.first],
+            "unknown_signer",
+        ));
+        let mut forged = after(
+            entries,
+            13,
+            REGISTRY_VERSION,
+            server(SERVER_URL),
+            Signer::Device(FOURTH),
+            &[&keys.fourth],
+        );
+        forged.signatures[0] = Signature::from_bytes([7; SIGNATURE_LEN]);
+        rows.push((
+            "a server pin with a forged signature",
+            13,
+            forged.to_cbor(),
+            "tampered",
+        ));
+        rows.push(current(
+            "a second server pin",
+            14,
+            server("https://other.example/astra"),
+            Signer::Device(FOURTH),
+            &[&keys.fourth],
+            "invalid_field",
+        ));
+        rows.push(current(
+            "a server pin with an http url",
+            13,
+            server("http://sync.scala.gg/astra"),
+            Signer::Device(FOURTH),
+            &[&keys.fourth],
+            "invalid_field",
+        ));
         rows
     }
 
@@ -1892,7 +2025,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         json!({
-            "description": "Account registry entries, version 3: deterministic CBOR {body: bstr(entry_body), sigs: [ed25519]}; entry_body is {v, seq, body, prev, type, epoch, signer, account}; prev is SHA-256 of the previous entry_body; each signature covers \"astra/v1/registry-entry\" || entry_body. Genesis and add-device carry dek_pub (X25519) and are never self-signed. replace-device is always co-signed by the device it retires. An epoch entry carries uk_id, uek_pub (X25519), ask_pub (Ed25519), keyring and sealed, the blob hash for every device active after the entry other than its signer, sorted by device id. set-recovery always names a key, and vault-add only adds personal vaults",
+            "description": "Account registry entries, version 3: deterministic CBOR {body: bstr(entry_body), sigs: [ed25519]}; entry_body is {v, seq, body, prev, type, epoch, signer, account}; prev is SHA-256 of the previous entry_body; each signature covers \"astra/v1/registry-entry\" || entry_body. Genesis and add-device carry dek_pub (X25519) and are never self-signed. replace-device is always co-signed by the device it retires. An epoch entry carries uk_id, uek_pub (X25519), ask_pub (Ed25519), keyring and sealed, the blob hash for every device active after the entry other than its signer, sorted by device id. set-recovery always names a key, and vault-add only adds personal vaults. A server entry, signed by an active device, pins {url, receipt_key} once",
             "confirmed_by": "SHA-256 of each body, every Ed25519 signature and every Ed25519 and X25519 public key from its seed checked with the Python cryptography package; every body and entry rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the public keys, the recovery id and the signatures from this file",
             "keys": {
                 "first": {"seed_hex": hex::encode([1u8; KEY_LEN]), "public_hex": key(&keys.first), "dek_seed_hex": hex::encode([0x41u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x41).to_bytes())},
@@ -1903,6 +2036,7 @@ mod tests {
                 "next_recovery": {"recovery_key_hex": hex::encode([6u8; KEY_LEN]), "public_hex": key(&keys.next_recovery), "recovery_id_hex": hex::encode(keys.next_recovery_id)},
                 "uek": {"seed_hex": hex::encode([0x51u8; KEY_LEN]), "public_hex": hex::encode(uek().to_bytes())},
                 "ask": {"seed_hex": hex::encode([0x52u8; KEY_LEN]), "public_hex": hex::encode(ask().to_bytes())},
+                "receipt": {"seed_hex": hex::encode([0x71u8; KEY_LEN]), "public_hex": hex::encode(receipt_signing_key().to_bytes())},
             },
             "entries": listed(&entries),
             "failures": failures(keys, &entries).into_iter().map(|(name, prefix, entry, error)| json!({
@@ -1954,7 +2088,9 @@ mod tests {
         let entries = stored(&vectors, "entries");
         let registry = Registry::from_entries(entries.iter().map(Vec::as_slice)).unwrap();
         let keys = keys();
-        assert_eq!(registry.head().0, 12);
+        assert_eq!(registry.head().0, 13);
+        assert_eq!(registry.server(), SERVER_URL);
+        assert_eq!(registry.receipt_key(), Some(receipt_signing_key()));
         assert_eq!(registry.epoch(), 1);
         assert_eq!(registry.user_key_id(), Some([0x66; KEY_LEN]));
         assert_eq!(registry.keyring(), Some(&next_keyring()));
@@ -2495,6 +2631,152 @@ mod tests {
         assert_eq!(
             Registry::from_entries(stored.iter().map(Vec::as_slice)).unwrap(),
             registry
+        );
+    }
+
+    #[test]
+    fn a_server_pin_keeps_the_account_and_refuses_a_second_one() {
+        let keys = keys();
+        let (mut registry, genesis_bytes) = genesis(&keys, LOCAL_SERVER);
+        let account = registry.account();
+        let pinned = registry
+            .append(
+                EntryKind::Server {
+                    url: SERVER_URL.to_owned(),
+                    receipt_key: receipt_signing_key(),
+                },
+                Signer::Device(FIRST),
+                &[&keys.first],
+            )
+            .unwrap();
+        assert_eq!(registry.account(), account);
+        assert_eq!(registry.server(), SERVER_URL);
+        assert_eq!(registry.receipt_key(), Some(receipt_signing_key()));
+        assert!(!registry.is_local());
+        let decoded = Entry::from_cbor(&genesis_bytes).unwrap();
+        assert!(matches!(
+            decoded.kind,
+            EntryKind::Genesis { server, .. } if server == LOCAL_SERVER
+        ));
+        assert_eq!(
+            registry
+                .append(
+                    EntryKind::Server {
+                        url: "https://other.example/astra".to_owned(),
+                        receipt_key: receipt_signing_key(),
+                    },
+                    Signer::Device(FIRST),
+                    &[&keys.first],
+                )
+                .err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(
+            Registry::from_entries([genesis_bytes.as_slice(), pinned.as_slice()].into_iter())
+                .unwrap()
+                .server(),
+            SERVER_URL
+        );
+        let mut forged = Entry::from_cbor(&pinned).unwrap();
+        forged.signatures[0] = Signature::from_bytes([7; SIGNATURE_LEN]);
+        let mut fresh = genesis(&keys, LOCAL_SERVER).0;
+        assert_eq!(fresh.accept(&forged).err(), Some(VaultError::Tampered));
+        let wrong = fresh.signed_unchecked(
+            EntryKind::Server {
+                url: SERVER_URL.to_owned(),
+                receipt_key: receipt_signing_key(),
+            },
+            Signer::Device(FIRST),
+            &[&keys.second],
+        );
+        assert_eq!(
+            fresh.accept(&Entry::from_cbor(&wrong).unwrap()).err(),
+            Some(VaultError::Tampered)
+        );
+        for url in [
+            "local",
+            "http://sync.scala.gg/astra",
+            "https://",
+            "https://user@sync.scala.gg/astra",
+            "https://sync.scala.gg/astra?x",
+            "https://sync.scala.gg/astra#x",
+        ] {
+            assert_eq!(
+                fresh
+                    .append(
+                        EntryKind::Server {
+                            url: url.to_owned(),
+                            receipt_key: receipt_signing_key(),
+                        },
+                        Signer::Device(FIRST),
+                        &[&keys.first],
+                    )
+                    .err(),
+                Some(VaultError::InvalidField),
+                "{url}"
+            );
+        }
+        fresh
+            .append(
+                EntryKind::Server {
+                    url: "https://[2001:db8::1]:8443/astra".to_owned(),
+                    receipt_key: receipt_signing_key(),
+                },
+                Signer::Device(FIRST),
+                &[&keys.first],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_pinned_registry_refuses_recovery_and_pairing_enrolment() {
+        let keys = keys();
+        let mut registry = genesis_with_recovery(&keys, LOCAL_SERVER);
+        registry
+            .append(
+                EntryKind::Server {
+                    url: SERVER_URL.to_owned(),
+                    receipt_key: receipt_signing_key(),
+                },
+                Signer::Device(FIRST),
+                &[&keys.first],
+            )
+            .unwrap();
+        let enrol = |registry: &Registry, via| {
+            registry.clone().append(
+                EntryKind::AddDevice {
+                    device: SECOND,
+                    key: keys.second.verifying_key(),
+                    encryption: Some(dek(0x42)),
+                    via,
+                },
+                if via == Via::Recovery {
+                    Signer::Recovery(keys.recovery_id)
+                } else {
+                    Signer::Device(FIRST)
+                },
+                if via == Via::Recovery {
+                    vec![&keys.recovery]
+                } else {
+                    vec![&keys.first]
+                }
+                .as_slice(),
+            )
+        };
+        assert_eq!(
+            enrol(&registry, Via::Recovery).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(
+            enrol(&registry, Via::Pairing).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert!(enrol(&registry, Via::PasswordCredential).is_ok());
+        let named = genesis_with_recovery(&keys, "https://sync.scala.gg");
+        assert!(enrol(&named, Via::Pairing).is_ok());
+        assert_eq!(
+            enrol(&named, Via::Recovery).err(),
+            Some(VaultError::InvalidField)
         );
     }
 }
