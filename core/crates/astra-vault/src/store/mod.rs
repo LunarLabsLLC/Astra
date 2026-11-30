@@ -1,12 +1,17 @@
 mod account;
+mod anchor;
 mod db;
 mod device;
 mod identity;
 mod recovery;
 mod rotation;
 
+use anchor::AnchorHandle;
+pub use anchor::{AnchorStamp, AnchorWarning, FreshnessAnchor};
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 
 use astra_crypto::{
     Argon2Profile, CryptoError, DeviceWrappingKey, Purpose, RecoveryKey, SealingKey,
@@ -173,16 +178,27 @@ pub struct VaultStore {
     pub(crate) vaults: BTreeMap<VaultId, VaultState>,
     pub(crate) instance: [u8; crate::ID_LEN],
     pub(crate) revision: u64,
+    anchor: Option<AnchorHandle>,
+    anchor_warning: Option<AnchorWarning>,
 }
 
 impl VaultStore {
     pub fn create(path: &Path, protection: Protection<'_>) -> Result<Self, VaultError> {
-        Self::create_with(path, protection, Self::apply)
+        Self::create_with(path, protection, None, Self::apply)
+    }
+
+    pub fn create_anchored(
+        path: &Path,
+        protection: Protection<'_>,
+        anchor: Arc<dyn FreshnessAnchor>,
+    ) -> Result<Self, VaultError> {
+        Self::create_with(path, protection, Some(anchor), Self::apply)
     }
 
     fn create_with(
         path: &Path,
         protection: Protection<'_>,
+        anchor: Option<AnchorHandle>,
         apply: impl FnOnce(&mut Self, Vec<Change>) -> Result<(), VaultError>,
     ) -> Result<Self, VaultError> {
         if path.exists() {
@@ -270,6 +286,8 @@ impl VaultStore {
             vaults: BTreeMap::new(),
             instance: crate::envelope::random_id()?,
             revision: 0,
+            anchor,
+            anchor_warning: None,
         };
         changes.push(Change::Vault(
             personal,
@@ -300,12 +318,21 @@ impl VaultStore {
     }
 
     pub fn unlock(path: &Path, unlock: Unlock<'_>) -> Result<Self, VaultError> {
-        Self::unlock_with(path, unlock, Self::upgrade_identity)
+        Self::unlock_with(path, unlock, None, Self::upgrade_identity)
+    }
+
+    pub fn unlock_anchored(
+        path: &Path,
+        unlock: Unlock<'_>,
+        anchor: Arc<dyn FreshnessAnchor>,
+    ) -> Result<Self, VaultError> {
+        Self::unlock_with(path, unlock, Some(anchor), Self::upgrade_identity)
     }
 
     fn unlock_with(
         path: &Path,
         unlock: Unlock<'_>,
+        anchor: Option<AnchorHandle>,
         upgrade: impl FnOnce(&mut Self, Seals<'_>) -> Result<(), VaultError>,
     ) -> Result<Self, VaultError> {
         let connection = db::open(path)?;
@@ -342,6 +369,8 @@ impl VaultStore {
             fallback,
         )
         .map_err(damage)?;
+        vault_store.anchor = anchor;
+        vault_store.reconcile_anchor()?;
         let writable = !vault_store
             .connection
             .is_readonly(rusqlite::MAIN_DB)
@@ -613,6 +642,8 @@ impl VaultStore {
             vaults: BTreeMap::new(),
             instance: crate::envelope::random_id()?,
             revision: 0,
+            anchor: None,
+            anchor_warning: None,
         };
         vault_store.load()?;
         if let Some(fallback) = &fallback
@@ -1821,6 +1852,53 @@ impl VaultStore {
         self.account = account;
         self.account_slot = Some(sealed);
         self.absorb(changes, staged);
+        self.publish_anchor()
+    }
+
+    pub fn anchor_warning(&self) -> Option<AnchorWarning> {
+        self.anchor_warning
+    }
+
+    fn account_digest(&self) -> Result<[u8; astra_crypto::KEY_LEN], VaultError> {
+        Ok(sha256(
+            self.account_slot.as_deref().ok_or(VaultError::NotFound)?,
+        ))
+    }
+
+    fn publish_anchor(&mut self) -> Result<(), VaultError> {
+        let Some(anchor) = self.anchor.clone() else {
+            return Ok(());
+        };
+        let generation = self.account.generation;
+        let digest = self.account_digest()?;
+        match anchor.read(self.store)? {
+            Some(stamp) if generation < stamp.generation => Err(VaultError::Rollback),
+            Some(stamp) if generation == stamp.generation && digest != stamp.digest => {
+                Err(VaultError::Rollback)
+            }
+            Some(stamp) if generation == stamp.generation => Ok(()),
+            Some(_) | None => anchor.write(self.store, generation, digest),
+        }
+    }
+
+    fn reconcile_anchor(&mut self) -> Result<(), VaultError> {
+        let Some(anchor) = self.anchor.clone() else {
+            return Ok(());
+        };
+        let generation = self.account.generation;
+        let digest = self.account_digest()?;
+        let missing = match anchor.read(self.store)? {
+            Some(stamp) if generation < stamp.generation => return Err(VaultError::Rollback),
+            Some(stamp) if generation == stamp.generation && digest != stamp.digest => {
+                return Err(VaultError::Rollback);
+            }
+            None => true,
+            Some(_) => false,
+        };
+        self.publish_anchor()?;
+        if missing && self.account.receipt_key.is_none() {
+            self.anchor_warning = Some(AnchorWarning::Recreated);
+        }
         Ok(())
     }
 
@@ -2709,13 +2787,15 @@ mod tests {
     fn a_create_that_fails_after_the_file_exists_removes_it() {
         let fixture = fixture();
         assert_eq!(
-            VaultStore::create_with(&fixture.path, password(), |_, _| Err(VaultError::Storage))
-                .err(),
+            VaultStore::create_with(&fixture.path, password(), None, |_, _| {
+                Err(VaultError::Storage)
+            })
+            .err(),
             Some(VaultError::Storage)
         );
         assert!(!fixture.path.exists());
         let panicked = std::panic::catch_unwind(|| {
-            VaultStore::create_with(&fixture.path, password(), |_, _| panic!("injected"))
+            VaultStore::create_with(&fixture.path, password(), None, |_, _| panic!("injected"))
         });
         assert!(panicked.is_err());
         assert!(!fixture.path.exists());
@@ -3584,6 +3664,193 @@ mod tests {
         assert!(
             VaultStore::unlock(&fixture.path, Unlock::Password(b"plain test password")).is_err()
         );
+    }
+
+    #[test]
+    fn a_rolled_back_file_cannot_undo_a_revocation() {
+        let fixture = fixture();
+        let anchor = MemoryAnchor::new();
+        let mut store =
+            VaultStore::create_anchored(&fixture.path, password(), anchor.clone()).unwrap();
+        let recovery_key = store.create_recovery_key().unwrap();
+        store.mark_recovery_key_displayed().unwrap();
+        let revoked = add_devices(&mut store, 1)[0];
+        drop(store);
+        let rolled = fixture.directory.join("rolled.sqlite");
+        std::fs::copy(&fixture.path, &rolled).unwrap();
+        let mut store =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        assert!(store.anchor_warning().is_none());
+        store
+            .revoke_device(revoked, password_unlock(), revocation(&recovery_key))
+            .unwrap();
+        assert!(!store.active_devices().contains(&revoked));
+        let anchored = anchor.only();
+        drop(store);
+        assert_eq!(
+            VaultStore::unlock_anchored(&rolled, password_unlock(), anchor.clone()).err(),
+            Some(VaultError::Rollback)
+        );
+        assert_eq!(anchor.only(), anchored);
+        let current =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        assert!(current.anchor_warning().is_none());
+        assert!(!current.active_devices().contains(&revoked));
+    }
+
+    #[test]
+    fn a_rolled_back_file_cannot_undo_a_recovery_key_replacement() {
+        let fixture = fixture();
+        let anchor = MemoryAnchor::new();
+        let mut store =
+            VaultStore::create_anchored(&fixture.path, password(), anchor.clone()).unwrap();
+        let _ = store.create_recovery_key().unwrap();
+        store.mark_recovery_key_displayed().unwrap();
+        drop(store);
+        let rolled = fixture.directory.join("rolled.sqlite");
+        std::fs::copy(&fixture.path, &rolled).unwrap();
+        let mut store =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        let replacement = RecoveryKey::generate().unwrap();
+        store
+            .rotate_keys(Rotation {
+                recovery: RotationRecovery::Replace(&replacement),
+                device_key: None,
+                password: Some(RotationPassword::Current(b"correct horse battery")),
+            })
+            .unwrap();
+        drop(store);
+        assert_eq!(
+            VaultStore::unlock_anchored(&rolled, password_unlock(), anchor).err(),
+            Some(VaultError::Rollback)
+        );
+    }
+
+    #[test]
+    fn a_missing_anchor_is_recreated_and_a_lagging_one_catches_up() {
+        let fixture = fixture();
+        let anchor = MemoryAnchor::new();
+        let store = VaultStore::create(&fixture.path, password()).unwrap();
+        drop(store);
+        let opened =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        assert_eq!(opened.anchor_warning(), Some(AnchorWarning::Recreated));
+        let behind = anchor.only();
+        drop(opened);
+        let again =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        assert!(again.anchor_warning().is_none());
+        drop(again);
+        let mut store =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        store
+            .create_folder(store.personal_vault(), "Work", None)
+            .unwrap();
+        drop(store);
+        let ahead = anchor.only();
+        assert!(ahead.generation > behind.generation);
+        anchor.replace(behind);
+        let caught =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        assert!(caught.anchor_warning().is_none());
+        assert_eq!(anchor.only(), ahead);
+        drop(caught);
+        let mut mismatched = ahead;
+        mismatched.digest[0] ^= 0xff;
+        anchor.replace(mismatched);
+        assert_eq!(
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).err(),
+            Some(VaultError::Rollback)
+        );
+        assert_eq!(anchor.only(), mismatched);
+        anchor.fail_reads(true);
+        assert_eq!(
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).err(),
+            Some(VaultError::Storage)
+        );
+        anchor.fail_reads(false);
+        anchor.replace(ahead);
+        let signing = SigningKey::generate().unwrap();
+        let mut store =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        store
+            .pin_server("https://sync.scala.gg", signing.verifying_key())
+            .unwrap();
+        drop(store);
+        anchor.clear();
+        let pinned =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        assert!(pinned.anchor_warning().is_none());
+        assert_eq!(anchor.only().generation, pinned.account.generation);
+    }
+
+    fn password_unlock() -> Unlock<'static> {
+        Unlock::Password(b"correct horse battery")
+    }
+
+    fn revocation(recovery_key: &RecoveryKey) -> Rotation<'_> {
+        Rotation {
+            recovery: RotationRecovery::Entered(recovery_key),
+            device_key: None,
+            password: Some(RotationPassword::Current(b"correct horse battery")),
+        }
+    }
+
+    struct MemoryAnchor {
+        stamps: std::sync::Mutex<std::collections::BTreeMap<StoreId, AnchorStamp>>,
+        reads_fail: std::sync::atomic::AtomicBool,
+    }
+
+    impl MemoryAnchor {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                stamps: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+                reads_fail: std::sync::atomic::AtomicBool::new(false),
+            })
+        }
+
+        fn only(&self) -> AnchorStamp {
+            let stamps = self.stamps.lock().unwrap();
+            assert_eq!(stamps.len(), 1);
+            *stamps.values().next().unwrap()
+        }
+
+        fn replace(&self, stamp: AnchorStamp) {
+            let mut stamps = self.stamps.lock().unwrap();
+            let store = *stamps.keys().next().unwrap();
+            stamps.insert(store, stamp);
+        }
+
+        fn clear(&self) {
+            self.stamps.lock().unwrap().clear();
+        }
+
+        fn fail_reads(&self, fail: bool) {
+            self.reads_fail
+                .store(fail, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl FreshnessAnchor for MemoryAnchor {
+        fn read(&self, store: StoreId) -> Result<Option<AnchorStamp>, VaultError> {
+            if self.reads_fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(VaultError::Storage);
+            }
+            Ok(self.stamps.lock().unwrap().get(&store).copied())
+        }
+
+        fn write(
+            &self,
+            store: StoreId,
+            generation: u64,
+            digest: [u8; astra_crypto::KEY_LEN],
+        ) -> Result<(), VaultError> {
+            self.stamps
+                .lock()
+                .unwrap()
+                .insert(store, AnchorStamp { generation, digest });
+            Ok(())
+        }
     }
 
     #[test]

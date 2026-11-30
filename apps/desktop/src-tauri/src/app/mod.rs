@@ -9,15 +9,15 @@ mod tests;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use astra_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
 use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Secret};
 use astra_vault::{
-    AddOutcome, Entry, EntryEdit, Existing, ID_LEN, ItemId, PasswordStrength, Protection as Lock,
-    Rotation, RotationPassword, RotationRecovery, Unlock, VaultError, VaultId, VaultKind,
-    VaultStore,
+    AddOutcome, AnchorStamp, Entry, EntryEdit, Existing, FreshnessAnchor, ID_LEN, ItemId,
+    PasswordStrength, Protection as Lock, Rotation, RotationPassword, RotationRecovery, StoreId,
+    Unlock, VaultError, VaultId, VaultKind, VaultStore,
 };
 use data_encoding::HEXLOWER;
 use zeroize::Zeroizing;
@@ -55,7 +55,7 @@ pub struct Desktop {
     vault_path: PathBuf,
     binding_path: PathBuf,
     settings_path: PathBuf,
-    keystore: Box<dyn Keystore>,
+    keystore: Arc<dyn Keystore>,
     clipboard: Box<dyn Clipboard>,
     session: Mutex<Option<Session>>,
     creating: Mutex<()>,
@@ -83,7 +83,7 @@ impl Desktop {
             binding_path: data_dir.join("vault.keyring"),
             settings: Mutex::new(Settings::load(&settings_path)),
             settings_path,
-            keystore,
+            keystore: Arc::from(keystore),
             clipboard,
             session: Mutex::new(None),
             creating: Mutex::new(()),
@@ -104,7 +104,7 @@ impl Desktop {
     }
 
     pub fn status(&self) -> Outcome<Status> {
-        let (unlocked, protection, recovery_pending, displayed, password_reentry) = {
+        let (unlocked, protection, recovery_pending, displayed, password_reentry, anchor_recreated) = {
             let session = self.session();
             (
                 session.is_some(),
@@ -121,6 +121,9 @@ impl Desktop {
                 session
                     .as_ref()
                     .is_some_and(|session| session.store.master_password_needs_reentry()),
+                session
+                    .as_ref()
+                    .is_some_and(|session| session.store.anchor_warning().is_some()),
             )
         };
         let exists = self.vault_path.exists();
@@ -143,6 +146,7 @@ impl Desktop {
             protection,
             recovery_pending,
             password_reentry,
+            anchor_recreated,
         })
     }
 
@@ -170,7 +174,7 @@ impl Desktop {
                 .keystore
                 .create(&binding)
                 .map_err(|_| UiError::Keyring)?;
-            let mut store = match VaultStore::create(&self.vault_path, Lock::Device(&key)) {
+            let mut store = match self.create_store(Lock::Device(&key)) {
                 Ok(store) => store,
                 Err(VaultError::AlreadyExists) => return Err(UiError::Exists),
                 Err(error) => {
@@ -193,10 +197,7 @@ impl Desktop {
             (store, Protection::DesktopKeyring, Some(binding))
         } else {
             let password = password.ok_or(UiError::PasswordRequired)?;
-            let store = VaultStore::create(
-                &self.vault_path,
-                Lock::Password(password.as_bytes(), PROFILE),
-            )?;
+            let store = self.create_store(Lock::Password(password.as_bytes(), PROFILE))?;
             (store, Protection::PasswordOnly, None)
         };
         if let Err(error) = self.make_recovery_key(&mut store) {
@@ -269,7 +270,7 @@ impl Desktop {
             Err(KeystoreError::Missing)
         };
         let (store, protection) = match device_key {
-            Ok(key) => match VaultStore::unlock(&self.vault_path, Unlock::Device(&key)) {
+            Ok(key) => match self.open_store(Unlock::Device(&key)) {
                 Ok(mut store) => {
                     if methods.password {
                         let password = password.ok_or(UiError::PasswordRequired)?;
@@ -283,18 +284,14 @@ impl Desktop {
                 }
                 Err(_) if methods.password => {
                     let password = password.ok_or(UiError::PasswordRequired)?;
-                    let store = VaultStore::unlock(
-                        &self.vault_path,
-                        Unlock::Password(password.as_bytes()),
-                    )?;
+                    let store = self.open_store(Unlock::Password(password.as_bytes()))?;
                     (store, Protection::PasswordOnly)
                 }
                 Err(error) => return Err(device_failure(error)),
             },
             Err(failure) if methods.password => {
                 let password = password.ok_or(UiError::PasswordRequired)?;
-                let mut store =
-                    VaultStore::unlock(&self.vault_path, Unlock::Password(password.as_bytes()))?;
+                let mut store = self.open_store(Unlock::Password(password.as_bytes()))?;
                 let protection = if failure == KeystoreError::Missing && methods.device {
                     self.enrol(&mut store, Unlock::Password(password.as_bytes()))
                 } else {
@@ -314,7 +311,8 @@ impl Desktop {
             return Err(UiError::NoVault);
         }
         let recovery_key = recovery_key(text)?;
-        let mut store = VaultStore::unlock(&self.vault_path, Unlock::RecoveryKey(&recovery_key))
+        let mut store = self
+            .open_store(Unlock::RecoveryKey(&recovery_key))
             .map_err(wrong_recovery_key)?;
         let methods = VaultStore::unlock_methods(&self.vault_path)?;
         let protection = if methods.device {
@@ -429,6 +427,26 @@ impl Desktop {
                 self.keystore.remove(&binding);
                 Protection::PasswordOnly
             }
+        }
+    }
+
+    fn anchor(&self) -> Option<Arc<dyn FreshnessAnchor>> {
+        self.keystore.available().then(|| {
+            Arc::new(KeystoreAnchor(Arc::clone(&self.keystore))) as Arc<dyn FreshnessAnchor>
+        })
+    }
+
+    fn create_store(&self, protection: Lock<'_>) -> Result<VaultStore, VaultError> {
+        match self.anchor() {
+            Some(anchor) => VaultStore::create_anchored(&self.vault_path, protection, anchor),
+            None => VaultStore::create(&self.vault_path, protection),
+        }
+    }
+
+    fn open_store(&self, unlock: Unlock<'_>) -> Result<VaultStore, VaultError> {
+        match self.anchor() {
+            Some(anchor) => VaultStore::unlock_anchored(&self.vault_path, unlock, anchor),
+            None => VaultStore::unlock(&self.vault_path, unlock),
         }
     }
 
@@ -860,6 +878,29 @@ impl Desktop {
 }
 
 const PROFILE: Argon2Profile = Argon2Profile::Standard;
+
+struct KeystoreAnchor(Arc<dyn Keystore>);
+
+impl FreshnessAnchor for KeystoreAnchor {
+    fn read(&self, store: StoreId) -> Result<Option<AnchorStamp>, VaultError> {
+        match self.0.read_anchor(&hex(&store.0)) {
+            Ok(Some((generation, digest))) => Ok(Some(AnchorStamp { generation, digest })),
+            Ok(None) => Ok(None),
+            Err(_) => Err(VaultError::Storage),
+        }
+    }
+
+    fn write(
+        &self,
+        store: StoreId,
+        generation: u64,
+        digest: [u8; astra_crypto::KEY_LEN],
+    ) -> Result<(), VaultError> {
+        self.0
+            .write_anchor(&hex(&store.0), generation, &digest)
+            .map_err(|_| VaultError::Storage)
+    }
+}
 
 fn new_binding() -> Outcome<String> {
     astra_crypto::random_bytes::<ID_LEN>()

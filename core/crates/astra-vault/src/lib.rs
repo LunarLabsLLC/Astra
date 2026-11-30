@@ -27,8 +27,8 @@ pub use model::{
     VaultKind, classify,
 };
 pub use store::{
-    AddOutcome, Existing, Protection, Rotation, RotationPassword, RotationRecovery, Unlock,
-    UnlockMethods, VaultStore,
+    AddOutcome, AnchorStamp, AnchorWarning, Existing, FreshnessAnchor, Protection, Rotation,
+    RotationPassword, RotationRecovery, Unlock, UnlockMethods, VaultStore,
 };
 
 #[cfg(feature = "fuzzing")]

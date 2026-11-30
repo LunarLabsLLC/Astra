@@ -20,6 +20,15 @@ pub trait Keystore: Send + Sync {
     fn load(&self, binding: &str) -> Result<DeviceKey, KeystoreError>;
 
     fn remove(&self, binding: &str);
+
+    fn read_anchor(&self, store: &str) -> Result<Option<(u64, [u8; KEY_LEN])>, KeystoreError>;
+
+    fn write_anchor(
+        &self,
+        store: &str,
+        generation: u64,
+        digest: &[u8; KEY_LEN],
+    ) -> Result<(), KeystoreError>;
 }
 
 pub struct DeviceKey(SubKey);

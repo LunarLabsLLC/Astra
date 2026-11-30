@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
+use astra_crypto::KEY_LEN;
 use zeroize::Zeroizing;
 
 use super::view::{AccountEdit, Addition, Direction, EntryRef, Filter, NewAccount, Protection};
@@ -16,6 +17,7 @@ struct MemoryKeystore {
     failing: AtomicBool,
     created: AtomicU64,
     items: Mutex<BTreeMap<String, Vec<u8>>>,
+    anchors: Mutex<BTreeMap<String, (u64, [u8; KEY_LEN])>>,
     gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
@@ -62,6 +64,23 @@ impl Keystore for Arc<MemoryKeystore> {
 
     fn remove(&self, binding: &str) {
         self.items.lock().unwrap().remove(binding);
+    }
+
+    fn read_anchor(&self, store: &str) -> Result<Option<(u64, [u8; KEY_LEN])>, KeystoreError> {
+        Ok(self.anchors.lock().unwrap().get(store).copied())
+    }
+
+    fn write_anchor(
+        &self,
+        store: &str,
+        generation: u64,
+        digest: &[u8; KEY_LEN],
+    ) -> Result<(), KeystoreError> {
+        self.anchors
+            .lock()
+            .unwrap()
+            .insert(store.to_owned(), (generation, *digest));
+        Ok(())
     }
 }
 
@@ -167,6 +186,39 @@ fn entry(pair: &(String, String)) -> EntryRef {
         vault: pair.0.clone(),
         id: pair.1.clone(),
     }
+}
+
+#[test]
+fn a_rolled_back_vault_file_is_refused() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(password()).unwrap();
+    fixture.desktop.lock();
+    let path = fixture._dir.path().join("data/vault.sqlite");
+    let rolled = fixture._dir.path().join("data/rolled.sqlite");
+    std::fs::copy(&path, &rolled).unwrap();
+    fixture.desktop.unlock(password()).unwrap();
+    fixture
+        .desktop
+        .create_folder(&personal(&fixture.desktop), "Work", None)
+        .unwrap();
+    fixture.desktop.lock();
+    std::fs::copy(&rolled, &path).unwrap();
+    assert_eq!(fixture.desktop.unlock(password()), Err(UiError::Damaged));
+    assert!(!fixture.desktop.is_unlocked());
+}
+
+#[test]
+fn a_missing_anchor_is_reported_without_the_stamp() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(password()).unwrap();
+    assert!(!fixture.desktop.status().unwrap().anchor_recreated);
+    fixture.desktop.lock();
+    fixture.keystore.anchors.lock().unwrap().clear();
+    fixture.desktop.unlock(password()).unwrap();
+    assert!(fixture.desktop.status().unwrap().anchor_recreated);
+    fixture.desktop.lock();
+    fixture.desktop.unlock(password()).unwrap();
+    assert!(!fixture.desktop.status().unwrap().anchor_recreated);
 }
 
 #[test]
