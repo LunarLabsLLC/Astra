@@ -1,0 +1,12 @@
+{
+  "aad_hex": "a36565706f636803666465766963655022222222222222222222222222222222676163636f756e74500a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+  "account_id_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+  "blob_hex": "a761760162637458309633c2bedb1946e2cf3ca018c83828294a018148e0642fff053cb1d5987b83d0b5a40594855a1dd632f7cda52b54765563656e635820c17fe841f3b88b4887b6b26a33022f8f280ad1dbcd057d6256bd2b27449e4e166565706f63680365737569746501666465766963655022222222222222222222222222222222676163636f756e74500a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+  "confirmed_by": "AAD and blob layout rebuilt by the standard-library CBOR encoder in spec/tools/check_vectors.py; the seal opened to user_key_hex by the RFC 9180 base-mode open in spec/tools/check_signatures.py, built on the Python cryptography package",
+  "dek_seed_hex": "4242424242424242424242424242424242424242424242424242424242424242",
+  "description": "Rotation blob: the new User Key HPKE-sealed in base mode (DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305) to a device's DEK, info \"astra/v1/rotation-blob\", aad canonical CBOR {epoch, device, account}; the blob is canonical CBOR {v, ct, enc, epoch, suite, device, account} and its SHA-256 is the device's blob_hash in the epoch entry's sealed list. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
+  "device_id_hex": "22222222222222222222222222222222",
+  "epoch": 3,
+  "info": "astra/v1/rotation-blob",
+  "user_key_hex": "5555555555555555555555555555555555555555555555555555555555555555"
+}

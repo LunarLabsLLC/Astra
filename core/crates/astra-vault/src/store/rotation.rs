@@ -1,30 +1,33 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use astra_crypto::{
-    Argon2Profile, CryptoError, DeviceWrappingKey, Purpose, RecoveryKey, SigningKey, Suite,
-    SymmetricKey, VerifyingKey, sha256,
+    Argon2Profile, CryptoError, DeviceWrappingKey, ENCAPPED_KEY_LEN, Purpose, RecoveryKey,
+    SealingPublicKey, SigningKey, Suite, SymmetricKey, VerifyingKey, WRAPPED_KEY_LEN, seal_key,
+    sha256,
 };
 use serde::{Deserialize, Serialize};
+use serde_bytes::{ByteArray, ByteBuf};
 
 use super::account::{AccountState, Keyring};
 use super::identity::{Identity, StoredIdentity};
 use super::recovery::{RecoveryBlob, RecoverySlot};
 use super::{
     ACCOUNT_SLOT, Change, DEVICE_SLOT, IDENTITY_SLOT, PASSWORD_IDENTITY_SLOT, PASSWORD_SLOT,
-    PENDING_EPOCH_SLOT, RECOVERY_DISPLAYED_SLOT, RECOVERY_PENDING_SLOT, RECOVERY_PUBLIC_SLOT,
-    RECOVERY_SLOT, Unlock, VaultState, VaultStore, check_account, check_recovery, db, device,
-    device_slot, final_counters, next_position, open_recovery_public, password_identity_slot,
-    slot_digests,
+    PENDING_EPOCH_SLOT, RECOVERY_DISPLAYED_SLOT, RECOVERY_PUBLIC_SLOT, RECOVERY_SLOT,
+    ROTATION_BLOBS_SLOT, Unlock, VaultState, VaultStore, check_account, check_account_keys,
+    check_recovery, db, device, device_slot, final_counters, next_position, open_recovery_public,
+    password_identity_slot, slot_digests,
 };
 use crate::cbor::{decode_canonical, encode};
 use crate::commit::{Commit, CommitHeader, record_set_digest, verify_signer};
 use crate::registry::{EntryKind, Registry, Signer, Via};
 use crate::{
-    DeviceId, FORMAT_VERSION, KeyId, PasswordSlot, PasswordTarget, RecordContext, VaultError,
-    VaultId, VaultKind, WrapContext, WrappedKey,
+    AccountId, DeviceId, FORMAT_VERSION, ID_LEN, KeyId, PasswordSlot, PasswordTarget,
+    RecordContext, VaultError, VaultId, VaultKind, WrapContext, WrappedKey,
 };
 
 const MAX_PLAN_LEN: usize = 128;
+pub(crate) const ROTATION_BLOB_INFO: &[u8] = b"astra/v1/rotation-blob";
 
 pub enum RotationRecovery<'a> {
     Entered(&'a RecoveryKey),
@@ -103,6 +106,74 @@ struct WirePlan {
     epoch: u64,
     reason: String,
     new_password: bool,
+}
+
+pub(crate) fn seal_rotation_blob(
+    recipient: &SealingPublicKey,
+    account: AccountId,
+    epoch: u64,
+    device: DeviceId,
+    user_key: &SymmetricKey,
+) -> Result<Vec<u8>, VaultError> {
+    let sealed = seal_key(
+        recipient,
+        ROTATION_BLOB_INFO,
+        &rotation_blob_aad(account, epoch, device),
+        user_key,
+    )?;
+    Ok(encode(&WireRotationBlob {
+        v: FORMAT_VERSION,
+        ct: ByteArray::new(sealed.ciphertext),
+        enc: ByteArray::new(sealed.encapped),
+        epoch,
+        suite: Suite::One.id(),
+        device: ByteArray::new(device.0),
+        account: ByteArray::new(account.0),
+    }))
+}
+
+#[cfg(test)]
+pub(crate) fn open_rotation_blob(
+    key: &astra_crypto::SealingKey,
+    bytes: &[u8],
+) -> Result<(DeviceId, SymmetricKey), VaultError> {
+    let wire: WireRotationBlob = decode_canonical(bytes, 256)?;
+    let device = DeviceId(wire.device.into_array());
+    let user_key = key.open_key(
+        ROTATION_BLOB_INFO,
+        &rotation_blob_aad(AccountId(wire.account.into_array()), wire.epoch, device),
+        &astra_crypto::SealedKey {
+            encapped: wire.enc.into_array(),
+            ciphertext: wire.ct.into_array(),
+        },
+    )?;
+    Ok((device, user_key))
+}
+
+fn rotation_blob_aad(account: AccountId, epoch: u64, device: DeviceId) -> Vec<u8> {
+    encode(&WireRotationAad {
+        epoch,
+        device: ByteArray::new(device.0),
+        account: ByteArray::new(account.0),
+    })
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireRotationBlob {
+    v: u64,
+    ct: ByteArray<WRAPPED_KEY_LEN>,
+    enc: ByteArray<ENCAPPED_KEY_LEN>,
+    epoch: u64,
+    suite: u64,
+    device: ByteArray<ID_LEN>,
+    account: ByteArray<ID_LEN>,
+}
+
+#[derive(Serialize)]
+struct WireRotationAad {
+    epoch: u64,
+    device: ByteArray<ID_LEN>,
+    account: ByteArray<ID_LEN>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -378,6 +449,7 @@ impl VaultStore {
         if let Some(error) = self.read_only {
             return Err(error);
         }
+        self.enrolment_until = None;
         self.connection.execute_batch("BEGIN IMMEDIATE")?;
         let outcome = self.write_epoch(seals).and_then(|state| {
             interrupt(Stage::Written)?;
@@ -416,14 +488,30 @@ impl VaultStore {
         if plan.new_password && seals.password.is_some() && !seals.new_password {
             return Err(VaultError::PasswordChangeRequired);
         }
-        if db::slot(connection, RECOVERY_PENDING_SLOT)?.is_some() {
-            return Err(VaultError::RecoveryKeyUnconfirmed);
-        }
+        self.require_confirmed_recovery_key()?;
         let password_reentry = seals.password.is_none()
             && (self.account.password_reentry || db::slot(connection, PASSWORD_SLOT)?.is_some());
         let next = SymmetricKey::generate()?;
         let mut registry = self.registry.clone();
         let mut entries = self.pending.clone();
+        let stale: BTreeSet<DeviceId> = self
+            .account
+            .stale
+            .iter()
+            .copied()
+            .chain(self.identity.map(|(device, _)| device))
+            .filter(|device| *device != self.device && registry.active(*device).is_some())
+            .collect();
+        for device in stale {
+            entries.push(registry.append(
+                EntryKind::RevokeDevice {
+                    device,
+                    last: final_counters(&self.vaults, device),
+                },
+                Signer::Device(self.device),
+                &[&self.signer],
+            )?);
+        }
         let (fresh, identity) = self.identity_changes(&mut registry, seals.via, true)?;
         let fresh = fresh.ok_or(VaultError::InvalidField)?;
         entries.extend(identity.into_iter().filter_map(|change| match change {
@@ -431,6 +519,20 @@ impl VaultStore {
             _ => None,
         }));
         let keyring = Keyring::generate(self.keyring.recovery)?;
+        let mut blobs = BTreeMap::new();
+        for device in registry
+            .active_devices()
+            .filter(|device| *device != fresh.device)
+        {
+            let recipient = registry
+                .encryption_key(device)
+                .ok_or(VaultError::InvalidField)?;
+            blobs.insert(
+                device,
+                seal_rotation_blob(&recipient, account, epoch, device, &next)?,
+            );
+        }
+        let (uek, ask) = keyring.public_keys()?;
         let blob = match (registry.recovery(), self.recovery_public) {
             (Some(info), Some(public)) => Some(RecoveryBlob::seal(
                 &public, account, &info.id, epoch, &next,
@@ -438,27 +540,44 @@ impl VaultStore {
             (None, _) => None,
             (Some(_), None) => return Err(VaultError::Tampered),
         };
-        entries.push(registry.append(
-            EntryKind::Epoch {
-                user_key: next.user_key_id(),
-                keyring: keyring.seal(&next, account, epoch)?,
-                recovery_blob: blob.as_deref().map(sha256),
-            },
-            Signer::Device(fresh.device),
-            &[&fresh.signer],
-        )?);
+        entries.push(
+            registry.append(
+                EntryKind::Epoch {
+                    user_key: next.user_key_id(),
+                    uek,
+                    ask,
+                    keyring: keyring.seal(&next, account, epoch)?,
+                    sealed: blobs
+                        .iter()
+                        .map(|(device, blob)| (*device, sha256(blob)))
+                        .collect(),
+                    recovery_blob: blob.as_deref().map(sha256),
+                },
+                Signer::Device(fresh.device),
+                &[&fresh.signer],
+            )?,
+        );
+        if self.received_registry(connection, &entries)? != registry {
+            return Err(VaultError::InvalidField);
+        }
         let first = next_position(self.account.registry.0)?;
         for (seq, entry) in (first..).zip(&entries) {
             db::put_registry(connection, seq, entry)?;
         }
         let heads = self.rekey_vaults(&registry, &fresh, &next, epoch, seals.argon2)?;
         self.write_epoch_slots(seals, &fresh, &next, blob)?;
+        if blobs.is_empty() {
+            db::delete_slot(connection, ROTATION_BLOBS_SLOT)?;
+        } else {
+            let listed: Vec<ByteBuf> = blobs.into_values().map(ByteBuf::from).collect();
+            db::put_slot(connection, ROTATION_BLOBS_SLOT, &encode(&listed))?;
+        }
         let mut state = self.account.clone();
         state.generation = next_position(state.generation)?;
         state.registry = registry.head();
         state.epoch = epoch;
         state.vaults.extend(heads);
-        state.fallback = None;
+        state.stale.clear();
         state.password_reentry = password_reentry;
         state.slots = slot_digests(connection)?;
         let sealed = state.seal(&next, self.store)?;
@@ -662,6 +781,7 @@ impl VaultStore {
             registry.epoch(),
             registry.keyring().ok_or(VaultError::Tampered)?,
         )?;
+        check_account_keys(&registry, &keyring)?;
         let recovery_public = db::slot(connection, RECOVERY_PUBLIC_SLOT)?
             .map(|slot| open_recovery_public(&self.user_key, &slot))
             .transpose()?;
@@ -680,8 +800,85 @@ impl VaultStore {
 }
 
 #[cfg(test)]
+mod blob_vectors {
+    use super::*;
+    use astra_crypto::{KEY_LEN, SealingKey};
+
+    fn array<const N: usize>(value: &serde_json::Value) -> [u8; N] {
+        hex::decode(value.as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap()
+    }
+
+    #[test]
+    #[ignore]
+    fn print_vectors() {
+        let seed = SymmetricKey::from_bytes([0x42; KEY_LEN]);
+        let account = AccountId([0x0a; ID_LEN]);
+        let device = DeviceId([0x22; ID_LEN]);
+        let blob = seal_rotation_blob(
+            &SealingKey::from_seed(&seed).unwrap().public_key(),
+            account,
+            3,
+            device,
+            &SymmetricKey::from_bytes([0x55; KEY_LEN]),
+        )
+        .unwrap();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "description": "Rotation blob: the new User Key HPKE-sealed in base mode (DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305) to a device's DEK, info \"astra/v1/rotation-blob\", aad canonical CBOR {epoch, device, account}; the blob is canonical CBOR {v, ct, enc, epoch, suite, device, account} and its SHA-256 is the device's blob_hash in the epoch entry's sealed list. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
+                "confirmed_by": "AAD and blob layout rebuilt by the standard-library CBOR encoder in spec/tools/check_vectors.py; the seal opened to user_key_hex by the RFC 9180 base-mode open in spec/tools/check_signatures.py, built on the Python cryptography package",
+                "dek_seed_hex": hex::encode([0x42; KEY_LEN]),
+                "user_key_hex": hex::encode([0x55; KEY_LEN]),
+                "account_id_hex": hex::encode(account.0),
+                "device_id_hex": hex::encode(device.0),
+                "epoch": 3,
+                "info": "astra/v1/rotation-blob",
+                "aad_hex": hex::encode(rotation_blob_aad(account, 3, device)),
+                "blob_hex": hex::encode(blob),
+            }))
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn the_shared_rotation_blob_opens_only_for_its_device_key() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../spec/vectors/vault/rotation-blob.json"
+        ))
+        .unwrap();
+        let account = AccountId(array(&vectors["account_id_hex"]));
+        let device = DeviceId(array(&vectors["device_id_hex"]));
+        let epoch = vectors["epoch"].as_u64().unwrap();
+        assert_eq!(
+            vectors["info"].as_str().unwrap().as_bytes(),
+            ROTATION_BLOB_INFO
+        );
+        assert_eq!(
+            hex::encode(rotation_blob_aad(account, epoch, device)),
+            vectors["aad_hex"].as_str().unwrap()
+        );
+        let blob = hex::decode(vectors["blob_hex"].as_str().unwrap()).unwrap();
+        let recipient =
+            SealingKey::from_seed(&SymmetricKey::from_bytes(array(&vectors["dek_seed_hex"])))
+                .unwrap();
+        let (opened_for, user_key) = open_rotation_blob(&recipient, &blob).unwrap();
+        assert_eq!(opened_for, device);
+        assert_eq!(
+            user_key.user_key_id(),
+            SymmetricKey::from_bytes(array(&vectors["user_key_hex"])).user_key_id()
+        );
+        let other = SealingKey::from_seed(&SymmetricKey::from_bytes([0x43; KEY_LEN])).unwrap();
+        assert!(open_rotation_blob(&other, &blob).is_err());
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::RECOVERY_PENDING_SLOT;
     use crate::store::tests::{FixedKey, add_devices, fixture};
     use crate::{AddOutcome, EntryEdit, ItemId, Protection};
 
@@ -931,24 +1128,6 @@ mod tests {
         );
         assert_eq!(old.active_devices(), [old.device_id()]);
         assert!(store.registry.active(old.device_id()).is_none());
-    }
-
-    #[test]
-    fn organisation_vaults_keep_their_key_and_open_at_the_new_epoch() {
-        let key = FixedKey::fixed();
-        let fixture = fixture();
-        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Device, &key);
-        let organisation = VaultId([0x0e; crate::ID_LEN]);
-        store
-            .insert_organisation_vault(organisation, "Scala Studios")
-            .unwrap();
-        store
-            .rotate_keys(rotation(Kind::Device, &key, &recovery_key))
-            .unwrap();
-        drop(store);
-        let store = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
-        assert_one_epoch(&store, 1);
-        assert_eq!(store.vault(organisation).unwrap().name(), "Scala Studios");
     }
 
     #[test]

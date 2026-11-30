@@ -285,6 +285,38 @@ pub(crate) fn verify_chain<'a>(
     Ok((genesis, head))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Received<'a> {
+    pub(crate) accepted: &'a [Commit],
+    pub(crate) dropped: &'a [Commit],
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn receive_commits<'a>(
+    registry: &Registry,
+    pinned: &Commit,
+    incoming: &'a [Commit],
+) -> Result<Received<'a>, VaultError> {
+    let mut previous = pinned;
+    for (index, commit) in incoming.iter().enumerate() {
+        commit.check_follows(previous)?;
+        let header = commit.header();
+        if registry.beyond_final(header.device, header.vault, header.counter) {
+            return Ok(Received {
+                accepted: &incoming[..index],
+                dropped: &incoming[index..],
+            });
+        }
+        verify_signer(registry, commit)?;
+        previous = commit;
+    }
+    Ok(Received {
+        accepted: incoming,
+        dropped: &[],
+    })
+}
+
 pub(crate) fn verify_signer(registry: &Registry, commit: &Commit) -> Result<(), VaultError> {
     let header = commit.header();
     let key =
@@ -858,7 +890,6 @@ mod tests {
                 .public_key(),
         );
         let (mut registry, _) = Registry::genesis(
-            crate::registry::REGISTRY_VERSION,
             AccountId([0x0a; ID_LEN]),
             EntryKind::Genesis {
                 device: FIRST,
@@ -930,6 +961,77 @@ mod tests {
             verify_chain(&registry, &commits, (2, head.1), head).err(),
             Some(VaultError::Rollback)
         );
+    }
+
+    #[test]
+    fn commits_a_revoked_device_wrote_beyond_its_final_counter_are_dropped_and_reported() {
+        use crate::AccountId;
+        use crate::registry::{EntryKind, Signer, Via};
+        let encryption = Some(
+            astra_crypto::SealingKey::from_seed(&astra_crypto::SymmetricKey::from_bytes([4; 32]))
+                .unwrap()
+                .public_key(),
+        );
+        let (mut registry, _) = Registry::genesis(
+            AccountId([0x0a; ID_LEN]),
+            EntryKind::Genesis {
+                device: FIRST,
+                key: signer(1).verifying_key(),
+                encryption,
+                personal: VAULT,
+                server: crate::registry::LOCAL_SERVER.to_owned(),
+                recovery: None,
+            },
+            &[&signer(1)],
+        )
+        .unwrap();
+        registry
+            .append(
+                EntryKind::AddDevice {
+                    device: SECOND,
+                    key: signer(2).verifying_key(),
+                    encryption,
+                    via: Via::Pairing,
+                },
+                Signer::Device(FIRST),
+                &[&signer(1)],
+            )
+            .unwrap();
+        let joined = registry.head();
+        let build = |previous: Option<&Commit>, device, key: &SigningKey| {
+            let mut header =
+                CommitHeader::after(previous, VAULT, VaultKind::Personal, device).unwrap();
+            header.registry = joined;
+            if previous.is_none() {
+                header.vault_key = genesis().header().vault_key;
+            }
+            seal(header, key, 0x30)
+        };
+        let pinned = build(None, FIRST, &signer(1));
+        let kept = build(Some(&pinned), SECOND, &signer(2));
+        let beyond = build(Some(&kept), SECOND, &signer(2));
+        let after = build(Some(&beyond), FIRST, &signer(1));
+        registry
+            .append(
+                EntryKind::RevokeDevice {
+                    device: SECOND,
+                    last: BTreeMap::from([(VAULT, 1)]),
+                },
+                Signer::Device(FIRST),
+                &[&signer(1)],
+            )
+            .unwrap();
+        let incoming = [kept.clone(), beyond.clone(), after.clone()];
+        let received = receive_commits(&registry, &pinned, &incoming).unwrap();
+        assert_eq!(received.accepted, std::slice::from_ref(&kept));
+        assert_eq!(received.dropped, [beyond.clone(), after]);
+        let forged = build(Some(&pinned), SECOND, &signer(3));
+        assert_eq!(
+            receive_commits(&registry, &pinned, &[forged]).err(),
+            Some(VaultError::Tampered)
+        );
+        let received = receive_commits(&registry, &pinned, std::slice::from_ref(&kept)).unwrap();
+        assert!(received.dropped.is_empty());
     }
 
     #[test]
