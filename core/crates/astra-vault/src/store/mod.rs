@@ -9,6 +9,7 @@ mod rotation;
 use anchor::AnchorHandle;
 pub use anchor::{AnchorStamp, AnchorWarning, FreshnessAnchor};
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
@@ -24,6 +25,7 @@ use crate::backup::derive_restored_vault_id;
 use crate::commit::{
     Commit, CommitHeader, RecordChange, record_set_digest, verify_chain, verify_signer,
 };
+use crate::hlc::Hlc;
 use crate::model::duplicates::account_key;
 use crate::model::folder::{RecordKind, record_kind};
 use crate::registry::{
@@ -180,6 +182,7 @@ pub struct VaultStore {
     pub(crate) revision: u64,
     anchor: Option<AnchorHandle>,
     anchor_warning: Option<AnchorWarning>,
+    clock: Cell<Option<Hlc>>,
 }
 
 impl VaultStore {
@@ -288,6 +291,7 @@ impl VaultStore {
             revision: 0,
             anchor,
             anchor_warning: None,
+            clock: Cell::new(None),
         };
         changes.push(Change::Vault(
             personal,
@@ -644,6 +648,7 @@ impl VaultStore {
             revision: 0,
             anchor: None,
             anchor_warning: None,
+            clock: Cell::new(None),
         };
         vault_store.load()?;
         if let Some(fallback) = &fallback
@@ -748,6 +753,9 @@ impl VaultStore {
             }
             if header.epoch != self.registry.epoch() {
                 return Err(VaultError::Tampered);
+            }
+            for change in &header.changes {
+                self.observe_hlc(change.hlc);
             }
             let keyed = commits
                 .iter()
@@ -2071,6 +2079,7 @@ impl VaultStore {
                         item: *item,
                         version,
                         base,
+                        hlc: self.next_hlc()?,
                         put: None,
                     },
                 );
@@ -2184,6 +2193,7 @@ impl VaultStore {
                 item,
                 version,
                 base,
+                hlc: self.next_hlc()?,
                 put: Some(hashes),
             },
         );
@@ -2497,10 +2507,40 @@ pub(crate) fn after_last(positions: impl Iterator<Item = u64>) -> Result<u64, Va
     positions.max().map_or(Ok(0), next_position)
 }
 
+impl VaultStore {
+    fn observe_hlc(&self, seen: Hlc) {
+        if seen.device() != self.device {
+            return;
+        }
+        match self.clock.get() {
+            Some(current) if current >= seen => {}
+            _ => self.clock.set(Some(seen)),
+        }
+    }
+
+    fn next_hlc(&self) -> Result<Hlc, VaultError> {
+        let now = unix_now_ms()?;
+        let next = match self.clock.get() {
+            Some(clock) if clock.device() == self.device => clock.tick(now, self.device)?,
+            _ => Hlc::at(now, self.device),
+        };
+        self.clock.set(Some(next));
+        Ok(next)
+    }
+}
+
 pub(crate) fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+fn unix_now_ms() -> Result<u64, VaultError> {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| VaultError::InvalidField)?
+        .as_millis();
+    u64::try_from(millis).map_err(|_| VaultError::InvalidField)
 }
 
 fn damage(error: VaultError) -> VaultError {
@@ -2967,6 +3007,7 @@ mod tests {
                     item: row.item,
                     version: row.version,
                     base: row.version,
+                    hlc: crate::hlc::Hlc::at(0, device),
                     put: None,
                 });
             }

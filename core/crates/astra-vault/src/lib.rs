@@ -3,6 +3,7 @@ mod cbor;
 mod commit;
 mod envelope;
 mod error;
+mod hlc;
 mod keys;
 mod model;
 mod receipt;
@@ -14,8 +15,8 @@ pub use backup::{
     RestoreOutcome, RestorePreview, RestoreReport,
 };
 pub use envelope::{
-    AAD_LABEL, AccountId, DeviceId, Envelope, EnvelopeError, FORMAT_VERSION, ID_LEN, ItemId, KeyId,
-    MAX_ENVELOPE_LEN, RecordContext, StoreId, VaultId,
+    AAD_LABEL, AccountId, BUCKET_LEN, DeviceId, Envelope, EnvelopeError, FORMAT_VERSION, ID_LEN,
+    ItemId, KeyId, MAX_ENVELOPE_LEN, RecordContext, StoreId, VaultId,
 };
 pub use error::VaultError;
 pub use keys::{
