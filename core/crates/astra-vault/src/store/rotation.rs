@@ -880,6 +880,8 @@ impl VaultStore {
                         records: &after,
                         tombstones: &tombs,
                     },
+                    &state.vault,
+                    &state.vault,
                     state.head.header().min_suite,
                 )?;
             }
@@ -1101,7 +1103,7 @@ impl VaultStore {
             .values()
             .any(|state| state.head.header().epoch != registry.epoch())
         {
-            return Err(VaultError::InvalidField);
+            return Err(VaultError::RotationRequired);
         }
         Ok(opened)
     }
@@ -1149,6 +1151,8 @@ impl VaultStore {
                     records: after,
                     tombstones: after_tombstones,
                 },
+                &state.vault,
+                &commit.open_meta(&after_key)?,
                 min_suite,
             )?;
             let mut leaves = BTreeMap::new();

@@ -313,8 +313,13 @@ pub(crate) fn verify_rekey(
     vault: VaultId,
     before: RekeyRecords<'_>,
     after: RekeyRecords<'_>,
+    before_meta: &crate::Vault,
+    after_meta: &crate::Vault,
     min_suite: u64,
 ) -> Result<(), VaultError> {
+    if before_meta != after_meta {
+        return Err(VaultError::Tampered);
+    }
     if before.tombstones != after.tombstones {
         return Err(VaultError::Tampered);
     }

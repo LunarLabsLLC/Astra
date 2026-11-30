@@ -1733,6 +1733,9 @@ impl VaultStore {
             }
         }
         let registry = self.received_registry(&tx, &entries)?;
+        if registry.epoch() != self.registry.epoch() {
+            return Err(VaultError::InvalidField);
+        }
         let first = if self.account_slot.is_some() {
             next_position(self.account.registry.0)?
         } else {
@@ -2874,6 +2877,46 @@ mod tests {
             )
             .unwrap();
         assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
+        let renamed = {
+            let mut header =
+                CommitHeader::after(Some(&state.head), vault, state.vault.kind(), device).unwrap();
+            header.rekey = true;
+            header.epoch = state.head.header().epoch + 1;
+            header.registry = store.registry.head();
+            header.vault_key = Some(
+                WrappedKey::wrap(
+                    &store.user_key.derive(Purpose::KeyWrap),
+                    &WrapContext::VaultKey { vault },
+                    &state.key,
+                )
+                .unwrap(),
+            );
+            let leaves = [crate::commit::Leaf {
+                item: row.item,
+                version: row.version,
+                live: Some((
+                    sha256(&row.envelope.to_cbor()),
+                    sha256(&row.wrapped_key.to_cbor()),
+                )),
+            }];
+            header.records = (1, record_set_digest(vault, header.epoch, &leaves));
+            let mut renamed_vault = state.vault.clone();
+            renamed_vault
+                .set_name("Renamed inside rekey".into())
+                .unwrap();
+            Commit::seal(&signer, header, &state.key, &renamed_vault).unwrap()
+        };
+        assert_eq!(
+            store
+                .receive_rekey(
+                    &[renamed],
+                    &[record(row.envelope.clone())],
+                    &BTreeMap::new(),
+                )
+                .err(),
+            Some(VaultError::Tampered)
+        );
+        assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
     }
 
     #[test]
@@ -2943,8 +2986,10 @@ mod tests {
         let mut matching = store.registry.clone();
         let good = epoch_entry(&mut matching, real_uek, real_ask, &real);
         assert_eq!(
-            store.adopt_epoch(&[good], other, &other_key, &blob).err(),
-            Some(VaultError::InvalidField)
+            store
+                .adopt_epoch(&[good.clone()], other, &other_key, &blob)
+                .err(),
+            Some(VaultError::RotationRequired)
         );
         assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
         let mut mismatched = store.registry.clone();
@@ -2954,6 +2999,115 @@ mod tests {
             Some(VaultError::Tampered)
         );
         assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
+        assert_eq!(
+            store.apply(vec![Change::Registry(good)]).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
+        drop(store);
+        unlock_with_password(&fixture.path);
+        VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+    }
+
+    #[test]
+    fn apply_refuses_an_epoch_changing_batch_and_the_store_still_opens() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let recovery_key = store.create_recovery_key().unwrap();
+        store.mark_recovery_key_displayed().unwrap();
+        let (other, other_signer) = paired_device(&mut store);
+        let next = SymmetricKey::generate().unwrap();
+        let epoch = store.registry.epoch() + 1;
+        let account = store.registry.account();
+        let info = store.registry.recovery().unwrap();
+        let public = store.recovery_public.unwrap();
+        let recovery = Some(RecoveryPublic {
+            seal: public,
+            sign: info.sign,
+        });
+        let recovery_blob = RecoveryBlob::seal(&public, account, &info.id, epoch, &next).unwrap();
+        let blob_hash = [0x55; 32];
+        let epoch_for = |registry: &mut Registry,
+                         signer: DeviceId,
+                         signing: &SigningKey,
+                         ring: &Keyring,
+                         sealed: BTreeMap<DeviceId, [u8; 32]>| {
+            let (uek, ask) = ring.public_keys().unwrap();
+            registry
+                .append(
+                    EntryKind::Epoch {
+                        user_key: next.user_key_id(),
+                        uek,
+                        ask,
+                        keyring: ring.seal(&next, account, epoch).unwrap(),
+                        sealed,
+                        recovery_blob: Some(sha256(&recovery_blob)),
+                    },
+                    Signer::Device(signer),
+                    &[signing],
+                )
+                .unwrap()
+        };
+        let ring = Keyring::generate(recovery).unwrap();
+        let mut foreign = store.registry.clone();
+        let epoch_only = epoch_for(
+            &mut foreign,
+            other,
+            &other_signer,
+            &ring,
+            BTreeMap::from([(store.device, blob_hash)]),
+        );
+        let mut revoked = store.registry.clone();
+        let revoke = revoked
+            .append(
+                EntryKind::RevokeDevice {
+                    device: other,
+                    last: BTreeMap::new(),
+                },
+                Signer::Device(store.device),
+                &[&store.signer],
+            )
+            .unwrap();
+        let revoke_then_epoch = epoch_for(
+            &mut revoked,
+            store.device,
+            &store.signer,
+            &Keyring::generate(recovery).unwrap(),
+            BTreeMap::new(),
+        );
+        let unopenable = Keyring::generate(recovery).unwrap();
+        let wrong = SymmetricKey::generate().unwrap();
+        let (uek, ask) = unopenable.public_keys().unwrap();
+        let mut junk_registry = store.registry.clone();
+        let junk = junk_registry
+            .append(
+                EntryKind::Epoch {
+                    user_key: wrong.user_key_id(),
+                    uek,
+                    ask,
+                    keyring: unopenable.seal(&wrong, account, epoch).unwrap(),
+                    sealed: BTreeMap::from([(store.device, blob_hash)]),
+                    recovery_blob: Some(sha256(&recovery_blob)),
+                },
+                Signer::Device(other),
+                &[&other_signer],
+            )
+            .unwrap();
+        let before = std::fs::read(&fixture.path).unwrap();
+        for batch in [
+            vec![epoch_only],
+            vec![revoke, revoke_then_epoch],
+            vec![junk],
+        ] {
+            assert_eq!(
+                store
+                    .apply(batch.into_iter().map(Change::Registry).collect())
+                    .err(),
+                Some(VaultError::InvalidField)
+            );
+            assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
+            assert_eq!(store.registry.epoch(), 0);
+        }
         drop(store);
         unlock_with_password(&fixture.path);
         VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
