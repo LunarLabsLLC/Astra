@@ -24,6 +24,10 @@
       "okm_hex": "a766b3dab7886fa779e2dd5a671e208cecfe57f1c205e69d39fbb9e11366c0b9"
     },
     {
+      "label": "astra/v1/user-key-id",
+      "okm_hex": "f255479f0663c8a67cc7b2d987bf954bc91c95b4ffd1cf42e12fbf87c981f59e"
+    },
+    {
       "label": "astra/v1/recovery-sign",
       "okm_hex": "81c4d8de00bf09461822d18e5e9442e05858d6138e02b0ae9c7ef27c62c22766"
     },

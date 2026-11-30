@@ -102,11 +102,12 @@ pub async fn set_master_password(
     desktop: Shared<'_>,
     recovery_key: String,
     password: String,
+    leaked: bool,
 ) -> Reply<()> {
     let recovery_key = Zeroizing::new(recovery_key);
     let password = Zeroizing::new(password);
     run(&desktop, move |desktop| {
-        desktop.set_master_password(&recovery_key, password)
+        desktop.set_master_password(&recovery_key, password, leaked)
     })
     .await
 }

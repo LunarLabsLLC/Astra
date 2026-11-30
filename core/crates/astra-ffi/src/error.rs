@@ -38,6 +38,8 @@ pub enum AstraError {
     NoRecoveryKey,
     #[error("no replacement Recovery Key is waiting for confirmation")]
     NoPendingRecoveryKey,
+    #[error("the master password may have leaked; set a new one to finish the key rotation")]
+    NewPasswordRequired,
     #[error("the data is damaged or not an Astra file")]
     InvalidData,
     #[error("the data was made by a newer version of Astra")]
@@ -81,6 +83,7 @@ impl From<VaultError> for AstraError {
             | VaultError::NotCounterBased
             | VaultError::RecoveryKeyUnconfirmed => Self::NotAllowed,
             VaultError::WeakPassword => Self::PasswordTooWeak,
+            VaultError::PasswordChangeRequired => Self::NewPasswordRequired,
             VaultError::Damaged => Self::Damaged,
             VaultError::PreviewOutdated => Self::RestoreOutdated,
             VaultError::NoRecoveryKey => Self::NoRecoveryKey,

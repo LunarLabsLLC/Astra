@@ -1848,7 +1848,7 @@ function openSetPassword(opener) {
       if (strength === "weak") return say(error, "Too weak to protect your vault. Make it longer, or use a few unrelated words.");
       if (first.input.value !== again.input.value) return say(error, "These don't match. Type the same password in both fields.");
       try {
-        await invoke("set_master_password", { recoveryKey: recovery.input.value, password: first.input.value });
+        await invoke("set_master_password", { recoveryKey: recovery.input.value, password: first.input.value, leaked: false });
       } catch (code) {
         return say(error, unlockErrors.words(code));
       }

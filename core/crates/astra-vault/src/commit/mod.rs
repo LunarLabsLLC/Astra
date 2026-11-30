@@ -45,6 +45,7 @@ pub(crate) struct CommitHeader {
     pub(crate) counter: u64,
     pub(crate) counters: BTreeMap<DeviceId, u64>,
     pub(crate) registry: (u64, Hash),
+    pub(crate) rekey: bool,
     pub(crate) vault_key: Option<WrappedKey>,
     pub(crate) changes: Vec<RecordChange>,
     pub(crate) records: (u64, Hash),
@@ -97,6 +98,7 @@ impl CommitHeader {
             counter,
             counters,
             registry,
+            rekey: false,
             vault_key: None,
             changes: Vec::new(),
             records: (0, [0; KEY_LEN]),
@@ -204,6 +206,7 @@ impl Commit {
             || header.counter != 1
             || header.counters != first
             || header.vault_key.is_none()
+            || header.rekey
         {
             return Err(VaultError::InvalidField);
         }
@@ -212,14 +215,21 @@ impl Commit {
 
     pub(crate) fn check_follows(&self, previous: &Self) -> Result<(), VaultError> {
         let (header, before) = (&self.header, &previous.header);
-        if header.vault != before.vault || header.kind != before.kind || header.vault_key.is_some()
+        if header.vault != before.vault
+            || header.kind != before.kind
+            || header.vault_key.is_some() != header.rekey
         {
             return Err(VaultError::InvalidField);
         }
         if Some(header.seq) != before.seq.checked_add(1) || header.prev != previous.hash() {
             return Err(VaultError::Tampered);
         }
-        if header.epoch != before.epoch {
+        let epoch = if header.rekey {
+            before.epoch.checked_add(1)
+        } else {
+            Some(before.epoch)
+        };
+        if Some(header.epoch) != epoch {
             return Err(VaultError::UnsupportedVersion);
         }
         if header.min_suite < before.min_suite || header.argon2.is_weaker_than(before.argon2) {
@@ -358,7 +368,7 @@ impl WireBody {
             },
             prev: ByteArray::new(header.prev),
             epoch: header.epoch,
-            rekey: false,
+            rekey: header.rekey,
             vault: ByteArray::new(header.vault.0),
             argon2: header.argon2.name().to_owned(),
             device: ByteArray::new(header.device.0),
@@ -405,8 +415,11 @@ impl WireBody {
     }
 
     fn into_header(self) -> Result<(CommitHeader, Nonce, Vec<u8>), VaultError> {
-        if self.v != COMMIT_VERSION || self.rekey {
+        if self.v != COMMIT_VERSION {
             return Err(VaultError::UnsupportedVersion);
+        }
+        if self.rekey && self.vault_key.is_none() {
+            return Err(VaultError::InvalidField);
         }
         Suite::from_id(self.min_suite).ok_or(VaultError::UnsupportedSuite)?;
         if self.meta.ct.len() < TAG_LEN {
@@ -458,6 +471,7 @@ impl WireBody {
             counter: self.counter,
             counters,
             registry: (self.registry.seq, self.registry.hash.into_array()),
+            rekey: self.rekey,
             vault_key: self
                 .vault_key
                 .as_deref()
@@ -628,9 +642,12 @@ mod tests {
         };
         vec![
             (
-                "a rekey commit",
-                edit(&|body| body.rekey = true),
-                "unsupported_version",
+                "a rekey commit without a vault key",
+                edit(&|body| {
+                    body.rekey = true;
+                    body.vault_key = None;
+                }),
+                "invalid_field",
             ),
             (
                 "a newer version",
@@ -723,12 +740,68 @@ mod tests {
                 build(&|header| header.epoch = 1),
                 "unsupported_version",
             ),
+            (
+                "a rekey commit at the same epoch",
+                build(&|header| {
+                    header.rekey = true;
+                    header.vault_key = genesis.header().vault_key;
+                }),
+                "unsupported_version",
+            ),
+            (
+                "a rekey commit that skips an epoch",
+                build(&|header| {
+                    header.rekey = true;
+                    header.epoch = 2;
+                    header.vault_key = genesis.header().vault_key;
+                }),
+                "unsupported_version",
+            ),
+            (
+                "a rekey commit without a vault key",
+                build(&|header| {
+                    header.rekey = true;
+                    header.epoch = 1;
+                }),
+                "invalid_field",
+            ),
         ]
+    }
+
+    fn rekeyed() -> SymmetricKey {
+        SymmetricKey::from_bytes([0x43; KEY_LEN])
+    }
+
+    fn rekey(previous: &Commit) -> Commit {
+        let mut header =
+            CommitHeader::after(Some(previous), VAULT, VaultKind::Personal, FIRST).unwrap();
+        header.registry = (3, [0x79; KEY_LEN]);
+        header.rekey = true;
+        header.epoch = 1;
+        header.vault_key = Some(
+            WrappedKey::wrap_with_nonce(
+                &SymmetricKey::from_bytes([0x56; KEY_LEN]).derive(Purpose::KeyWrap),
+                &WrapContext::VaultKey { vault: VAULT },
+                Nonce::from_bytes([0x27; NONCE_LEN]),
+                &rekeyed(),
+            )
+            .unwrap(),
+        );
+        header.records = (3, record_set_digest(VAULT, 1, &leaves()));
+        Commit::seal_with_nonce(
+            &signer(1),
+            header,
+            &rekeyed(),
+            &meta(),
+            Nonce::from_bytes([0x28; NONCE_LEN]),
+        )
+        .unwrap()
     }
 
     fn render() -> Value {
         let genesis = genesis();
         let next = seal(second(&genesis), &signer(2), 0x26);
+        let rekeyed = rekey(&next);
         let commit = |name: &str, commit: &Commit| {
             json!({
                 "name": name,
@@ -744,6 +817,8 @@ mod tests {
             "vault_id_hex": hex::encode(VAULT.0),
             "vault_key_hex": hex::encode([0x42u8; KEY_LEN]),
             "user_key_hex": hex::encode([0x55u8; KEY_LEN]),
+            "rekey_vault_key_hex": hex::encode([0x43u8; KEY_LEN]),
+            "rekey_user_key_hex": hex::encode([0x56u8; KEY_LEN]),
             "signers": [
                 {"device_id_hex": hex::encode(FIRST.0), "seed_hex": hex::encode([1u8; KEY_LEN]), "public_hex": hex::encode(signer(1).verifying_key().to_bytes())},
                 {"device_id_hex": hex::encode(SECOND.0), "seed_hex": hex::encode([2u8; KEY_LEN]), "public_hex": hex::encode(signer(2).verifying_key().to_bytes())},
@@ -752,7 +827,7 @@ mod tests {
                 "preimage_hex": hex::encode(record_set_preimage(VAULT, 0, &leaves())),
                 "digest_hex": hex::encode(record_set_digest(VAULT, 0, &leaves())),
             },
-            "commits": [commit("genesis", &genesis), commit("second device", &next)],
+            "commits": [commit("genesis", &genesis), commit("second device", &next), commit("rekey to epoch 1", &rekeyed)],
             "decode_failures": decode_failures(&genesis).into_iter().map(|(name, bytes, error)| json!({
                 "name": name, "commit_hex": hex::encode(bytes), "error": error,
             })).collect::<Vec<_>>(),
@@ -858,6 +933,12 @@ mod tests {
     }
 
     #[test]
+    #[ignore]
+    fn print_vectors() {
+        println!("{}", serde_json::to_string_pretty(&render()).unwrap());
+    }
+
+    #[test]
     fn commits_and_the_record_set_match_the_shared_vectors() {
         assert_eq!(render(), vectors());
     }
@@ -867,8 +948,35 @@ mod tests {
         let vectors = vectors();
         let genesis = commit(&vectors["commits"][0]["commit_hex"]).unwrap();
         let next = commit(&vectors["commits"][1]["commit_hex"]).unwrap();
+        let rekeyed = commit(&vectors["commits"][2]["commit_hex"]).unwrap();
         genesis.check_genesis().unwrap();
         next.check_follows(&genesis).unwrap();
+        rekeyed.check_follows(&next).unwrap();
+        assert!(rekeyed.header().rekey);
+        assert_eq!(rekeyed.header().epoch, 1);
+        assert_eq!(
+            rekeyed.open_meta(&self::rekeyed()).unwrap().name(),
+            "Personal"
+        );
+        assert!(rekeyed.open_meta(&vault_key()).is_err());
+        let wrapped = rekeyed.header().vault_key.unwrap();
+        let context = WrapContext::VaultKey { vault: VAULT };
+        assert!(
+            wrapped
+                .unwrap(
+                    &SymmetricKey::from_bytes([0x55; KEY_LEN]).derive(Purpose::KeyWrap),
+                    &context
+                )
+                .is_err()
+        );
+        assert!(
+            wrapped
+                .unwrap(
+                    &SymmetricKey::from_bytes([0x56; KEY_LEN]).derive(Purpose::KeyWrap),
+                    &context
+                )
+                .is_ok()
+        );
         genesis.verify(&signer(1).verifying_key()).unwrap();
         next.verify(&signer(2).verifying_key()).unwrap();
         assert_eq!(
