@@ -9,10 +9,30 @@ final class AstraUITests: XCTestCase {
         app = XCUIApplication()
     }
 
-    private func matchFace() {
+    private func post(_ name: String) {
         typealias Post = @convention(c) (UnsafePointer<CChar>) -> UInt32
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "notify_post") else { return }
-        _ = unsafeBitCast(symbol, to: Post.self)("com.apple.BiometricKit_Sim.pearl.match")
+        _ = unsafeBitCast(symbol, to: Post.self)(name)
+    }
+
+    private func dismissFaceID() {
+        post("com.apple.BiometricKit_Sim.pearl.nomatch")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let cancel = springboard.buttons["Cancel"].firstMatch
+        if cancel.waitForExistence(timeout: 5) { cancel.tap() }
+        _ = app.wait(for: .runningForeground, timeout: 5)
+    }
+
+    private func matchFace() {
+        post("com.apple.BiometricKit_Sim.pearl.match")
+    }
+
+    private func type(_ text: String, into label: String) {
+        let field = app.textFields[label].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText(text)
     }
 
     private func createVault(seed: Bool = false) {
@@ -44,12 +64,9 @@ final class AstraUITests: XCTestCase {
     func testCreateAddCopyLockAndUnlock() {
         createVault()
         app.buttons["enter-setup-key"].firstMatch.tap()
-        app.textFields["Service"].tap()
-        app.textFields["Service"].typeText("GitHub")
-        app.textFields["Account"].tap()
-        app.textFields["Account"].typeText("mira-okafor")
-        app.textFields["Setup key"].tap()
-        app.textFields["Setup key"].typeText("JBSW Y3DP EHPK 3PXP")
+        type("GitHub", into: "Service")
+        type("mira-okafor", into: "Account")
+        type("JBSW Y3DP EHPK 3PXP", into: "Setup key")
         app.buttons["add"].tap()
 
         let row = app.buttons["code-row-GitHub"].exists ? app.buttons["code-row-GitHub"] : app.descendants(matching: .any)["code-row-GitHub"]
@@ -97,10 +114,10 @@ final class AstraUITests: XCTestCase {
         tour.shot("07-codes")
         app.descendants(matching: .any)["code-row-GitHub"].firstMatch.tap()
         tour.shot("08-copied")
-        app.textFields["search"].tap()
-        app.textFields["search"].typeText("git")
+        type("git", into: "search")
         tour.shot("09-search")
         app.buttons["Clear search"].tap()
+        if app.keyboards.buttons["search"].exists { app.keyboards.buttons["search"].tap() }
         app.buttons["Calder Works"].tap()
         tour.shot("10-vault-filter")
         app.buttons["All"].tap()
@@ -121,16 +138,15 @@ final class AstraUITests: XCTestCase {
         app.buttons["add-account"].tap()
         tour.shot("16-add-menu")
         app.buttons["enter-setup-key"].tap()
-        app.textFields["Setup key"].tap()
-        app.textFields["Setup key"].typeText("JBSW Y3DP EHPK 3PX8")
-        app.textFields["Account"].tap()
-        app.textFields["Account"].typeText("mira")
+        type("JBSW Y3DP EHPK 3PX8", into: "Setup key")
+        type("mira", into: "Account")
         app.buttons["add"].tap()
         tour.shot("17-manual-invalid")
         app.buttons["Close"].tap()
+        if app.keyboards.buttons["search"].exists { app.keyboards.buttons["search"].tap() }
         app.tabBars.buttons["Settings"].tap()
         tour.shot("18-settings")
-        app.buttons["settings-trash"].tap()
+        app.staticTexts["Trash"].tap()
         tour.shot("19-trash")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.staticTexts["Security"].tap()
@@ -153,6 +169,7 @@ final class AstraUITests: XCTestCase {
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertTrue(app.staticTexts["Vault locked"].waitForExistence(timeout: 5))
+        dismissFaceID()
         tour.shot("26-locked-password")
         app.buttons["Forgot your master password?"].tap()
         tour.shot("27-forgot")

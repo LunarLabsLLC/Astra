@@ -46,6 +46,17 @@ enum TypeStyle {
 
     private static let weightAxis = 0x7767_6874
 
+    private static let variableFonts: [String: CTFontDescriptor] = {
+        var fonts: [String: CTFontDescriptor] = [:]
+        for name in ["Outfit", "DMSans"] {
+            guard let url = Bundle.main.url(forResource: name, withExtension: "ttf"),
+                  let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor],
+                  let first = descriptors.first else { continue }
+            fonts[name] = first
+        }
+        return fonts
+    }()
+
     func font(for category: UIContentSizeCategory) -> UIFont {
         let spec = spec
         let base: UIFont?
@@ -53,17 +64,13 @@ enum TypeStyle {
         case .mono:
             base = UIFont(name: spec.weight >= 500 ? "DMMono-Medium" : "DMMono-Regular", size: spec.size)
         case .heading, .body:
-            let family = spec.family == .heading ? "Outfit" : "DMSans"
-            let instance = spec.weight >= 600 ? "SemiBold" : spec.weight >= 500 ? "Medium" : "Regular"
-            let name = "\(family)-Regular"
-            if let named = UIFont(name: "\(family)-\(instance)", size: spec.size), named.fontName.contains(instance) {
-                base = named
-                break
+            let file = spec.family == .heading ? "Outfit" : "DMSans"
+            if let source = Self.variableFonts[file] {
+                let descriptor = CTFontDescriptorCreateCopyWithVariation(source, NSNumber(value: Self.weightAxis), spec.weight)
+                base = CTFontCreateWithFontDescriptor(descriptor, spec.size, nil) as UIFont
+            } else {
+                base = nil
             }
-            let descriptor = UIFontDescriptor(name: name, size: spec.size).addingAttributes([
-                UIFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String): [Self.weightAxis: spec.weight]
-            ])
-            base = UIFont(descriptor: descriptor, size: spec.size)
         }
         let font = base ?? .systemFont(ofSize: spec.size, weight: spec.weight >= 600 ? .semibold : spec.weight >= 500 ? .medium : .regular)
         return UIFontMetrics(forTextStyle: textStyle).scaledFont(
