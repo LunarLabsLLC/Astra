@@ -1,0 +1,12 @@
+{
+  "aad_hex": "a36565706f636803676163636f756e74500a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a6b7265636f766572795f69645820becabead14ecf0fce10dfbe60ba51d20216c5b8e8890bafefd3b78e27bc307ba",
+  "account_id_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+  "blob_hex": "a661760162637458305beb532394992e4d63ec7401d11eb561f971f1967bae31687b71500f1b0cc9bcae4ed8598b4e1a02001351f96dc5ef1c63656e63582002cacd34da979f540812357d3f6c01dda19581140bb54a633e2b344fcc9cb3026565706f63680365737569746501676163636f756e74500a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+  "confirmed_by": "AAD, slot layout and recovery_id rebuilt by the standard-library CBOR encoder and HKDF in spec/tools/check_vectors.py; the seal opened to user_key_hex by the RFC 9180 base-mode open in spec/tools/check_signatures.py, built on the Python cryptography package",
+  "description": "Recovery copy of the User Key: HPKE base mode (DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305) to the Recovery Sealing Key HKDF(RK, \"astra/v1/recovery-seal\"), info \"astra/v1/recovery-blob\", aad canonical CBOR {epoch, account, recovery_id}; the slot is canonical CBOR {v, ct, enc, epoch, suite, account}. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
+  "epoch": 3,
+  "info": "astra/v1/recovery-blob",
+  "recovery_id_hex": "becabead14ecf0fce10dfbe60ba51d20216c5b8e8890bafefd3b78e27bc307ba",
+  "recovery_key_hex": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+  "user_key_hex": "5555555555555555555555555555555555555555555555555555555555555555"
+}

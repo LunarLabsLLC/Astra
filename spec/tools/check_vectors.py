@@ -115,7 +115,7 @@ def check_registry():
     vectors = load("registry.json")
     keys = vectors["keys"]
     account = bytes([0x0A] * 16)
-    first, second, third = (bytes([byte] * 16) for byte in (0x11, 0x22, 0x33))
+    first, second, third, fourth = (bytes([byte] * 16) for byte in (0x11, 0x22, 0x33, 0x44))
     personal, work = bytes([0xA0] * 16), bytes([0xA1] * 16)
     recovery_id = unhex(keys["recovery"]["recovery_id_hex"])
 
@@ -167,6 +167,22 @@ def check_registry():
         }),
         ("vault-delete", 2, "vault-delete", device(second), {"vault": work}),
         ("set-recovery to none", 2, "set-recovery", device(second), {}),
+        ("add-device for a rotated identity", 2, "add-device", device(second), {
+            "device": fourth,
+            "dek_pub": dek("fourth"),
+            "dsk_pub": public("fourth"),
+            "via": "password-credential",
+        }),
+        ("replace-device co-signed by the old device", 2, "replace-device", device(fourth), {
+            "old": second,
+            "new": fourth,
+            "final": [{"vault": personal, "counter": 2}],
+        }),
+        ("epoch", 2, "epoch", device(fourth), {
+            "uk_id": bytes([0x66] * 32),
+            "keyring": {"ct": bytes([0xCD] * 48), "nonce": bytes([0x25] * 24)},
+        }),
+        ("vault-add at epoch 1", 2, "vault-add", device(fourth), {"vault": bytes([0xA3] * 16), "kind": "personal"}),
     ]
     legacy = [
         ("version 1 genesis without an encryption key", 1, "genesis", device(first), {
@@ -198,24 +214,28 @@ def check_registry():
             "final": [],
         }),
     ]
+    cosigned = {"genesis with a recovery key", "replace-device co-signed by the old device"}
     for label, rows, stored in (
         ("registry", chain, vectors["entries"]),
         ("legacy registry", legacy, vectors["legacy_entries"]),
     ):
         expect(f"{label}: entry count", len(stored), len(rows))
         prev = bytes(32)
+        epoch = 0
         for seq, ((name, version, kind, signer, fields), entry) in enumerate(zip(rows, stored)):
+            epoch += kind == "epoch"
             body = encode({
                 "v": version,
                 "seq": seq,
                 "body": fields,
                 "prev": prev,
                 "type": kind,
-                "epoch": 0,
+                "epoch": epoch,
                 "signer": signer,
                 "account": account,
             })
             sigs = [unhex(signature) for signature in entry["signatures_hex"]]
+            expect(f"{label}: {name}: signature count", len(sigs), 2 if name in cosigned else 1)
             expect(f"{label}: {name}: name", entry["name"], name)
             expect(f"{label}: {name}: version", entry["v"], version)
             expect(f"{label}: {name}: body", body, unhex(entry["body_hex"]))
@@ -312,7 +332,16 @@ def check_commits():
     genesis = body(0, bytes(32), first, [(first, 1)], (1, 0x77), [change(leaf) for leaf in leaves], 0x24,
                    {"vault_key": opaque[0]["vault_key"]})
     following = body(1, sha256(genesis), second, [(first, 1), (second, 1)], (2, 0x78), [], 0x26, {})
-    for built, commit in zip((genesis, following), stored):
+    rekeyed_preimage = encode(["astra/v1/record-set", vault, 1, leaves])
+    rekeyed = body(2, sha256(following), first, [(first, 2), (second, 1)], (3, 0x79), [], 0x28, {
+        "epoch": 1,
+        "rekey": True,
+        "counter": 2,
+        "records": {"count": 3, "digest": sha256(rekeyed_preimage)},
+        "vault_key": opaque[2]["vault_key"],
+    })
+    expect("commit: count", len(stored), 3)
+    for built, commit in zip((genesis, following, rekeyed), stored):
         name = commit["name"]
         expect(f"commit: {name}: body", built, unhex(commit["body_hex"]))
         expect(f"commit: {name}: hash", sha256(built), unhex(commit["hash_hex"]))
@@ -321,6 +350,7 @@ def check_commits():
         canonical(f"commit: {name}: canonical commit", unhex(commit["commit_hex"]))
         canonical(f"commit: {name}: canonical body", unhex(commit["body_hex"]))
     canonical("commit: wrapped vault key", opaque[0]["vault_key"])
+    canonical("commit: rekeyed vault key", opaque[2]["vault_key"])
     for commit in vectors["chain_failures"]:
         canonical(f"commit: {commit['name']}: canonical", unhex(commit["commit_hex"]))
 
@@ -360,6 +390,26 @@ def check_subkeys():
         expect(f"hkdf: {case['label']}", subkey(root, case["label"]), unhex(case["okm_hex"]))
 
 
+def check_recovery_blob():
+    vectors = load("recovery-blob.json")
+    recovery_key = unhex(vectors["recovery_key_hex"])
+    recovery_id = subkey(recovery_key, "astra/v1/recovery-id")
+    expect("recovery blob: recovery id", recovery_id, unhex(vectors["recovery_id_hex"]))
+    account = unhex(vectors["account_id_hex"])
+    aad = {"epoch": vectors["epoch"], "account": account, "recovery_id": recovery_id}
+    expect("recovery blob: aad", encode(aad), unhex(vectors["aad_hex"]))
+    expect("recovery blob: info", vectors["info"], "astra/v1/recovery-blob")
+    blob = unhex(vectors["blob_hex"])
+    canonical("recovery blob: canonical slot", blob)
+    fields = decode(blob)
+    expect("recovery blob: fields", sorted(fields), ["account", "ct", "enc", "epoch", "suite", "v"])
+    expect("recovery blob: header", (fields["v"], fields["suite"], fields["epoch"], fields["account"]),
+           (1, 1, vectors["epoch"], account))
+    expect("recovery blob: lengths", (len(fields["enc"]), len(fields["ct"])), (32, 32 + 16))
+    rebuilt = {"v": 1, "ct": fields["ct"], "enc": fields["enc"], "epoch": vectors["epoch"], "suite": 1, "account": account}
+    expect("recovery blob: slot", encode(rebuilt), blob)
+
+
 def check_restored_ids():
     vectors = load("restored-vault.json")
     key = subkey(unhex(vectors["user_key_hex"]), "astra/v1/restored-vault")
@@ -375,15 +425,33 @@ def check_restored_ids():
         expect(f"restored vault id: case {index}", id, unhex(case["id_hex"]))
 
 
-check_registry()
-check_device_slots()
-check_password_identity()
-check_commits()
-check_key_wrap()
-check_subkeys()
-check_restored_ids()
-for failure in failures:
-    print(f"mismatch: {failure}", file=sys.stderr)
-if failures:
-    sys.exit(1)
-print("registry, device-slot, password-identity, commit, key-wrap, subkey and restored-id vectors match the independent checks")
+def check_plans():
+    vectors = load("pending-epoch.json")
+    for case in vectors["cases"]:
+        plan = {"v": 1, "epoch": case["epoch"], "reason": case["reason"], "new_password": case["new_password"]}
+        expect(f"pending epoch: {case['reason']}", encode(plan), unhex(case["plan_hex"]))
+        canonical(f"pending epoch: {case['reason']}: canonical", unhex(case["plan_hex"]))
+    for failure in vectors["decode_failures"]:
+        if failure["error"] != "non_canonical":
+            canonical(f"pending epoch failure: {failure['name']}", unhex(failure["plan_hex"]))
+
+
+def main():
+    check_registry()
+    check_device_slots()
+    check_password_identity()
+    check_commits()
+    check_key_wrap()
+    check_subkeys()
+    check_restored_ids()
+    check_recovery_blob()
+    check_plans()
+    for failure in failures:
+        print(f"mismatch: {failure}", file=sys.stderr)
+    if failures:
+        sys.exit(1)
+    print("registry, device-slot, password-identity, commit, key-wrap, subkey, restored-id, recovery-blob and pending-epoch vectors match the independent checks")
+
+
+if __name__ == "__main__":
+    main()

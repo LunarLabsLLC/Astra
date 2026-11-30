@@ -2,6 +2,8 @@ mod account;
 mod db;
 mod device;
 mod identity;
+mod recovery;
+mod rotation;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -25,6 +27,8 @@ use crate::registry::{
 };
 use crate::store::account::{AccountState, Keyring, RecoveryPublic};
 use crate::store::identity::{Identity, StoredIdentity, store_from_cbor, store_to_cbor};
+use crate::store::recovery::{RecoveryBlob, RecoverySlot};
+pub use crate::store::rotation::{Rotation, RotationPassword, RotationRecovery};
 use crate::{
     AccountId, DeviceId, Entry, EntryEdit, EnvelopeError, Folder, ItemId, KeyId, Match,
     PasswordSlot, PasswordTarget, RecordContext, StoreId, Vault, VaultError, VaultId, VaultKind,
@@ -41,7 +45,8 @@ const RECOVERY_PUBLIC_SLOT: &str = "recovery-public";
 const RECOVERY_DISPLAYED_SLOT: &str = "recovery-displayed";
 const RECOVERY_PENDING_SLOT: &str = "recovery-pending";
 const PASSWORD_IDENTITY_SLOT: &str = "password-identity";
-const BOUND_SLOTS: [&str; 8] = [
+const PENDING_EPOCH_SLOT: &str = "pending-epoch";
+const BOUND_SLOTS: [&str; 9] = [
     DEVICE_SLOT,
     PASSWORD_SLOT,
     PASSWORD_IDENTITY_SLOT,
@@ -50,6 +55,7 @@ const BOUND_SLOTS: [&str; 8] = [
     RECOVERY_DISPLAYED_SLOT,
     RECOVERY_PENDING_SLOT,
     IDENTITY_SLOT,
+    PENDING_EPOCH_SLOT,
 ];
 const PERSONAL_NAME: &str = "Personal";
 
@@ -242,6 +248,7 @@ impl VaultStore {
                 vaults: BTreeMap::new(),
                 slots: BTreeMap::new(),
                 fallback: None,
+                password_reentry: false,
             },
             registry,
             pending,
@@ -299,6 +306,10 @@ impl VaultStore {
         let password_slot = db::slot(&connection, PASSWORD_SLOT)?
             .map(|slot| PasswordSlot::from_cbor(&slot))
             .transpose()?;
+        let password = match &unlock {
+            Unlock::Password(password) => Some(*password),
+            _ => None,
+        };
         let (device_key, fallback) = match &unlock {
             Unlock::Device(device_key) => (Some(*device_key), None),
             Unlock::RecoveryKey(recovery_key) => (
@@ -347,14 +358,24 @@ impl VaultStore {
             {
                 vault_store.read_only = Some(VaultError::NotEnrolled);
             }
+            vault_store.finish_on_unlock(device_key, password)?;
         }
         Ok(vault_store)
     }
 
     fn has_stale_fallback(&self) -> bool {
         self.account.fallback.is_some_and(|fallback| {
-            fallback != self.device && self.registry.active(fallback).is_some()
+            fallback != self.device
+                && self.registry.active(fallback).is_some()
+                && self.retires_itself(&self.registry, fallback, self.device)
         })
+    }
+
+    fn retires_itself(&self, registry: &Registry, old: DeviceId, new: DeviceId) -> bool {
+        registry.is_legacy_device(old)
+            || registry.added(new).is_some_and(|since| {
+                quiet_since(&self.connection, registry, old, since).unwrap_or(false)
+            })
     }
 
     fn needs_identity_upgrade(&self) -> bool {
@@ -437,7 +458,11 @@ impl VaultStore {
         ]
         .into_iter()
         .flatten()
-        .filter(|old| *old != self.device && registry.active(*old).is_some())
+        .filter(|old| {
+            *old != self.device
+                && registry.active(*old).is_some()
+                && self.retires_itself(registry, *old, self.device)
+        })
         .collect();
         for old in stale {
             changes.push(Change::Registry(registry.append(
@@ -471,7 +496,7 @@ impl VaultStore {
                 last: final_counters(&self.vaults, self.device),
             },
             Signer::Device(fresh.device),
-            &[&fresh.signer],
+            &[&fresh.signer, &self.signer],
         )?));
         Ok((Some(fresh), changes))
     }
@@ -532,6 +557,12 @@ impl VaultStore {
         let entries = db::registry(&connection)?;
         let mut registry = Registry::from_entries(entries.iter().map(Vec::as_slice))?;
         check_account(&registry, &account)?;
+        if registry
+            .user_key_id()
+            .is_some_and(|id| id != user_key.user_key_id())
+        {
+            return Err(VaultError::Tampered);
+        }
         let mut digests = slot_digests(&connection)?;
         if registry.is_legacy() && !account.slots.contains_key(DEVICE_SLOT) {
             digests.remove(DEVICE_SLOT);
@@ -648,7 +679,7 @@ impl VaultStore {
     fn reauthenticated(&self, unlock: Unlock<'_>) -> Result<Opened, VaultError> {
         let device = matches!(unlock, Unlock::Device(_));
         let opened = open_user_key(&self.connection, self.store, unlock)?;
-        if opened.user_key.recovery_id() != self.user_key.recovery_id() {
+        if opened.user_key.user_key_id() != self.user_key.user_key_id() {
             return Err(VaultError::Crypto(CryptoError::Decrypt));
         }
         if device
@@ -711,6 +742,14 @@ impl VaultStore {
             if header.vault != *vault || Some(&header.kind) != self.registry.vaults().get(vault) {
                 return Err(VaultError::InvalidField);
             }
+            if header.epoch != self.registry.epoch() {
+                return Err(VaultError::Tampered);
+            }
+            let keyed = commits
+                .iter()
+                .rev()
+                .find(|commit| commit.header().vault_key.is_some())
+                .unwrap_or(genesis);
             let leaves = db::leaves(&self.connection, *vault)?;
             if header.records
                 != (
@@ -720,10 +759,10 @@ impl VaultStore {
             {
                 return Err(VaultError::Tampered);
             }
-            verified.push((*vault, genesis.clone(), head.clone()));
+            verified.push((*vault, keyed.clone(), head.clone()));
         }
-        for (vault, genesis, head) in verified {
-            let key = genesis
+        for (vault, keyed, head) in verified {
+            let key = keyed
                 .header()
                 .vault_key
                 .ok_or(VaultError::InvalidField)?
@@ -795,6 +834,10 @@ impl VaultStore {
         self.device
     }
 
+    pub fn active_devices(&self) -> Vec<DeviceId> {
+        self.registry.active_devices().collect()
+    }
+
     pub fn set_device_key(
         &mut self,
         device_key: &dyn DeviceWrappingKey,
@@ -849,6 +892,7 @@ impl VaultStore {
         &mut self,
         password: &[u8],
         profile: Argon2Profile,
+        device_key: Option<&dyn DeviceWrappingKey>,
     ) -> Result<(), VaultError> {
         crate::keys::require_strength(password)?;
         if self
@@ -857,6 +901,10 @@ impl VaultStore {
             .any(|state| profile.is_weaker_than(state.head.header().argon2))
         {
             return Err(VaultError::Downgrade);
+        }
+        let rotate = self.has_master_password()?;
+        if rotate && db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
+            self.check_device_key(device_key.ok_or(VaultError::CredentialRequired)?)?;
         }
         let (slot, identity_key) = PasswordSlot::seal_deriving(
             password,
@@ -867,11 +915,11 @@ impl VaultStore {
         let mut extra = vec![Change::Slot(PASSWORD_SLOT, slot.to_cbor())];
         extra.extend(self.resign_all());
         let seals = Seals {
-            device: None,
+            device: device_key.filter(|_| rotate),
             password: Some(&identity_key),
         };
         let previous = std::mem::replace(&mut self.argon2, profile);
-        self.reseal(seals, Via::PasswordCredential, false, extra)
+        self.reseal(seals, Via::PasswordCredential, rotate, extra)
             .inspect_err(|_| self.argon2 = previous)
     }
 
@@ -932,13 +980,31 @@ impl VaultStore {
         displayed: bool,
         pending: bool,
     ) -> Result<(), VaultError> {
+        let mut registry = self.registry.clone();
+        let (changes, keyring, public) =
+            self.recovery_changes(&mut registry, recovery_key, displayed, pending)?;
+        self.apply(changes)?;
+        self.keyring = keyring;
+        self.recovery_public = Some(public);
+        self.recovery_displayed = displayed;
+        Ok(())
+    }
+
+    fn recovery_changes(
+        &self,
+        registry: &mut Registry,
+        recovery_key: &RecoveryKey,
+        displayed: bool,
+        pending: bool,
+    ) -> Result<(Vec<Change>, Keyring, SealingPublicKey), VaultError> {
         let public = recovery_key.sealing_key()?.public_key();
-        let recovery_slot = WrappedKey::wrap(
-            &recovery_key.wrapping_key(),
-            &WrapContext::UserKeyByRecovery,
+        let recovery_slot = RecoveryBlob::seal(
+            &public,
+            registry.account(),
+            recovery_key.recovery_id().as_bytes(),
+            registry.epoch(),
             &self.user_key,
-        )?
-        .to_cbor();
+        )?;
         let sealed_public = WrappedKey::seal_bytes(
             &self.user_key.derive(Purpose::KeyWrap),
             &WrapContext::RecoveryPublicKey,
@@ -949,7 +1015,6 @@ impl VaultStore {
             seal: public,
             sign: recovery_signer.verifying_key(),
         }));
-        let mut registry = self.registry.clone();
         let set = registry.append(
             EntryKind::SetRecovery {
                 recovery: Some(Box::new(RecoveryInfo {
@@ -987,11 +1052,7 @@ impl VaultStore {
         } else {
             Change::DeleteSlot(RECOVERY_PENDING_SLOT)
         });
-        self.apply(changes)?;
-        self.keyring = keyring;
-        self.recovery_public = Some(public);
-        self.recovery_displayed = displayed;
-        Ok(())
+        Ok((changes, keyring, public))
     }
 
     pub fn mark_recovery_key_displayed(&mut self) -> Result<(), VaultError> {
@@ -1006,7 +1067,6 @@ impl VaultStore {
         self.recovery_displayed
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn require_confirmed_recovery_key(&self) -> Result<(), VaultError> {
         let unconfirmed = self.recovery_public.is_some()
             && (!self.recovery_displayed
@@ -1681,6 +1741,21 @@ impl VaultStore {
         if !registry.within_cap() {
             return Err(VaultError::TooLarge);
         }
+        for bytes in &entries {
+            let entry = RegistryEntry::from_cbor(bytes)?;
+            if let EntryKind::ReplaceDevice { old, new, .. } = entry.kind
+                && !entry.cosigned()
+                && !registry.is_legacy_device(old)
+                && !quiet_since(
+                    &tx,
+                    &registry,
+                    old,
+                    registry.added(new).ok_or(VaultError::InvalidField)?,
+                )?
+            {
+                return Err(VaultError::InvalidField);
+            }
+        }
         let first = if self.account_slot.is_some() {
             next_position(self.account.registry.0)?
         } else {
@@ -1729,6 +1804,12 @@ impl VaultStore {
             account
                 .vaults
                 .insert(*vault, (head.header().seq, head.hash()));
+        }
+        if changes
+            .iter()
+            .any(|change| matches!(change, Change::Slot(PASSWORD_SLOT, _)))
+        {
+            account.password_reentry = false;
         }
         account.slots = slot_digests(&tx)?;
         let sealed = account.seal(&self.user_key, self.store)?;
@@ -2075,18 +2156,21 @@ pub(crate) fn remove_store_files(path: &Path) {
 pub(crate) fn decode_slot(selector: u8, bytes: &[u8], device_key: &dyn DeviceWrappingKey) -> bool {
     let ids = DeviceId([7; crate::ID_LEN]);
     let store = StoreId([9; crate::ID_LEN]);
-    match selector % 5 {
+    match selector % 7 {
         0 => device::open_keys(device_key, ids, store, bytes).is_ok(),
         1 => StoredIdentity::from_cbor(bytes).is_ok(),
         2 => AccountState::open(&SymmetricKey::from_bytes([3; 32]), store, bytes).is_ok(),
         3 => store_from_cbor(bytes).is_ok_and(|decoded| store_to_cbor(decoded) == bytes),
-        _ => Identity::open_under_password(
+        4 => Identity::open_under_password(
             &SymmetricKey::from_bytes([0x70; 32]).derive(Purpose::PasswordIdentity),
             DeviceId([0xd0; crate::ID_LEN]),
             StoreId([0x5a; crate::ID_LEN]),
             bytes,
         )
         .is_ok(),
+        5 => RecoveryBlob::from_cbor(bytes)
+            .is_ok_and(|blob| blob.to_cbor() == bytes && RecoverySlot::from_cbor(bytes).is_ok()),
+        _ => rotation::Plan::from_cbor(bytes).is_ok_and(|plan| plan.to_cbor() == bytes),
     }
 }
 
@@ -2206,6 +2290,23 @@ fn final_counters(
         .collect()
 }
 
+fn quiet_since(
+    connection: &Connection,
+    registry: &Registry,
+    old: DeviceId,
+    since: u64,
+) -> Result<bool, VaultError> {
+    for vault in registry.vaults().keys() {
+        for bytes in db::commits(connection, *vault)? {
+            let header = Commit::from_cbor(&bytes)?.header().clone();
+            if header.device == old && header.registry.0 >= since {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 fn check_account(registry: &Registry, account: &AccountState) -> Result<(), VaultError> {
     if registry.account() != account.account || registry.epoch() != account.epoch {
         return Err(VaultError::Tampered);
@@ -2236,6 +2337,9 @@ fn check_recovery(
     let consistent = match (registry.recovery(), keyring.recovery) {
         (Some(info), Some(public)) => {
             recovery_slot.map(sha256) == Some(info.blob)
+                && recovery_slot
+                    .and_then(|slot| RecoverySlot::from_cbor(slot).ok())
+                    .is_some_and(|slot| slot.binds(registry.account(), registry.epoch()))
                 && public.sign == info.sign
                 && recovery_public == Some(public.seal)
         }
@@ -2338,10 +2442,7 @@ fn open_user_key(
             }
         }
         Unlock::RecoveryKey(recovery_key) => Opened {
-            user_key: WrappedKey::from_cbor(&required(RECOVERY_SLOT)?)?.unwrap(
-                &recovery_key.wrapping_key(),
-                &WrapContext::UserKeyByRecovery,
-            )?,
+            user_key: RecoverySlot::from_cbor(&required(RECOVERY_SLOT)?)?.open(recovery_key)?,
             session: None,
             password_identity: None,
             combined_slot: false,
@@ -2376,7 +2477,7 @@ fn device_slot(
 ) -> Result<Change, VaultError> {
     let slot = device::seal_keys(device_key, device, store, user_key, signer, encryption)?;
     let round_trips = device::open_keys(device_key, device, store, &slot).is_ok_and(|opened| {
-        opened.user_key.recovery_id() == user_key.recovery_id()
+        opened.user_key.user_key_id() == user_key.user_key_id()
             && opened.signer.verifying_key() == signer.verifying_key()
             && opened
                 .encryption
@@ -2408,9 +2509,9 @@ fn password_identity_slot(
 mod tests {
     use super::*;
 
-    struct Fixture {
-        directory: std::path::PathBuf,
-        path: std::path::PathBuf,
+    pub(super) struct Fixture {
+        pub(super) directory: std::path::PathBuf,
+        pub(super) path: std::path::PathBuf,
     }
 
     impl Drop for Fixture {
@@ -2419,7 +2520,7 @@ mod tests {
         }
     }
 
-    fn fixture() -> Fixture {
+    pub(super) fn fixture() -> Fixture {
         let directory = std::env::temp_dir().join(format!(
             "astra-store-{}",
             hex::encode(astra_crypto::random_bytes::<8>().unwrap())
@@ -2428,12 +2529,12 @@ mod tests {
         Fixture { directory, path }
     }
 
-    struct FixedKey {
-        key: astra_crypto::SubKey,
+    pub(super) struct FixedKey {
+        pub(super) key: astra_crypto::SubKey,
     }
 
     impl FixedKey {
-        fn fixed() -> Self {
+        pub(super) fn fixed() -> Self {
             Self {
                 key: SymmetricKey::from_bytes([7; 32]).derive(Purpose::KeyWrap),
             }
@@ -2602,7 +2703,7 @@ mod tests {
         let mut store =
             VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
         store
-            .set_master_password(FIXTURE_PASSWORD, Argon2Profile::Constrained)
+            .set_master_password(FIXTURE_PASSWORD, Argon2Profile::Constrained, None)
             .unwrap();
         assert_one_enrolled_device(&store);
         drop(store);
@@ -2827,9 +2928,173 @@ mod tests {
         drop(recovered);
         let store = unlock_with_password(&fixture.path);
         assert_eq!(store.device, genesis);
-        assert!(store.registry.active(session).is_none());
+        assert!(store.registry.active(session).is_some());
         assert!(store.registry.active(paired).is_some());
-        assert_eq!(store.registry.active_devices().count(), 2);
+        assert_eq!(store.registry.active_devices().count(), 3);
+        drop(store);
+        let before = std::fs::read(&fixture.path).unwrap();
+        drop(unlock_with_password(&fixture.path));
+        assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
+        let recovered =
+            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+        let quiet = recovered.device;
+        drop(recovered);
+        let mut recovered =
+            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+        recovered.create_vault("Quiet").unwrap();
+        assert!(recovered.registry.active(session).is_none());
+        assert!(recovered.registry.active(quiet).is_none());
+        assert!(recovered.registry.active(genesis).is_some());
+    }
+
+    fn paired_device(store: &mut VaultStore) -> (DeviceId, SigningKey) {
+        let device = DeviceId(crate::envelope::random_id().unwrap());
+        let key = SigningKey::generate().unwrap();
+        let mut registry = store.registry.clone();
+        let entry = registry
+            .append(
+                EntryKind::AddDevice {
+                    device,
+                    key: key.verifying_key(),
+                    encryption: public_of(&SymmetricKey::generate().unwrap()),
+                    via: Via::Pairing,
+                },
+                Signer::Device(store.device),
+                &[&store.signer],
+            )
+            .unwrap();
+        store.apply(vec![Change::Registry(entry)]).unwrap();
+        (device, key)
+    }
+
+    fn replace(store: &VaultStore, new: (DeviceId, &SigningKey), cosign: bool) -> Vec<u8> {
+        let mut signers = vec![new.1];
+        if cosign {
+            signers.push(&store.signer);
+        }
+        store
+            .registry
+            .clone()
+            .append(
+                EntryKind::ReplaceDevice {
+                    old: store.device,
+                    new: new.0,
+                    last: final_counters(&store.vaults, store.device),
+                },
+                Signer::Device(new.0),
+                &signers,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_store_whose_fallback_was_retired_after_it_wrote_still_opens_and_rotates() {
+        let recovery_key = RecoveryKey::from_key(SymmetricKey::from_bytes([0x3c; 32]));
+        let fixture = fixture();
+        copy_fixture(&fixture, "v2-retired-fallback.sqlite");
+        for unlock in [
+            Unlock::Password(FIXTURE_PASSWORD),
+            Unlock::RecoveryKey(&recovery_key),
+        ] {
+            let store = VaultStore::unlock(&fixture.path, unlock).unwrap();
+            assert_eq!(store.vaults().len(), 3);
+        }
+        let mut store =
+            VaultStore::unlock(&fixture.path, Unlock::Password(FIXTURE_PASSWORD)).unwrap();
+        assert_eq!(store.active_devices(), [store.device_id()]);
+        store
+            .rotate_keys(Rotation {
+                recovery: RotationRecovery::Entered(&recovery_key),
+                device_key: None,
+                password: Some(RotationPassword::Current(FIXTURE_PASSWORD)),
+            })
+            .unwrap();
+        drop(store);
+        assert_eq!(
+            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key))
+                .unwrap()
+                .epoch(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_new_recovery_slot_is_an_hpke_seal_bound_to_the_account_and_epoch() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let recovery_key = store.create_recovery_key().unwrap();
+        let slot = db::slot(&store.connection, RECOVERY_SLOT).unwrap().unwrap();
+        let RecoverySlot::Sealed(blob) = RecoverySlot::from_cbor(&slot).unwrap() else {
+            panic!("the recovery slot is still a symmetric wrap");
+        };
+        assert_eq!((blob.account, blob.epoch), (store.registry.account(), 0));
+        assert_eq!(
+            blob.open(&recovery_key).unwrap().user_key_id(),
+            store.user_key.user_key_id()
+        );
+        assert_eq!(
+            store.registry.recovery().map(|info| info.blob),
+            Some(sha256(&slot))
+        );
+    }
+
+    #[test]
+    fn a_device_cannot_retire_another_device_that_wrote_after_it_joined() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let (other, other_key) = paired_device(&mut store);
+        store.create_vault("Still in use").unwrap();
+        let takeover = replace(&store, (other, &other_key), false);
+        assert_eq!(
+            store.apply(vec![Change::Registry(takeover)]).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert!(store.registry.active(store.device).is_some());
+        let consented = replace(&store, (other, &other_key), true);
+        let retired = store.device;
+        store.apply(vec![Change::Registry(consented)]).unwrap();
+        assert!(store.registry.active(retired).is_none());
+    }
+
+    #[test]
+    fn a_device_that_never_wrote_after_the_new_one_joined_can_be_replaced() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        store.create_vault("Before").unwrap();
+        let (other, other_key) = paired_device(&mut store);
+        let retired = store.device;
+        let entry = replace(&store, (other, &other_key), false);
+        assert!(!RegistryEntry::from_cbor(&entry).unwrap().cosigned());
+        store.apply(vec![Change::Registry(entry)]).unwrap();
+        assert!(store.registry.active(retired).is_none());
+    }
+
+    #[test]
+    fn a_pending_entry_that_retires_a_device_still_in_use_is_refused() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let (other, other_key) = paired_device(&mut store);
+        store.create_vault("Still in use").unwrap();
+        let mut registry = store.registry.clone();
+        let takeover = registry
+            .append(
+                EntryKind::ReplaceDevice {
+                    old: store.device,
+                    new: other,
+                    last: final_counters(&store.vaults, store.device),
+                },
+                Signer::Device(other),
+                &[&other_key],
+            )
+            .unwrap();
+        store.registry = registry;
+        store.pending = vec![takeover];
+        store.device = other;
+        store.signer = other_key;
+        assert_eq!(
+            store.create_vault("After").err(),
+            Some(VaultError::InvalidField)
+        );
     }
 
     #[test]
@@ -3074,7 +3339,7 @@ mod tests {
         VaultStore::unlock(path, Unlock::Password(b"correct horse battery")).unwrap()
     }
 
-    fn add_devices(store: &mut VaultStore, count: usize) -> Vec<DeviceId> {
+    pub(super) fn add_devices(store: &mut VaultStore, count: usize) -> Vec<DeviceId> {
         let mut registry = store.registry.clone();
         let mut changes = Vec::new();
         let mut added = Vec::new();

@@ -261,7 +261,11 @@ fn rotated_store(
     let mut store = VaultStore::create(path, Protection::Device(device_key)).unwrap();
     let old_key = store.create_recovery_key().unwrap();
     store
-        .set_master_password(b"old master password here", Argon2Profile::Constrained)
+        .set_master_password(
+            b"old master password here",
+            Argon2Profile::Constrained,
+            None,
+        )
         .unwrap();
     drop(store);
     let old_slots = [
@@ -277,7 +281,11 @@ fn rotated_store(
     let new_key = RecoveryKey::generate().unwrap();
     store.install_recovery_key(&new_key, true).unwrap();
     store
-        .set_master_password(b"new master password here", Argon2Profile::Constrained)
+        .set_master_password(
+            b"new master password here",
+            Argon2Profile::Constrained,
+            Some(device_key),
+        )
         .unwrap();
     let personal = store.personal_vault();
     added(
@@ -372,7 +380,11 @@ fn an_old_or_removed_password_identity_slot_is_refused() {
     let mut store =
         VaultStore::unlock(&path, Unlock::Password(b"old master password here")).unwrap();
     store
-        .set_master_password(b"new master password here", Argon2Profile::Constrained)
+        .set_master_password(
+            b"new master password here",
+            Argon2Profile::Constrained,
+            None,
+        )
         .unwrap();
     drop(store);
     let current: Vec<_> = old
@@ -449,7 +461,7 @@ fn a_removed_or_added_bound_slot_is_refused() {
     let other = directory.path("other.sqlite");
     let mut donor = VaultStore::create(&other, Protection::Device(&device_key)).unwrap();
     donor
-        .set_master_password(b"a donor master password", Argon2Profile::Constrained)
+        .set_master_password(b"a donor master password", Argon2Profile::Constrained, None)
         .unwrap();
     drop(donor);
     put_slot(&path, "password", slot(&other, "password").as_deref());
@@ -547,7 +559,7 @@ fn a_recovery_key_unlock_enrols_without_a_second_credential_and_others_reauthent
     let mut store = VaultStore::create(&path, Protection::Device(&lost_key)).unwrap();
     let recovery_key = store.create_recovery_key().unwrap();
     store
-        .set_master_password(PASSWORD, Argon2Profile::Constrained)
+        .set_master_password(PASSWORD, Argon2Profile::Constrained, None)
         .unwrap();
     drop(store);
     {
@@ -602,7 +614,7 @@ fn the_master_password_re_enrols_a_device_store_whose_device_key_is_lost() {
     let mut store = VaultStore::create(&path, Protection::Device(&lost_key)).unwrap();
     store.create_recovery_key().unwrap();
     store
-        .set_master_password(PASSWORD, Argon2Profile::Constrained)
+        .set_master_password(PASSWORD, Argon2Profile::Constrained, None)
         .unwrap();
     let created = store.device_id();
     drop(store);
@@ -652,7 +664,7 @@ fn a_password_unlock_stays_read_only_only_when_no_password_identity_names_the_de
     let mut store = VaultStore::create(&path, Protection::Device(&lost_key)).unwrap();
     let recovery_key = store.create_recovery_key().unwrap();
     store
-        .set_master_password(PASSWORD, Argon2Profile::Constrained)
+        .set_master_password(PASSWORD, Argon2Profile::Constrained, None)
         .unwrap();
     drop(store);
     let replacement = MemoryDeviceKey::new();
@@ -716,7 +728,7 @@ fn repeated_password_unlocks_keep_the_active_device_set_bounded() {
     let path = directory.path("device.sqlite");
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
     store
-        .set_master_password(PASSWORD, Argon2Profile::Constrained)
+        .set_master_password(PASSWORD, Argon2Profile::Constrained, None)
         .unwrap();
     drop(store);
     for round in 0..3 {

@@ -29,7 +29,7 @@ fn each_unlock_method_opens_the_store_on_its_own() {
     );
     let recovery_key = store.create_recovery_key().unwrap();
     store
-        .set_master_password(b"correct horse battery", Argon2Profile::Constrained)
+        .set_master_password(b"correct horse battery", Argon2Profile::Constrained, None)
         .unwrap();
     let code = store.entry(personal, item).unwrap().code(59).unwrap();
     drop(store);
@@ -120,11 +120,11 @@ fn a_weaker_master_password_profile_is_refused() {
     let device_key = MemoryDeviceKey::new();
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
     store
-        .set_master_password(b"standard password", Argon2Profile::Standard)
+        .set_master_password(b"standard password", Argon2Profile::Standard, None)
         .unwrap();
     assert_eq!(
         store
-            .set_master_password(b"constrained password", Argon2Profile::Constrained)
+            .set_master_password(b"constrained password", Argon2Profile::Constrained, None)
             .err(),
         Some(VaultError::Downgrade)
     );
@@ -139,7 +139,11 @@ fn a_rolled_back_password_slot_with_a_weaker_profile_is_refused() {
     let device_key = MemoryDeviceKey::new();
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
     store
-        .set_master_password(b"old constrained password", Argon2Profile::Constrained)
+        .set_master_password(
+            b"old constrained password",
+            Argon2Profile::Constrained,
+            None,
+        )
         .unwrap();
     let slot = || -> Vec<u8> {
         rusqlite::Connection::open(&path)
@@ -153,7 +157,11 @@ fn a_rolled_back_password_slot_with_a_weaker_profile_is_refused() {
     };
     let old = slot();
     store
-        .set_master_password(b"new standard password", Argon2Profile::Standard)
+        .set_master_password(
+            b"new standard password",
+            Argon2Profile::Standard,
+            Some(&device_key),
+        )
         .unwrap();
     assert_ne!(slot(), old);
     drop(store);
@@ -190,13 +198,13 @@ fn empty_and_weak_passwords_are_refused_where_a_password_is_set() {
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
     assert_eq!(
         store
-            .set_master_password(b"fourteen chars", Argon2Profile::Constrained)
+            .set_master_password(b"fourteen chars", Argon2Profile::Constrained, None)
             .err(),
         Some(VaultError::WeakPassword)
     );
     assert!(!VaultStore::unlock_methods(&path).unwrap().password);
     store
-        .set_master_password(b"fifteen letters", Argon2Profile::Constrained)
+        .set_master_password(b"fifteen letters", Argon2Profile::Constrained, None)
         .unwrap();
     drop(store);
     assert!(VaultStore::unlock(&path, Unlock::Password(b"fifteen letters")).is_ok());
@@ -954,7 +962,7 @@ fn a_read_only_file_still_unlocks_with_every_method() {
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
     let recovery_key = store.create_recovery_key().unwrap();
     store
-        .set_master_password(b"long master password", Argon2Profile::Constrained)
+        .set_master_password(b"long master password", Argon2Profile::Constrained, None)
         .unwrap();
     let personal = store.personal_vault();
     let item = added(
@@ -988,7 +996,7 @@ fn the_argon2_floor_lives_in_the_signed_head_commit() {
     let device_key = MemoryDeviceKey::new();
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
     store
-        .set_master_password(b"new standard password", Argon2Profile::Standard)
+        .set_master_password(b"new standard password", Argon2Profile::Standard, None)
         .unwrap();
     let personal = store.personal_vault();
     drop(store);
@@ -1000,7 +1008,7 @@ fn the_argon2_floor_lives_in_the_signed_head_commit() {
 }
 
 #[test]
-fn a_password_only_store_keeps_its_device_across_unlocks_and_password_changes() {
+fn a_password_only_store_keeps_its_device_across_unlocks_and_rotates_it_on_a_password_change() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");
     let created = VaultStore::create(
@@ -1014,16 +1022,74 @@ fn a_password_only_store_keeps_its_device_across_unlocks_and_password_changes() 
         assert_eq!(store.device_id(), created);
         assert!(!store.needs_device_enrolment());
     }
+    let old_file = directory.path("old.sqlite");
+    std::fs::copy(&path, &old_file).unwrap();
     let mut store = VaultStore::unlock(&path, Unlock::Password(b"long master password")).unwrap();
     store
-        .set_master_password(b"another long master password", Argon2Profile::Constrained)
+        .set_master_password(
+            b"another long master password",
+            Argon2Profile::Constrained,
+            None,
+        )
         .unwrap();
+    let rotated = store.device_id();
+    assert_ne!(rotated, created);
     drop(store);
     assert!(VaultStore::unlock(&path, Unlock::Password(b"long master password")).is_err());
     let store =
         VaultStore::unlock(&path, Unlock::Password(b"another long master password")).unwrap();
-    assert_eq!(store.device_id(), created);
+    assert_eq!(store.device_id(), rotated);
     assert!(!store.needs_device_enrolment());
+    drop(store);
+    let old = VaultStore::unlock(&old_file, Unlock::Password(b"long master password")).unwrap();
+    assert_eq!(old.device_id(), created);
+    assert_eq!(old.active_devices(), [created]);
+    drop(old);
+    let current =
+        VaultStore::unlock(&path, Unlock::Password(b"another long master password")).unwrap();
+    assert_eq!(current.active_devices(), [rotated]);
+}
+
+#[test]
+fn a_password_change_on_a_device_store_needs_the_device_key_and_rotates_the_identity() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let created = store.device_id();
+    store
+        .set_master_password(b"long master password", Argon2Profile::Constrained, None)
+        .unwrap();
+    assert_eq!(store.device_id(), created);
+    assert_eq!(
+        store
+            .set_master_password(
+                b"another long master password",
+                Argon2Profile::Constrained,
+                None
+            )
+            .err(),
+        Some(VaultError::CredentialRequired)
+    );
+    store
+        .set_master_password(
+            b"another long master password",
+            Argon2Profile::Constrained,
+            Some(&device_key),
+        )
+        .unwrap();
+    let rotated = store.device_id();
+    assert_ne!(rotated, created);
+    drop(store);
+    for unlock in [
+        Unlock::Device(&device_key),
+        Unlock::Password(b"another long master password"),
+    ] {
+        let store = VaultStore::unlock(&path, unlock).unwrap();
+        assert_eq!(store.device_id(), rotated);
+        assert!(!store.needs_device_enrolment());
+        assert_eq!(store.active_devices(), [rotated]);
+    }
 }
 
 #[test]
@@ -1034,7 +1100,7 @@ fn a_changed_identity_slot_is_refused_by_every_unlock_method() {
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
     let recovery_key = store.create_recovery_key().unwrap();
     store
-        .set_master_password(b"long master password", Argon2Profile::Constrained)
+        .set_master_password(b"long master password", Argon2Profile::Constrained, None)
         .unwrap();
     drop(store);
     let original = slot(&path, "identity");
@@ -1105,7 +1171,7 @@ fn reauthentication_checks_every_credential_without_writing() {
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
     let recovery_key = store.create_recovery_key().unwrap();
     store
-        .set_master_password(b"correct horse battery", Argon2Profile::Constrained)
+        .set_master_password(b"correct horse battery", Argon2Profile::Constrained, None)
         .unwrap();
     let before = all_slots(&path);
     store.reauthenticate(Unlock::Device(&device_key)).unwrap();
@@ -1272,7 +1338,7 @@ fn a_damaged_vault_is_told_apart_from_a_wrong_credential() {
     );
     let recovery_key = store.create_recovery_key().unwrap();
     store
-        .set_master_password(b"correct horse battery", Argon2Profile::Constrained)
+        .set_master_password(b"correct horse battery", Argon2Profile::Constrained, None)
         .unwrap();
     drop(store);
     let wrong = VaultError::Crypto(astra_crypto::CryptoError::Decrypt);
@@ -1577,7 +1643,7 @@ fn composed_and_decomposed_forms_of_a_password_open_the_same_store() {
     let other = directory.path("other.sqlite");
     let mut store = VaultStore::create(&other, Protection::Device(&device_key)).unwrap();
     store
-        .set_master_password(&compatibility, Argon2Profile::Constrained)
+        .set_master_password(&compatibility, Argon2Profile::Constrained, None)
         .unwrap();
     drop(store);
     assert!(VaultStore::unlock(&other, Unlock::Password(&compatibility)).is_ok());

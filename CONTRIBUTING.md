@@ -29,6 +29,8 @@ The hooks run today:
 
 Never bypass hooks with `--no-verify`. Fix the cause instead.
 
+`spec/tools/check_signatures.py` re-checks the vector signatures and opens the HPKE recovery blob with the `cryptography` version pinned in `spec/tools/requirements-signatures.txt`. It is a manual check, not a required CI job.
+
 Fuzz targets live in `core/fuzz` and need a nightly toolchain and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz): `cargo +nightly fuzz run otpauth_parse corpus/otpauth_parse seeds/otpauth_parse`.
 
 ## Branches

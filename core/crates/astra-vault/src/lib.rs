@@ -25,7 +25,10 @@ pub use model::{
     Entry, EntryEdit, Folder, MAX_LIST_LEN, MAX_RECORD_LEN, MAX_VAULT_ENTRIES, Match, Vault,
     VaultKind, classify,
 };
-pub use store::{AddOutcome, Existing, Protection, Unlock, UnlockMethods, VaultStore};
+pub use store::{
+    AddOutcome, Existing, Protection, Rotation, RotationPassword, RotationRecovery, Unlock,
+    UnlockMethods, VaultStore,
+};
 
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing {
@@ -86,7 +89,7 @@ pub mod fuzzing {
         let Some((selector, rest)) = bytes.split_first() else {
             return false;
         };
-        match selector % 7 {
+        match selector % 9 {
             0 => crate::PasswordSlot::from_cbor(rest).is_ok_and(|slot| {
                 assert_eq!(slot.to_cbor(), rest);
                 true
@@ -264,6 +267,14 @@ pub mod fuzzing {
                 let _ = store.trash_entry(personal, item);
                 let _ = store.delete_forever(personal, item);
             }
+            let replacement = astra_crypto::RecoveryKey::generate().expect("fuzz recovery key");
+            store
+                .rotate_keys(crate::Rotation {
+                    recovery: crate::RotationRecovery::Replace(&replacement),
+                    device_key: Some(&key),
+                    password: None,
+                })
+                .expect("fuzz rotation");
             drop(store);
             let connection = rusqlite::Connection::open(&path).expect("fuzz template");
             let mut cells = Vec::new();

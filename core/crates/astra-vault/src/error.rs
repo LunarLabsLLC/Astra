@@ -38,6 +38,8 @@ pub enum VaultError {
     NoRecoveryKey,
     #[error("the Recovery Key was not confirmed as saved")]
     RecoveryKeyUnconfirmed,
+    #[error("the master password may have leaked; set a new one to finish the key rotation")]
+    PasswordChangeRequired,
     #[error("a vault store already exists at this path")]
     AlreadyExists,
     #[error("the vault storage failed")]

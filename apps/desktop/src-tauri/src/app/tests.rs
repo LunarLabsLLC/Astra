@@ -519,21 +519,23 @@ fn a_master_password_is_set_with_the_recovery_key_and_then_asked_for() {
     fixture.desktop.finish_recovery_key(true).unwrap();
     let recovery_key = groups.join("-");
     assert_eq!(
-        fixture
-            .desktop
-            .set_master_password(&recovery_key, Zeroizing::new("short".to_owned())),
+        fixture.desktop.set_master_password(
+            &recovery_key,
+            Zeroizing::new("short".to_owned()),
+            false
+        ),
         Err(UiError::WeakPassword)
     );
     let other = astra_crypto::RecoveryKey::generate().unwrap().encode();
     assert_eq!(
         fixture
             .desktop
-            .set_master_password(&other, password().unwrap()),
+            .set_master_password(&other, password().unwrap(), false),
         Err(UiError::RecoveryKeyWrong)
     );
     fixture
         .desktop
-        .set_master_password(&recovery_key, password().unwrap())
+        .set_master_password(&recovery_key, password().unwrap(), false)
         .unwrap();
     fixture.desktop.lock();
     assert!(fixture.desktop.status().unwrap().password);
@@ -541,6 +543,45 @@ fn a_master_password_is_set_with_the_recovery_key_and_then_asked_for() {
     assert_eq!(
         fixture.desktop.unlock(password()).unwrap(),
         Protection::DesktopKeyring
+    );
+}
+
+#[test]
+fn a_master_password_that_may_have_leaked_rotates_every_key() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    let groups = fixture.desktop.take_recovery_key().unwrap().unwrap();
+    fixture.desktop.finish_recovery_key(true).unwrap();
+    let recovery_key = groups.join("-");
+    fixture
+        .desktop
+        .set_master_password(&recovery_key, password().unwrap(), false)
+        .unwrap();
+    let replacement = || Some(Zeroizing::new("an entirely new master password".to_owned()));
+    let other = astra_crypto::RecoveryKey::generate().unwrap().encode();
+    assert_eq!(
+        fixture
+            .desktop
+            .set_master_password(&other, replacement().unwrap(), true),
+        Err(UiError::RecoveryKeyWrong)
+    );
+    fixture
+        .desktop
+        .set_master_password(&recovery_key, replacement().unwrap(), true)
+        .unwrap();
+    fixture.desktop.lock();
+    assert!(fixture.desktop.unlock(password()).is_err());
+    assert_eq!(
+        fixture.desktop.unlock(replacement()).unwrap(),
+        Protection::DesktopKeyring
+    );
+    assert!(!fixture.desktop.status().unwrap().password_reentry);
+    fixture.desktop.lock();
+    assert!(
+        fixture
+            .desktop
+            .unlock_with_recovery_key(&recovery_key)
+            .is_ok()
     );
 }
 
