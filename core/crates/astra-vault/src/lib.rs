@@ -5,6 +5,7 @@ mod envelope;
 mod error;
 mod hlc;
 mod keys;
+mod merge;
 mod model;
 mod receipt;
 mod registry;

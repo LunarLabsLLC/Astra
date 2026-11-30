@@ -23,6 +23,10 @@ impl Hlc {
         Self::new(ms, 0, device)
     }
 
+    pub(crate) fn ms(self) -> u64 {
+        self.ms
+    }
+
     pub(crate) fn device(self) -> DeviceId {
         self.device
     }

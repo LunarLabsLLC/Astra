@@ -825,6 +825,7 @@ impl VaultStore {
         argon2: Argon2Profile,
     ) -> Result<BTreeMap<VaultId, (u64, [u8; 32])>, VaultError> {
         let connection = &self.connection;
+        self.reseal_outboxes(next)?;
         let rows = db::records(connection)?;
         let mut heads = BTreeMap::new();
         for (vault, state) in &self.vaults {

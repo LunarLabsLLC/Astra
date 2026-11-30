@@ -118,6 +118,10 @@ impl Entry {
         self.trashed
     }
 
+    pub(crate) fn conflicts(&self) -> &[Conflict] {
+        &self.conflicts
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn set_conflicts(&mut self, conflicts: Vec<Conflict>) -> Result<(), VaultError> {
         if conflicts.len() > MAX_CONFLICTS {
@@ -361,6 +365,22 @@ impl Conflict {
         Ok(conflict)
     }
 
+    pub(crate) fn field(&self) -> ConflictField {
+        self.field
+    }
+
+    pub(crate) fn text(&self) -> Option<&str> {
+        self.text.as_deref()
+    }
+
+    pub(crate) fn texts(&self) -> Option<&[String]> {
+        self.texts.as_deref()
+    }
+
+    pub(crate) fn hlc(&self) -> Hlc {
+        self.hlc
+    }
+
     fn check(&self) -> Result<(), VaultError> {
         let text_ok = self.text.as_deref().is_none_or(is_bounded_text);
         let texts_ok = self.texts.as_ref().is_none_or(|texts| {
@@ -419,7 +439,7 @@ pub(crate) enum ConflictField {
 }
 
 impl ConflictField {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Issuer => "issuer",
             Self::Account => "account",

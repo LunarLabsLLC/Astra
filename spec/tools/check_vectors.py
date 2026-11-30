@@ -301,6 +301,7 @@ def check_commits():
     def body(seq, prev, device, counters, registry, changes, nonce, extra):
         built = {
             "v": 3,
+            "hlc": {"ms": 1_700_000_000_000, "device": first, "logical": 3},
             "seq": seq,
             "kind": "personal",
             "meta": {"ct": opaque[seq]["meta"]["ct"], "nonce": bytes([nonce] * 24)},

@@ -12,7 +12,7 @@ use crate::{
     Envelope, ID_LEN, ItemId, KeyId, RecordContext, VaultError, VaultId, WrapContext, WrappedKey,
 };
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SLOTS_TABLE: &str = "
 CREATE TABLE slots (
@@ -46,6 +46,15 @@ CREATE TABLE tombstones (
     item_id BLOB NOT NULL,
     version INTEGER NOT NULL,
     PRIMARY KEY (vault_id, item_id)
+) STRICT;
+CREATE TABLE outbox (
+    vault_id BLOB PRIMARY KEY,
+    nonce BLOB NOT NULL,
+    data BLOB NOT NULL
+) STRICT;
+CREATE TABLE sync_state (
+    name TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
 ) STRICT;";
 
 fn schema_sql() -> String {
@@ -476,6 +485,67 @@ pub(crate) fn put_commit(
     )?)
 }
 
+pub(crate) fn put_outbox(
+    connection: &Connection,
+    vault: VaultId,
+    nonce: &[u8],
+    data: &[u8],
+) -> Result<(), VaultError> {
+    one_row(connection.execute(
+        "INSERT INTO outbox (vault_id, nonce, data) VALUES (?1, ?2, ?3)
+         ON CONFLICT(vault_id) DO UPDATE SET nonce = excluded.nonce, data = excluded.data",
+        params![vault.0, nonce, data],
+    )?)
+}
+
+pub(crate) struct OutboxRow {
+    pub(crate) vault: VaultId,
+    pub(crate) nonce: Vec<u8>,
+    pub(crate) data: Vec<u8>,
+}
+
+pub(crate) fn outbox_rows(connection: &Connection) -> Result<Vec<OutboxRow>, VaultError> {
+    let mut statement =
+        connection.prepare("SELECT vault_id, nonce, data FROM outbox ORDER BY vault_id")?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(vault, nonce, data)| {
+            Ok(OutboxRow {
+                vault: VaultId(id(&vault)?),
+                nonce,
+                data,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn authenticated_time(connection: &Connection) -> Result<Option<u64>, VaultError> {
+    let ms = connection
+        .query_row(
+            "SELECT value FROM sync_state WHERE name = 'authenticated-ms'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?;
+    ms.map(from_sql).transpose()
+}
+
+pub(crate) fn put_authenticated_time(connection: &Connection, ms: u64) -> Result<(), VaultError> {
+    one_row(connection.execute(
+        "INSERT INTO sync_state (name, value) VALUES ('authenticated-ms', ?1)
+         ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+        [to_sql(ms)?],
+    )?)
+}
+
 pub(crate) fn stored_vaults(connection: &Connection) -> Result<Vec<VaultId>, VaultError> {
     let mut statement = connection.prepare(
         "SELECT vault_id FROM commits UNION SELECT vault_id FROM records
@@ -583,7 +653,7 @@ mod tests {
         assert_eq!(create(&path).err(), Some(VaultError::AlreadyExists));
         open(&path)
             .unwrap()
-            .pragma_update(None, "user_version", 3)
+            .pragma_update(None, "user_version", 4)
             .unwrap();
         assert_eq!(open(&path).err(), Some(VaultError::UnsupportedVersion));
         std::fs::remove_dir_all(&directory).unwrap();
