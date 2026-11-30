@@ -283,6 +283,7 @@
     await until(() => rows().length === 2, "codes again");
     await report("quick");
     await report("wait", "quickdone");
+    await report("wait", "codecopied");
     await report("ok", "quick search copies a code");
     press("l", { ctrlKey: true });
     await until(() => heading("Vault locked"), "locked");

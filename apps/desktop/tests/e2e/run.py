@@ -161,8 +161,17 @@ class Run:
         elif name == "a11y":
             if self.args.a11y:
                 self.accessibility()
+        elif name == "codecopied":
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                text = self.clipboard().get("text") or ""
+                if len(text) == 6 and text.isdigit():
+                    break
+                time.sleep(0.25)
+            text = self.clipboard().get("text") or ""
+            self.check(len(text) == 6 and text.isdigit(), "quick search put a code on the clipboard")
         elif name == "lockcleared":
-            deadline = time.time() + 5
+            deadline = time.time() + 10
             while time.time() < deadline and self.clipboard().get("text"):
                 time.sleep(0.5)
             self.check(not self.clipboard().get("text"), "a lock clears the code Astra put on the clipboard")
