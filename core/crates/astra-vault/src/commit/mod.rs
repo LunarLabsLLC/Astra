@@ -50,6 +50,7 @@ pub(crate) struct CommitHeader {
     pub(crate) registry: (u64, Hash),
     pub(crate) rekey: bool,
     pub(crate) vault_key: Option<WrappedKey>,
+    pub(crate) hlc: Hlc,
     pub(crate) changes: Vec<RecordChange>,
     pub(crate) records: (u64, Hash),
     pub(crate) min_suite: u64,
@@ -103,6 +104,7 @@ impl CommitHeader {
             registry,
             rekey: false,
             vault_key: None,
+            hlc: previous.map_or_else(|| Hlc::at(0, device), |previous| previous.header.hlc),
             changes: Vec::new(),
             records: (0, [0; KEY_LEN]),
             min_suite,
@@ -464,6 +466,8 @@ struct WireCommit {
 #[derive(Serialize, Deserialize)]
 struct WireBody {
     v: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hlc: Option<WireHlc>,
     seq: u64,
     kind: String,
     meta: WireMeta,
@@ -487,6 +491,7 @@ impl WireBody {
     fn from_header(header: &CommitHeader, nonce: &Nonce, ciphertext: &[u8]) -> Self {
         Self {
             v: COMMIT_VERSION,
+            hlc: Some(header.hlc.wire()),
             seq: header.seq,
             kind: header.kind.name().to_owned(),
             meta: WireMeta {
@@ -603,6 +608,7 @@ impl WireBody {
             counters,
             registry: (self.registry.seq, self.registry.hash.into_array()),
             rekey: self.rekey,
+            hlc: Hlc::from_wire(self.hlc.ok_or(VaultError::Malformed)?)?,
             vault_key: self
                 .vault_key
                 .as_deref()
@@ -750,6 +756,7 @@ mod tests {
             .collect();
         header.records = (3, record_set_digest(VAULT, 0, &leaves()));
         header.argon2 = Argon2Profile::Standard;
+        header.hlc = Hlc::new(CHANGE_MS, 3, FIRST);
         seal(header, &signer(1), 0x24)
     }
 
@@ -803,6 +810,11 @@ mod tests {
             (
                 "a change without an hlc",
                 edit(&|body| body.changes[0].hlc = None),
+                "malformed",
+            ),
+            (
+                "a commit without an hlc",
+                edit(&|body| body.hlc = None),
                 "malformed",
             ),
             (
@@ -977,7 +989,7 @@ mod tests {
             })
         };
         json!({
-            "description": "Vault commits v3: deterministic CBOR {sig, body: bstr(commit_body)}; the signature covers \"astra/v1/vault-commit\" || commit_body; prev is SHA-256 of the previous commit_body; each change carries hlc {ms, device, logical} for the commit's device; records.digest is SHA-256 of the record-set preimage, the CBOR array [\"astra/v1/record-set\", vault, epoch, [leaf...]] with leaves {env?, key?, item, live, version} sorted by item. Version 2 is refused",
+            "description": "Vault commits v3: deterministic CBOR {sig, body: bstr(commit_body)}; the signature covers \"astra/v1/vault-commit\" || commit_body; prev is SHA-256 of the previous commit_body; the body carries hlc {ms, device, logical} for the vault meta, copied forward when name and order do not change, and each change carries its own hlc for the commit's device; records.digest is SHA-256 of the record-set preimage, the CBOR array [\"astra/v1/record-set\", vault, epoch, [leaf...]] with leaves {env?, key?, item, live, version} sorted by item. Version 2 is refused",
             "confirmed_by": "SHA-256 of the preimage and of each body, and every Ed25519 signature, checked with the Python cryptography package; the preimage, every body and commit rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the signatures, the meta ciphertext and the wrapped vault key from this file",
             "vault_id_hex": hex::encode(VAULT.0),
             "vault_key_hex": hex::encode([0x42u8; KEY_LEN]),
@@ -1259,6 +1271,9 @@ mod tests {
         rekeyed.check_follows(&next).unwrap();
         assert!(rekeyed.header().rekey);
         assert_eq!(rekeyed.header().epoch, 1);
+        assert!(next.header().changes.is_empty());
+        assert_eq!(next.header().hlc, genesis.header().hlc);
+        assert_eq!(rekeyed.header().hlc, genesis.header().hlc);
         assert_eq!(
             rekeyed.open_meta(&self::rekeyed()).unwrap().name(),
             "Personal"
