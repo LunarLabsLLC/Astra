@@ -54,6 +54,9 @@ final class AstraUITests: XCTestCase {
         for _ in 0..<20 where !codes.exists {
             matchFace()
             if codes.waitForExistence(timeout: 1) { break }
+            if app.buttons["try-again"].exists, app.buttons["try-again"].isHittable {
+                app.buttons["try-again"].tap()
+            }
             if app.buttons["unlock-device"].exists, app.buttons["unlock-device"].isHittable {
                 app.buttons["unlock-device"].tap()
             }
