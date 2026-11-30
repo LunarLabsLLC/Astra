@@ -53,7 +53,13 @@ enum TypeStyle {
         case .mono:
             base = UIFont(name: spec.weight >= 500 ? "DMMono-Medium" : "DMMono-Regular", size: spec.size)
         case .heading, .body:
-            let name = spec.family == .heading ? "Outfit-Regular" : "DMSans-Regular"
+            let family = spec.family == .heading ? "Outfit" : "DMSans"
+            let instance = spec.weight >= 600 ? "SemiBold" : spec.weight >= 500 ? "Medium" : "Regular"
+            let name = "\(family)-Regular"
+            if let named = UIFont(name: "\(family)-\(instance)", size: spec.size), named.fontName.contains(instance) {
+                base = named
+                break
+            }
             let descriptor = UIFontDescriptor(name: name, size: spec.size).addingAttributes([
                 UIFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String): [Self.weightAxis: spec.weight]
             ])

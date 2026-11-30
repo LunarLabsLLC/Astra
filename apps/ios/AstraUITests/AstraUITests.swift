@@ -10,7 +10,9 @@ final class AstraUITests: XCTestCase {
     }
 
     private func matchFace() {
-        notify_post("com.apple.BiometricKit_Sim.pearl.match")
+        typealias Post = @convention(c) (UnsafePointer<CChar>) -> UInt32
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "notify_post") else { return }
+        _ = unsafeBitCast(symbol, to: Post.self)("com.apple.BiometricKit_Sim.pearl.match")
     }
 
     private func createVault(seed: Bool = false) {

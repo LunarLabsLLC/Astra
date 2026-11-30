@@ -5,6 +5,7 @@ ios=$(cd "$(dirname "$0")/.." && pwd)
 core=$(cd "$ios/../../core" && pwd)
 generated="$ios/Generated"
 targets="aarch64-apple-ios aarch64-apple-ios-sim"
+export IPHONEOS_DEPLOYMENT_TARGET=18.0
 
 for target in $targets; do
   cargo rustc --manifest-path "$core/Cargo.toml" -p astra-ffi --lib --release --locked \
@@ -13,10 +14,10 @@ done
 
 rm -rf "$generated"
 mkdir -p "$generated/bindings" "$generated/headers"
-cargo run --manifest-path "$core/Cargo.toml" -p astra-ffi --release --locked -q \
+(cd "$core" && cargo run -p astra-ffi --release --locked -q \
   --features bindgen --bin uniffi-bindgen -- generate \
   --library "$core/target/aarch64-apple-ios-sim/release/libastra_ffi.a" \
-  --language swift --out-dir "$generated/bindings"
+  --language swift --out-dir "$generated/bindings")
 
 cp "$generated/bindings/AstraFFIFFI.h" "$generated/headers/"
 cp "$generated/bindings/AstraFFIFFI.modulemap" "$generated/headers/module.modulemap"

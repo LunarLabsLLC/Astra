@@ -65,7 +65,12 @@ struct VaultData {
         data.trash = (try? store.trash()) ?? []
         let trashed = Set(data.trash.map(\.id))
         for vault in data.vaults {
-            data.entries[vault.id] = data.entries[vault.id]?.filter { !trashed.contains($0.id) }
+            let folders = Set((data.folders[vault.id] ?? []).map(\.id))
+            data.entries[vault.id] = data.entries[vault.id]?.filter { !trashed.contains($0.id) }.map { entry in
+                var entry = entry
+                if let folder = entry.folderId, !folders.contains(folder) { entry.folderId = nil }
+                return entry
+            }
         }
         return data
     }

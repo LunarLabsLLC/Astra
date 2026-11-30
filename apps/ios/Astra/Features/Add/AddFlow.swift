@@ -214,7 +214,7 @@ struct ManualEntryView: View {
         )
         do {
             let result = try model.store.addManual(vaultId: vault.id, entry: entry, secretBase32: Data(secret.uppercased().utf8), allowSeedSwap: allowSeedSwap)
-            outcome = model.handle(result, name: AccountText.named(entry), vault: vault, folder: folder, data: data) {
+            outcome = model.handle(result, name: [entry.issuer, entry.label].compactMap { $0 }.joined(separator: " · "), vault: vault, folder: folder, data: data) {
                 add(data, allowSeedSwap: true)
             }
             if case .added = result { dismiss() }

@@ -114,10 +114,14 @@ struct DeviceKeys {
     func authenticate(reason: String, method: UnlockMethod? = nil) async throws -> LAContext {
         guard let record else { throw DeviceKeyError.Invalidated }
         let context = LAContext()
-        let access = try accessControl(method: method ?? record.method, privateKeyUsage: record.kind == .secureEnclave)
-        let operation: LAAccessControlOperation = record.kind == .secureEnclave ? .useKeyKeyExchange : .useItem
         do {
-            _ = try await context.evaluateAccessControl(access, operation: operation, localizedReason: reason)
+            if (method ?? record.method) == .biometry {
+                _ = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            } else {
+                let access = try accessControl(method: .passcode, privateKeyUsage: record.kind == .secureEnclave)
+                let operation: LAAccessControlOperation = record.kind == .secureEnclave ? .useKeyKeyExchange : .useItem
+                _ = try await context.evaluateAccessControl(access, operation: operation, localizedReason: reason)
+            }
         } catch {
             throw Self.reason(for: error)
         }
