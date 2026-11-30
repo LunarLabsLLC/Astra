@@ -1,10 +1,12 @@
 uniffi::setup_scaffolding!();
 
+mod anchor;
 mod device;
 mod error;
 mod model;
 mod store;
 
+pub use anchor::{AnchorError, AnchorPoint, AnchorWarning, FreshnessAnchor};
 pub use device::{AgreementKey, DeviceKey, DeviceKeyError, ProtectionLevel, WrappingKey};
 pub use error::AstraError;
 pub use model::{

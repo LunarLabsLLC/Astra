@@ -567,7 +567,7 @@ impl VaultStore {
         outcome?;
         self.pending.clear();
         self.revision = self.revision.wrapping_add(1);
-        Ok(())
+        self.publish_anchor()
     }
 
     fn write_epoch(

@@ -3,11 +3,11 @@ use std::sync::{Arc, Mutex};
 
 use astra_crypto::{NONCE_LEN, Nonce, Purpose, SubKey, SymmetricKey};
 use astra_ffi::{
-    AddResult, AgreementKey, AstraError, AstraStore, BackupCredential, BackupProtection,
-    Credential, DeviceKey, DeviceKeyError, EntryChange, EntryKind, EntryRef, ExistingEntry,
-    ManualEntry, NewProtection, OtpAlgorithm, PasswordProfile, PasswordStrength, ProtectionLevel,
-    RecoveryKeyDisplay, RestoreItemView, RestoreOutcome, SecretBytes, WrappingKey, inspect_backup,
-    password_strength,
+    AddResult, AgreementKey, AnchorError, AnchorPoint, AnchorWarning, AstraError, AstraStore,
+    BackupCredential, BackupProtection, Credential, DeviceKey, DeviceKeyError, EntryChange,
+    EntryKind, EntryRef, ExistingEntry, FreshnessAnchor, ManualEntry, NewProtection, OtpAlgorithm,
+    PasswordProfile, PasswordStrength, ProtectionLevel, RecoveryKeyDisplay, RestoreItemView,
+    RestoreOutcome, SecretBytes, WrappingKey, inspect_backup, password_strength,
 };
 use data_encoding::BASE32_NOPAD;
 use p256::elliptic_curve::Generate;
@@ -2409,4 +2409,59 @@ fn revoking_a_device_refuses_a_weak_or_unreported_credential() {
             .err(),
         Some(AstraError::NotFound)
     );
+}
+
+struct MemoryAnchor {
+    stamps: Mutex<std::collections::BTreeMap<String, (u64, Vec<u8>)>>,
+}
+
+impl FreshnessAnchor for MemoryAnchor {
+    fn anchor_read(&self, store: String) -> Result<Option<AnchorPoint>, AnchorError> {
+        Ok(self
+            .stamps
+            .lock()
+            .unwrap()
+            .get(&store)
+            .map(|(generation, digest)| AnchorPoint {
+                generation: *generation,
+                digest: digest.clone(),
+            }))
+    }
+
+    fn anchor_write(
+        &self,
+        store: String,
+        generation: u64,
+        digest: Vec<u8>,
+    ) -> Result<(), AnchorError> {
+        self.stamps
+            .lock()
+            .unwrap()
+            .insert(store, (generation, digest));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_missing_anchor_is_recreated_and_reported_when_sync_is_off() {
+    let directory = TempDir::new();
+    let anchor = Arc::new(MemoryAnchor {
+        stamps: Mutex::new(std::collections::BTreeMap::new()),
+    });
+    let store = directory.store("vault.sqlite");
+    store.bind_anchor(anchor.clone()).unwrap();
+    let key = TestKey::new(Ok(ProtectionLevel::Keyring));
+    create(&store, new_device(&key));
+    assert_eq!(store.anchor_warning().unwrap(), None);
+    store.lock();
+    anchor.stamps.lock().unwrap().clear();
+    store.unlock(device(&key)).unwrap();
+    assert_eq!(
+        store.anchor_warning().unwrap(),
+        Some(AnchorWarning::Recreated)
+    );
+    store.lock();
+    store.unlock(device(&key)).unwrap();
+    assert_eq!(store.anchor_warning().unwrap(), None);
+    assert_eq!(anchor.stamps.lock().unwrap().len(), 1);
 }

@@ -13,6 +13,7 @@ use astra_vault::{
 use data_encoding::HEXLOWER;
 use zeroize::Zeroizing;
 
+use crate::anchor::{AnchorWarning, FreshnessAnchor, PlatformAnchor};
 use crate::device::PlatformKey;
 use crate::{
     AddResult, AstraError, BackupCredential, BackupInfo, BackupProtection, Credential, CurrentCode,
@@ -54,6 +55,7 @@ enum State {
 pub struct AstraStore {
     path: PathBuf,
     state: Mutex<State>,
+    anchor: Mutex<Option<Arc<PlatformAnchor>>>,
     unlocked: AtomicBool,
     tickets: AtomicU64,
 }
@@ -65,9 +67,26 @@ impl AstraStore {
         Arc::new(Self {
             path: PathBuf::from(path),
             state: Mutex::new(State::Locked),
+            anchor: Mutex::new(None),
             unlocked: AtomicBool::new(false),
             tickets: AtomicU64::new(0),
         })
+    }
+
+    pub fn bind_anchor(&self, anchor: Arc<dyn FreshnessAnchor>) -> Result<(), AstraError> {
+        let state = self.state();
+        if !matches!(*state, State::Locked) {
+            return Err(AstraError::AlreadyUnlocked);
+        }
+        *self
+            .anchor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(PlatformAnchor::new(anchor));
+        Ok(())
+    }
+
+    pub fn anchor_warning(&self) -> Result<Option<AnchorWarning>, AstraError> {
+        self.with(|session| Ok(session.store.anchor_warning().map(AnchorWarning::from)))
     }
 
     pub fn exists(&self) -> bool {
@@ -139,7 +158,7 @@ impl AstraStore {
     pub fn unlock(&self, credential: Credential) -> Result<(), AstraError> {
         self.open_with(false, || {
             let (store, protection) =
-                with_credential(credential, |unlock| VaultStore::unlock(&self.path, unlock))?;
+                with_credential(credential, |unlock| self.open_store(unlock))?;
             Ok(Session::new(store, protection))
         })
     }
@@ -962,15 +981,14 @@ impl AstraStore {
             let (store, protection) = match protection {
                 NewProtection::Device { key } => {
                     let platform = PlatformKey::new(&key);
-                    let store = VaultStore::create(&self.path, Protection::Device(&platform))
+                    let store = self
+                        .new_store(Protection::Device(&platform))
                         .map_err(|error| device_error(&platform, error))?;
                     (store, Some(platform.protection_level()))
                 }
                 NewProtection::Password { password, profile } => {
-                    let store = VaultStore::create(
-                        &self.path,
-                        Protection::Password(password.bytes(), argon2(profile)),
-                    )?;
+                    let store =
+                        self.new_store(Protection::Password(password.bytes(), argon2(profile)))?;
                     (store, None)
                 }
             };
@@ -986,6 +1004,28 @@ impl AstraStore {
             }
             Ok(session)
         })
+    }
+
+    fn bound_anchor(&self) -> Option<Arc<dyn astra_vault::FreshnessAnchor>> {
+        self.anchor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .map(|anchor| anchor as Arc<dyn astra_vault::FreshnessAnchor>)
+    }
+
+    fn open_store(&self, unlock: Unlock<'_>) -> Result<VaultStore, VaultError> {
+        match self.bound_anchor() {
+            Some(anchor) => VaultStore::unlock_anchored(&self.path, unlock, anchor),
+            None => VaultStore::unlock(&self.path, unlock),
+        }
+    }
+
+    fn new_store(&self, protection: Protection<'_>) -> Result<VaultStore, VaultError> {
+        match self.bound_anchor() {
+            Some(anchor) => VaultStore::create_anchored(&self.path, protection, anchor),
+            None => VaultStore::create(&self.path, protection),
+        }
     }
 
     fn add(
