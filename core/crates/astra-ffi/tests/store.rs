@@ -142,6 +142,7 @@ fn a_pending_recovery_key_survives_until_it_is_saved_or_skipped() {
     store
         .create_with_pending_recovery_key(new_device(&key))
         .unwrap();
+    assert!(store.take_new_recovery_key().unwrap().is_none());
     let shown = store.pending_new_recovery_key().unwrap().unwrap().grouped();
     assert!(!store.recovery_key_displayed().unwrap());
     store.lock();
