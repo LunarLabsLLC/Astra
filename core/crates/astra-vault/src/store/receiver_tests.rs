@@ -322,7 +322,8 @@ fn a_keyring_entry_that_changes_the_account_keys_is_refused_and_the_store_still_
             password: Some(RotationPassword::Current(PASSWORD)),
         })
         .unwrap();
-    let swapped = Keyring::generate(store.keyring.recovery).unwrap();
+    let swapped =
+        Keyring::generate(store.keyring.recovery.zip(store.keyring.backup_auth())).unwrap();
     let entry = store
         .registry
         .clone()
@@ -384,10 +385,16 @@ fn a_set_recovery_this_store_did_not_write_is_refused_and_the_store_still_opens(
             &[&other_key, &replacement_signer],
         )
         .unwrap();
-    let keyring = store.keyring.with_recovery(Some(RecoveryPublic {
-        seal: replacement.sealing_key().unwrap().public_key(),
-        sign: replacement_signer.verifying_key(),
-    }));
+    let keyring = store
+        .keyring
+        .with_recovery(
+            Some(RecoveryPublic {
+                seal: replacement.sealing_key().unwrap().public_key(),
+                sign: replacement_signer.verifying_key(),
+            }),
+            Some(crate::backup::derive_backup_auth(&replacement)),
+        )
+        .unwrap();
     let ring = registry
         .append(
             EntryKind::Keyring {

@@ -625,6 +625,7 @@ fn storage_holds_no_plaintext_and_only_opaque_columns() {
         slots,
         [
             "account",
+            "backup-auth",
             "device",
             "identity",
             "recovery",

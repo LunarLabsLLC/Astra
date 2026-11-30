@@ -187,14 +187,22 @@ pub(crate) struct Keyring {
     uek: Zeroizing<[u8; KEY_LEN]>,
     ask: Zeroizing<[u8; KEY_LEN]>,
     pub(crate) recovery: Option<RecoveryPublic>,
+    backup_auth: Option<Zeroizing<[u8; KEY_LEN]>>,
 }
 
 impl Keyring {
-    pub(crate) fn generate(recovery: Option<RecoveryPublic>) -> Result<Self, VaultError> {
+    pub(crate) fn generate(
+        recovery: Option<(RecoveryPublic, [u8; KEY_LEN])>,
+    ) -> Result<Self, VaultError> {
+        let (recovery, backup_auth) = match recovery {
+            Some((recovery, backup_auth)) => (Some(recovery), Some(Zeroizing::new(backup_auth))),
+            None => (None, None),
+        };
         Ok(Self {
             uek: Zeroizing::new(astra_crypto::random_bytes()?),
             ask: Zeroizing::new(astra_crypto::random_bytes()?),
             recovery,
+            backup_auth,
         })
     }
 
@@ -204,12 +212,24 @@ impl Keyring {
         Ok((uek, ask))
     }
 
-    pub(crate) fn with_recovery(&self, recovery: Option<RecoveryPublic>) -> Self {
-        Self {
+    pub(crate) fn backup_auth(&self) -> Option<[u8; KEY_LEN]> {
+        self.backup_auth.as_ref().map(|auth| **auth)
+    }
+
+    pub(crate) fn with_recovery(
+        &self,
+        recovery: Option<RecoveryPublic>,
+        backup_auth: Option<[u8; KEY_LEN]>,
+    ) -> Result<Self, VaultError> {
+        if recovery.is_some() != backup_auth.is_some() {
+            return Err(VaultError::InvalidField);
+        }
+        Ok(Self {
             uek: self.uek.clone(),
             ask: self.ask.clone(),
             recovery,
-        }
+            backup_auth: backup_auth.map(Zeroizing::new),
+        })
     }
 
     pub(crate) fn seal(
@@ -228,6 +248,10 @@ impl Keyring {
                 sign_pub: self
                     .recovery
                     .map(|recovery| ByteArray::new(recovery.sign.to_bytes())),
+                backup_auth: self
+                    .backup_auth
+                    .as_ref()
+                    .map(|auth| SecretBytes(Zeroizing::new(auth.to_vec()))),
             },
             256,
         );
@@ -270,10 +294,15 @@ impl Keyring {
             (None, None) => None,
             _ => return Err(VaultError::Malformed),
         };
+        let backup_auth = wire.backup_auth.map(|bytes| seed(&bytes)).transpose()?;
+        if recovery.is_some() != backup_auth.is_some() {
+            return Err(VaultError::Malformed);
+        }
         Ok(Self {
             uek: seed(&wire.uek)?,
             ask: seed(&wire.ask)?,
             recovery,
+            backup_auth,
         })
     }
 }
@@ -329,12 +358,14 @@ struct WireKeyring {
     seal_pub: Option<ByteArray<SEALING_PUBLIC_KEY_LEN>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sign_pub: Option<ByteArray<PUBLIC_KEY_LEN>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backup_auth: Option<SecretBytes>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use astra_crypto::RecoveryKey;
+    use astra_crypto::{Purpose, RecoveryKey};
 
     #[test]
     fn the_keyring_opens_only_for_its_account_and_epoch() {
@@ -345,12 +376,19 @@ mod tests {
             seal: recovery_key.sealing_key().unwrap().public_key(),
             sign: recovery_key.signing_key().verifying_key(),
         };
+        let backup_auth = recovery_key
+            .key()
+            .derive(Purpose::BackupAuth)
+            .mac_bytes()
+            .unwrap();
         let keyring = Keyring::generate(None)
             .unwrap()
-            .with_recovery(Some(recovery));
+            .with_recovery(Some(recovery), Some(backup_auth))
+            .unwrap();
         let sealed = keyring.seal(&user_key, account, 0).unwrap();
         let opened = Keyring::open(&user_key, account, 0, &sealed).unwrap();
         assert_eq!(opened.recovery, Some(recovery));
+        assert_eq!(opened.backup_auth(), Some(backup_auth));
         assert_eq!((*opened.uek, *opened.ask), (*keyring.uek, *keyring.ask));
         assert_ne!(*keyring.uek, *keyring.ask);
         for (key, account, epoch) in [
@@ -365,7 +403,8 @@ mod tests {
             assert!(Keyring::open(&key, account, epoch, &sealed).is_err());
         }
         let cleared = keyring
-            .with_recovery(None)
+            .with_recovery(None, None)
+            .unwrap()
             .seal(&user_key, account, 0)
             .unwrap();
         assert_eq!(

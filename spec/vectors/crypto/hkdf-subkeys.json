@@ -50,6 +50,10 @@
     {
       "label": "astra/v1/password-identity",
       "okm_hex": "f8d13fbfa6bc086b6cc500a34e984029fb9f1f33d048856a6d0468835018bf59"
+    },
+    {
+      "label": "astra/v1/backup-auth",
+      "okm_hex": "f9aa4acebb531bf771276ee2916b1284ef5296ecf9d33eb3a3be73f6f44b5796"
     }
   ]
 }

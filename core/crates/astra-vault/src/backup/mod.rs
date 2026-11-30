@@ -1,6 +1,6 @@
 use astra_crypto::{
-    Argon2Profile, ENCAPPED_KEY_LEN, NONCE_LEN, Nonce, Purpose, RecoveryKey, SealedKey,
-    SealingPublicKey, Suite, SymmetricKey, TAG_LEN, WRAPPED_KEY_LEN, seal_key,
+    Argon2Profile, ENCAPPED_KEY_LEN, KEY_LEN, NONCE_LEN, Nonce, Purpose, RecoveryKey, SealedKey,
+    SealingPublicKey, SubKey, Suite, SymmetricKey, TAG_LEN, WRAPPED_KEY_LEN, seal_key,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -21,6 +21,14 @@ pub const BACKUP_LABEL: &str = "astra/v1/backup";
 pub const BACKUP_SEAL_INFO: &[u8] = b"astra/v1/backup-recovery-seal";
 pub const MAX_BACKUP_LEN: usize = 16 * 1024 * 1024;
 
+pub(crate) fn derive_backup_auth(recovery_key: &RecoveryKey) -> [u8; KEY_LEN] {
+    recovery_key
+        .key()
+        .derive(Purpose::BackupAuth)
+        .mac_bytes()
+        .expect("backup-auth is a MAC purpose")
+}
+
 pub enum BackupProtection<'a> {
     RecoveryKey,
     Password(&'a [u8]),
@@ -37,6 +45,7 @@ pub struct BackupFile {
     created: u64,
     recovery: Option<SealedKey>,
     password: Option<PasswordSlot>,
+    mac: Option<[u8; KEY_LEN]>,
     nonce: Nonce,
     ciphertext: Vec<u8>,
 }
@@ -110,9 +119,13 @@ impl BackupFile {
         recovery: Option<&SealingPublicKey>,
         password: Option<&[u8]>,
         created: u64,
+        backup_auth: Option<&[u8; KEY_LEN]>,
     ) -> Result<Self, VaultError> {
         if recovery.is_none() && password.is_none() {
             return Err(VaultError::NoRecoveryKey);
+        }
+        if recovery.is_some() != backup_auth.is_some() {
+            return Err(VaultError::InvalidField);
         }
         let backup_key = SymmetricKey::generate()?;
         let aad = header_aad(created);
@@ -132,10 +145,17 @@ impl BackupFile {
         let nonce = Nonce::generate()?;
         let ciphertext =
             astra_crypto::encrypt(&backup_key.derive(Purpose::Backup), &nonce, &aad, plaintext)?;
+        let mac = backup_auth
+            .map(|auth| {
+                SubKey::from_mac_bytes(Purpose::BackupAuth, *auth)
+                    .and_then(|key| key.mac(plaintext))
+            })
+            .transpose()?;
         Ok(Self {
             created,
             recovery,
             password,
+            mac,
             nonce,
             ciphertext,
         })
@@ -157,6 +177,7 @@ impl BackupFile {
         encode(&WireBackup {
             v: FORMAT_VERSION,
             ct: ByteBuf::from(self.ciphertext.clone()),
+            mac: self.mac.map(ByteArray::new),
             nonce: ByteArray::new(*self.nonce.as_bytes()),
             suite: Suite::One.id(),
             created: self.created,
@@ -174,7 +195,10 @@ impl BackupFile {
             return Err(VaultError::UnsupportedVersion);
         }
         Suite::from_id(wire.suite).ok_or(VaultError::UnsupportedSuite)?;
-        if wire.ct.len() < TAG_LEN || (wire.password.is_none() && wire.recovery.is_none()) {
+        if wire.ct.len() < TAG_LEN
+            || (wire.password.is_none() && wire.recovery.is_none())
+            || wire.recovery.is_some() != wire.mac.is_some()
+        {
             return Err(VaultError::Malformed);
         }
         Ok(Self {
@@ -187,6 +211,7 @@ impl BackupFile {
                 .password
                 .map(|slot| PasswordSlot::from_cbor(&slot))
                 .transpose()?,
+            mac: wire.mac.map(ByteArray::into_array),
             nonce: Nonce::from_bytes(wire.nonce.into_array()),
             ciphertext: wire.ct.into_vec(),
         })
@@ -194,17 +219,22 @@ impl BackupFile {
 
     pub fn open(&self, unlock: BackupUnlock<'_>) -> Result<BackupContents, VaultError> {
         let aad = header_aad(self.created);
-        let backup_key = match unlock {
-            BackupUnlock::RecoveryKey(recovery_key) => recovery_key.sealing_key()?.open_key(
-                BACKUP_SEAL_INFO,
-                &aad,
-                self.recovery.as_ref().ok_or(VaultError::NotFound)?,
-            )?,
-            BackupUnlock::Password(password) => self
-                .password
-                .as_ref()
-                .ok_or(VaultError::NotFound)?
-                .open(password, PasswordTarget::BackupKey)?,
+        let (backup_key, recovery_key) = match unlock {
+            BackupUnlock::RecoveryKey(recovery_key) => (
+                recovery_key.sealing_key()?.open_key(
+                    BACKUP_SEAL_INFO,
+                    &aad,
+                    self.recovery.as_ref().ok_or(VaultError::NotFound)?,
+                )?,
+                Some(recovery_key),
+            ),
+            BackupUnlock::Password(password) => (
+                self.password
+                    .as_ref()
+                    .ok_or(VaultError::NotFound)?
+                    .open(password, PasswordTarget::BackupKey)?,
+                None,
+            ),
         };
         let plaintext = astra_crypto::decrypt(
             &backup_key.derive(Purpose::Backup),
@@ -213,6 +243,14 @@ impl BackupFile {
             &self.ciphertext,
         )
         .map_err(|_| VaultError::Damaged)?;
+        if let Some(recovery_key) = recovery_key {
+            let tag = self.mac.ok_or(VaultError::Tampered)?;
+            recovery_key
+                .key()
+                .derive(Purpose::BackupAuth)
+                .verify(plaintext.as_bytes(), &tag)
+                .map_err(|_| VaultError::Tampered)?;
+        }
         BackupContents::from_cbor(plaintext.as_bytes()).map_err(|error| match error {
             VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => error,
             _ => VaultError::Damaged,
@@ -350,11 +388,12 @@ impl VaultStore {
         credential: Option<Unlock<'_>>,
     ) -> Result<Vec<u8>, VaultError> {
         self.check_current()?;
-        let recovery = match protection {
-            BackupProtection::Password(_) => None,
-            BackupProtection::RecoveryKey | BackupProtection::RecoveryKeyAndPassword(_) => {
-                Some(self.recovery_public().ok_or(VaultError::NoRecoveryKey)?)
-            }
+        let (recovery, backup_auth) = match protection {
+            BackupProtection::Password(_) => (None, None),
+            BackupProtection::RecoveryKey | BackupProtection::RecoveryKeyAndPassword(_) => (
+                Some(self.recovery_public().ok_or(VaultError::NoRecoveryKey)?),
+                Some(self.backup_auth().ok_or(VaultError::Tampered)?),
+            ),
         };
         let password = match protection {
             BackupProtection::RecoveryKey => None,
@@ -375,10 +414,14 @@ impl VaultStore {
             }
         }
         let contents = self.backup_contents()?;
-        Ok(
-            BackupFile::seal(&contents.to_cbor(), recovery.as_ref(), password, unix_now())?
-                .to_bytes(),
-        )
+        Ok(BackupFile::seal(
+            &contents.to_cbor(),
+            recovery.as_ref(),
+            password,
+            unix_now(),
+            backup_auth.as_ref(),
+        )?
+        .to_bytes())
     }
 
     fn backup_contents(&self) -> Result<BackupContents, VaultError> {
@@ -656,6 +699,8 @@ fn header_aad(created: u64) -> Vec<u8> {
 struct WireBackup {
     v: u64,
     ct: ByteBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mac: Option<ByteArray<KEY_LEN>>,
     nonce: ByteArray<NONCE_LEN>,
     suite: u64,
     created: u64,
@@ -707,6 +752,8 @@ mod tests {
         folder_record_hex: String,
         backup_hex: String,
         recovery_only_backup_hex: String,
+        backup_auth_hex: String,
+        mac_hex: String,
         decode_failures: Vec<Failure>,
         open_failures: Vec<OpenFailure>,
     }
@@ -768,10 +815,26 @@ mod tests {
     #[test]
     fn the_shared_backup_opens_with_the_recovery_key_and_the_password() {
         let vectors = vectors();
+        let recovery_key = RecoveryKey::parse(&vectors.recovery_key).unwrap();
+        assert_eq!(
+            hex::encode(derive_backup_auth(&recovery_key)),
+            vectors.backup_auth_hex
+        );
+        let contents = hex::decode(&vectors.contents_hex).unwrap();
+        let mac = SubKey::from_mac_bytes(
+            Purpose::BackupAuth,
+            hex::decode(&vectors.backup_auth_hex)
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        )
+        .unwrap()
+        .mac(&contents)
+        .unwrap();
+        assert_eq!(hex::encode(mac), vectors.mac_hex);
         let backup = file(&vectors.backup_hex);
         assert_eq!(hex::encode(backup.to_bytes()), vectors.backup_hex);
         assert!(backup.has_recovery_slot() && backup.has_password_slot());
-        let recovery_key = RecoveryKey::parse(&vectors.recovery_key).unwrap();
         check_contents(
             &vectors,
             &backup
@@ -1459,5 +1522,178 @@ mod review_regressions {
                 .add_entry(other, otp("one more", b"a shared test seed"), false)
                 .is_ok()
         );
+    }
+}
+
+#[cfg(test)]
+mod authentication {
+    use super::*;
+    use crate::Protection;
+    use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
+
+    fn otp(account: &str) -> OtpUri {
+        OtpUri::new(
+            OtpKind::Totp {
+                period: Period::DEFAULT,
+            },
+            Secret::from_bytes(b"12345678901234567890".to_vec()).unwrap(),
+            Algorithm::Sha1,
+            Digits::DEFAULT,
+            Some("GitHub".to_owned()),
+            account.to_owned(),
+        )
+        .unwrap()
+    }
+
+    struct Fixture {
+        directory: std::path::PathBuf,
+        store: VaultStore,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    fn fixture() -> Fixture {
+        let directory = std::env::temp_dir().join(format!(
+            "astra-backup-auth-{}",
+            hex::encode(astra_crypto::random_bytes::<8>().unwrap())
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let store = VaultStore::create(
+            &directory.join("vault.sqlite"),
+            Protection::Password(b"plain test password", Argon2Profile::Constrained),
+        )
+        .unwrap();
+        Fixture { directory, store }
+    }
+
+    #[test]
+    fn a_backup_resealed_with_only_the_recovery_sealing_key_fails_before_preview() {
+        let mut fixture = fixture();
+        let recovery_key = fixture.store.create_recovery_key().unwrap();
+        fixture.store.mark_recovery_key_displayed().unwrap();
+        let personal = fixture.store.personal_vault();
+        let crate::AddOutcome::Added(_) = fixture
+            .store
+            .add_entry(personal, otp("luna"), false)
+            .unwrap()
+        else {
+            panic!("not added");
+        };
+        let honest = fixture
+            .store
+            .create_backup(BackupProtection::RecoveryKey, None)
+            .unwrap();
+        let honest = BackupFile::from_bytes(&honest).unwrap();
+        let contents = honest
+            .open(BackupUnlock::RecoveryKey(&recovery_key))
+            .unwrap();
+        assert_eq!(
+            fixture
+                .store
+                .preview_restore(&contents)
+                .unwrap()
+                .report()
+                .added,
+            0
+        );
+        let public = recovery_key.sealing_key().unwrap().public_key();
+        let forged_contents = BackupContents {
+            personal: VaultId([9; ID_LEN]),
+            vaults: vec![BackupVault {
+                id: VaultId([9; ID_LEN]),
+                vault: Vault::new(VaultKind::Personal, "Planted".to_owned(), 0).unwrap(),
+                folders: Vec::new(),
+                entries: vec![(ItemId([4; ID_LEN]), Entry::new(otp("planted"), 1))],
+            }],
+        };
+        let plaintext = forged_contents.to_cbor();
+        let forged = BackupFile::seal(
+            &plaintext,
+            Some(&public),
+            None,
+            honest.created(),
+            Some(&[0xab; KEY_LEN]),
+        )
+        .unwrap();
+        assert_eq!(
+            forged.open(BackupUnlock::RecoveryKey(&recovery_key)).err(),
+            Some(VaultError::Tampered)
+        );
+        let preview = fixture.store.preview_restore(&forged_contents).unwrap();
+        assert_eq!(preview.report().added, 1);
+        assert!(fixture.store.entries(personal).unwrap().len() == 1);
+        assert!(
+            fixture
+                .store
+                .entries(personal)
+                .unwrap()
+                .iter()
+                .all(|(_, entry)| entry.account() == "luna")
+        );
+    }
+
+    #[test]
+    fn a_password_backup_carries_no_authenticator_and_a_bad_mac_still_opens_with_the_password() {
+        let mut fixture = fixture();
+        let recovery_key = fixture.store.create_recovery_key().unwrap();
+        let password_only = fixture
+            .store
+            .create_backup(BackupProtection::Password(b"plain test password"), None)
+            .unwrap();
+        let value: ciborium::Value = ciborium::from_reader(password_only.as_slice()).unwrap();
+        assert!(
+            value
+                .as_map()
+                .unwrap()
+                .iter()
+                .all(|(key, _)| key.as_text() != Some("mac"))
+        );
+        BackupFile::from_bytes(&password_only)
+            .unwrap()
+            .open(BackupUnlock::Password(b"plain test password"))
+            .unwrap();
+        let both = fixture
+            .store
+            .create_backup(
+                BackupProtection::RecoveryKeyAndPassword(b"plain test password"),
+                None,
+            )
+            .unwrap();
+        let mut wire: ciborium::Value = ciborium::from_reader(both.as_slice()).unwrap();
+        for (key, value) in wire.as_map_mut().unwrap() {
+            if key.as_text() == Some("mac") {
+                let mut mac = value.as_bytes().unwrap().to_vec();
+                mac[0] ^= 1;
+                *value = ciborium::Value::Bytes(mac);
+            }
+        }
+        let mut damaged = Vec::new();
+        ciborium::into_writer(&wire, &mut damaged).unwrap();
+        let damaged = BackupFile::from_bytes(&damaged).unwrap();
+        damaged
+            .open(BackupUnlock::Password(b"plain test password"))
+            .unwrap();
+        assert_eq!(
+            damaged.open(BackupUnlock::RecoveryKey(&recovery_key)).err(),
+            Some(VaultError::Tampered)
+        );
+    }
+
+    #[test]
+    fn sealing_without_backup_auth_cannot_use_the_recovery_sealing_key() {
+        let public = RecoveryKey::generate()
+            .unwrap()
+            .sealing_key()
+            .unwrap()
+            .public_key();
+        assert_eq!(
+            BackupFile::seal(b"contents", Some(&public), None, 1, None).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert!(BackupFile::seal(b"contents", None, Some(b"backup password"), 1, None).is_ok());
     }
 }

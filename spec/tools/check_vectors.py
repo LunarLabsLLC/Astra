@@ -420,6 +420,44 @@ def check_rotation_blob():
     expect("rotation blob: layout", encode(rebuilt), blob)
 
 
+def decode_recovery_key(text):
+    alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    bits = 0
+    count = 0
+    out = bytearray()
+    for symbol in text.upper():
+        if symbol in " -":
+            continue
+        bits = (bits << 5) | alphabet.index(symbol)
+        count += 5
+        if count >= 8:
+            count -= 8
+            out.append((bits >> count) & 0xFF)
+            bits &= (1 << count) - 1
+    if len(out) < 32:
+        raise ValueError("short recovery key")
+    return bytes(out[:32])
+
+
+def check_backup():
+    vectors = load("backup.json")
+    auth = subkey(decode_recovery_key(vectors["recovery_key"]), "astra/v1/backup-auth")
+    expect("backup: backup_auth", auth, unhex(vectors["backup_auth_hex"]))
+    mac = hmac.new(auth, unhex(vectors["contents_hex"]), hashlib.sha256).digest()
+    expect("backup: mac", mac, unhex(vectors["mac_hex"]))
+    for name in ("backup_hex", "recovery_only_backup_hex"):
+        raw = unhex(vectors[name])
+        canonical(f"backup: {name}", raw)
+        fields = decode(raw)
+        expect(f"backup: {name}: mac", fields["mac"], mac)
+        expect(f"backup: {name}: recovery", "recovery" in fields, True)
+    dual = decode(unhex(vectors["backup_hex"]))
+    expect("backup: password slot", "password" in dual, True)
+    for failure in vectors["decode_failures"]:
+        if failure["error"] != "non_canonical":
+            canonical(f"backup failure: {failure['name']}", unhex(failure["backup_hex"]))
+
+
 def check_restored_ids():
     vectors = load("restored-vault.json")
     key = subkey(unhex(vectors["user_key_hex"]), "astra/v1/restored-vault")
@@ -487,6 +525,7 @@ def main():
     check_commits()
     check_key_wrap()
     check_subkeys()
+    check_backup()
     check_restored_ids()
     check_recovery_blob()
     check_plans()
@@ -494,7 +533,7 @@ def main():
         print(f"mismatch: {failure}", file=sys.stderr)
     if failures:
         sys.exit(1)
-    print("registry, receipt, device-slot, password-identity, commit, key-wrap, subkey, restored-id, recovery-blob, rotation-blob and pending-epoch vectors match the independent checks")
+    print("registry, receipt, device-slot, password-identity, commit, key-wrap, subkey, backup, restored-id, recovery-blob, rotation-blob and pending-epoch vectors match the independent checks")
 
 
 if __name__ == "__main__":
