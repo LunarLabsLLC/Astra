@@ -89,6 +89,36 @@ impl AstraStore {
         })
     }
 
+    pub fn create_with_pending_recovery_key(
+        &self,
+        protection: NewProtection,
+    ) -> Result<(), AstraError> {
+        self.create_with(protection, |store, recovery_key| {
+            store.install_pending_recovery_key(recovery_key)
+        })
+    }
+
+    pub fn pending_new_recovery_key(&self) -> Result<Option<Arc<RecoveryKeyDisplay>>, AstraError> {
+        self.with(|session| {
+            Ok(session
+                .store
+                .pending_recovery_key()?
+                .map(|recovery_key| RecoveryKeyDisplay::of(&recovery_key)))
+        })
+    }
+
+    pub fn finish_new_recovery_key(&self, saved: bool) -> Result<(), AstraError> {
+        self.with(|session| {
+            if saved {
+                session.store.confirm_recovery_key()?;
+            } else {
+                session.store.discard_pending_recovery_key()?;
+            }
+            session.new_recovery_key = None;
+            Ok(())
+        })
+    }
+
     pub fn take_new_recovery_key(&self) -> Result<Option<Arc<RecoveryKeyDisplay>>, AstraError> {
         self.with(|session| {
             let Some(recovery_key) = session.new_recovery_key.take() else {
