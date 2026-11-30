@@ -29,6 +29,10 @@ impl Nonce {
 pub struct Plaintext(Zeroizing<Vec<u8>>);
 
 impl Plaintext {
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }

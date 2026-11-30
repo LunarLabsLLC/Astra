@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 
 use crate::cbor::{decode_canonical, encode};
+use crate::hlc::{Hlc, WireHlc};
 use crate::registry::{Hash, Registry};
 use crate::{
     DeviceId, Envelope, FORMAT_VERSION, ID_LEN, ItemId, RecordContext, Vault, VaultError, VaultId,
@@ -17,7 +18,7 @@ use crate::{
 pub(crate) const COMMIT_SIGNATURE_LABEL: &[u8] = b"astra/v1/vault-commit";
 pub(crate) const RECORD_SET_LABEL: &str = "astra/v1/record-set";
 pub(crate) const META_LABEL: &str = "astra/v1/vault-manifest";
-pub(crate) const COMMIT_VERSION: u64 = 2;
+pub(crate) const COMMIT_VERSION: u64 = 3;
 pub(crate) const MAX_COMMIT_LEN: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +26,7 @@ pub(crate) struct RecordChange {
     pub(crate) item: ItemId,
     pub(crate) version: u64,
     pub(crate) base: u64,
+    pub(crate) hlc: Hlc,
     pub(crate) put: Option<(Hash, Hash)>,
 }
 
@@ -135,6 +137,13 @@ impl Commit {
         vault: &Vault,
         nonce: Nonce,
     ) -> Result<Self, VaultError> {
+        if header
+            .changes
+            .iter()
+            .any(|change| change.hlc.device() != header.device)
+        {
+            return Err(VaultError::InvalidField);
+        }
         let ciphertext = astra_crypto::encrypt(
             &vault_key.derive(Purpose::VaultManifest),
             &nonce,
@@ -501,6 +510,7 @@ impl WireBody {
                     }
                     .to_owned(),
                     env: change.put.map(|(envelope, _)| ByteArray::new(envelope)),
+                    hlc: Some(change.hlc.wire()),
                     key: change.put.map(|(_, key)| ByteArray::new(key)),
                     base: change.base,
                     item: ByteArray::new(change.item.0),
@@ -566,17 +576,20 @@ impl WireBody {
                     item: ItemId(change.item.into_array()),
                     version: change.version,
                     base: change.base,
+                    hlc: Hlc::from_wire(change.hlc.clone().ok_or(VaultError::Malformed)?)?,
                     put,
                 })
             })
-            .collect::<Result<_, VaultError>>()?;
+            .collect::<Result<Vec<_>, VaultError>>()?;
         let counters: BTreeMap<DeviceId, u64> = self
             .counters
             .iter()
             .map(|counter| (DeviceId(counter.device.into_array()), counter.counter))
             .collect();
         let device = DeviceId(self.device.into_array());
-        if counters.get(&device) != Some(&self.counter) {
+        if counters.get(&device) != Some(&self.counter)
+            || changes.iter().any(|change| change.hlc.device() != device)
+        {
             return Err(VaultError::InvalidField);
         }
         let header = CommitHeader {
@@ -619,6 +632,8 @@ struct WireChange {
     op: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     env: Option<ByteArray<KEY_LEN>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hlc: Option<WireHlc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<ByteArray<KEY_LEN>>,
     base: u64,
@@ -665,6 +680,7 @@ mod tests {
     const VAULT: VaultId = VaultId([0xa0; ID_LEN]);
     const FIRST: DeviceId = DeviceId([0x11; ID_LEN]);
     const SECOND: DeviceId = DeviceId([0x22; ID_LEN]);
+    const CHANGE_MS: u64 = 1_700_000_000_000;
 
     fn signer(byte: u8) -> SigningKey {
         SigningKey::from_seed(SymmetricKey::from_bytes([byte; KEY_LEN]))
@@ -723,10 +739,12 @@ mod tests {
         );
         header.changes = leaves()
             .iter()
-            .map(|leaf| RecordChange {
+            .enumerate()
+            .map(|(index, leaf)| RecordChange {
                 item: leaf.item,
                 version: leaf.version,
                 base: leaf.version - 1,
+                hlc: Hlc::new(CHANGE_MS, u32::try_from(index).unwrap(), FIRST),
                 put: leaf.live,
             })
             .collect();
@@ -768,9 +786,38 @@ mod tests {
                 "invalid_field",
             ),
             (
-                "a newer version",
-                edit(&|body| body.v = 3),
+                "version 2",
+                edit(&|body| {
+                    body.v = 2;
+                    for change in &mut body.changes {
+                        change.hlc = None;
+                    }
+                }),
                 "unsupported_version",
+            ),
+            (
+                "a newer version",
+                edit(&|body| body.v = 4),
+                "unsupported_version",
+            ),
+            (
+                "a change without an hlc",
+                edit(&|body| body.changes[0].hlc = None),
+                "malformed",
+            ),
+            (
+                "an hlc from another device",
+                edit(&|body| {
+                    body.changes[0].hlc.as_mut().unwrap().device = ByteArray::new(SECOND.0);
+                }),
+                "invalid_field",
+            ),
+            (
+                "an hlc logical counter that overflows",
+                edit(&|body| {
+                    body.changes[0].hlc.as_mut().unwrap().logical = u64::from(u32::MAX) + 1;
+                }),
+                "invalid_field",
             ),
             (
                 "an unknown suite",
@@ -930,7 +977,7 @@ mod tests {
             })
         };
         json!({
-            "description": "Vault commits: deterministic CBOR {sig, body: bstr(commit_body)}; the signature covers \"astra/v1/vault-commit\" || commit_body; prev is SHA-256 of the previous commit_body; records.digest is SHA-256 of the record-set preimage, the CBOR array [\"astra/v1/record-set\", vault, epoch, [leaf...]] with leaves {env?, key?, item, live, version} sorted by item",
+            "description": "Vault commits v3: deterministic CBOR {sig, body: bstr(commit_body)}; the signature covers \"astra/v1/vault-commit\" || commit_body; prev is SHA-256 of the previous commit_body; each change carries hlc {ms, device, logical} for the commit's device; records.digest is SHA-256 of the record-set preimage, the CBOR array [\"astra/v1/record-set\", vault, epoch, [leaf...]] with leaves {env?, key?, item, live, version} sorted by item. Version 2 is refused",
             "confirmed_by": "SHA-256 of the preimage and of each body, and every Ed25519 signature, checked with the Python cryptography package; the preimage, every body and commit rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the signatures, the meta ciphertext and the wrapped vault key from this file",
             "vault_id_hex": hex::encode(VAULT.0),
             "vault_key_hex": hex::encode([0x42u8; KEY_LEN]),
@@ -1153,6 +1200,47 @@ mod tests {
     #[ignore]
     fn print_vectors() {
         println!("{}", serde_json::to_string_pretty(&render()).unwrap());
+    }
+
+    #[test]
+    fn an_hlc_that_overflows_or_names_another_device_is_refused() {
+        let genesis = genesis();
+        let failures = decode_failures(&genesis);
+        for name in [
+            "version 2",
+            "an hlc from another device",
+            "an hlc logical counter that overflows",
+        ] {
+            let (_, bytes, error) = failures
+                .iter()
+                .find(|(case, _, _)| *case == name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(
+                Commit::from_cbor(bytes).err().map(error_name),
+                Some(*error),
+                "{name}"
+            );
+        }
+        let mut header = CommitHeader::after(None, VAULT, VaultKind::Personal, FIRST).unwrap();
+        header.vault_key = genesis.header().vault_key;
+        header.changes.push(RecordChange {
+            item: ItemId([1; ID_LEN]),
+            version: 1,
+            base: 0,
+            hlc: Hlc::at(1, SECOND),
+            put: None,
+        });
+        assert_eq!(
+            Commit::seal_with_nonce(
+                &signer(1),
+                header,
+                &vault_key(),
+                &meta(),
+                Nonce::from_bytes([0x24; NONCE_LEN]),
+            )
+            .err(),
+            Some(VaultError::InvalidField)
+        );
     }
 
     #[test]

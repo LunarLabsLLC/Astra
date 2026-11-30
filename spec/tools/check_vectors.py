@@ -289,14 +289,18 @@ def check_commits():
     stored = vectors["commits"]
     opaque = [decode(unhex(commit["body_hex"])) for commit in stored]
 
-    def change(leaf):
-        built = {"op": "put" if leaf["live"] else "delete", "base": leaf["version"] - 1}
+    def change(leaf, device, logical):
+        built = {
+            "op": "put" if leaf["live"] else "delete",
+            "base": leaf["version"] - 1,
+            "hlc": {"ms": 1_700_000_000_000, "device": device, "logical": logical},
+        }
         built.update({name: leaf[name] for name in ("env", "key", "item", "version") if name in leaf})
         return built
 
     def body(seq, prev, device, counters, registry, changes, nonce, extra):
         built = {
-            "v": 2,
+            "v": 3,
             "seq": seq,
             "kind": "personal",
             "meta": {"ct": opaque[seq]["meta"]["ct"], "nonce": bytes([nonce] * 24)},
@@ -316,7 +320,8 @@ def check_commits():
         built.update(extra)
         return encode(built)
 
-    genesis = body(0, bytes(32), first, [(first, 1)], (1, 0x77), [change(leaf) for leaf in leaves], 0x24,
+    genesis = body(0, bytes(32), first, [(first, 1)], (1, 0x77),
+                   [change(leaf, first, logical) for logical, leaf in enumerate(leaves)], 0x24,
                    {"vault_key": opaque[0]["vault_key"]})
     following = body(1, sha256(genesis), second, [(first, 1), (second, 1)], (2, 0x78), [], 0x26, {})
     rekeyed_preimage = encode(["astra/v1/record-set", vault, 1, leaves])

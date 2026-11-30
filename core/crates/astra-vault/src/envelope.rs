@@ -1,12 +1,14 @@
 use astra_crypto::{CryptoError, NONCE_LEN, Nonce, Plaintext, Purpose, SubKey, Suite, TAG_LEN};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
+use zeroize::Zeroizing;
 
 use crate::cbor::encode;
 
 pub const FORMAT_VERSION: u64 = 1;
 pub const ID_LEN: usize = 16;
 pub const MAX_ENVELOPE_LEN: usize = 1024 * 1024;
+pub const BUCKET_LEN: usize = 256;
 pub const AAD_LABEL: &[u8] = b"astra/v1/record";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -86,14 +88,17 @@ impl Envelope {
             return Err(EnvelopeError::TooLarge);
         }
         let suite = Suite::One;
-        let ciphertext = astra_crypto::encrypt(key, &nonce, &aad(suite, &kid, context), plaintext)?;
+        let padded = padded_plaintext(plaintext)?;
+        let ciphertext = astra_crypto::encrypt(key, &nonce, &aad(suite, &kid, context), &padded)?;
         let envelope = Self {
             suite,
             kid,
             nonce,
             ciphertext,
         };
-        if envelope.to_cbor().len() > MAX_ENVELOPE_LEN {
+        if !envelope.ciphertext.len().is_multiple_of(BUCKET_LEN)
+            || envelope.to_cbor().len() > MAX_ENVELOPE_LEN
+        {
             return Err(EnvelopeError::TooLarge);
         }
         Ok(envelope)
@@ -101,12 +106,16 @@ impl Envelope {
 
     pub fn open(&self, key: &SubKey, context: &RecordContext) -> Result<Plaintext, EnvelopeError> {
         require_record_key(key)?;
-        Ok(astra_crypto::decrypt(
+        if !self.ciphertext.len().is_multiple_of(BUCKET_LEN) {
+            return Err(EnvelopeError::Malformed);
+        }
+        let padded = astra_crypto::decrypt(
             key,
             &self.nonce,
             &aad(self.suite, &self.kid, context),
             &self.ciphertext,
-        )?)
+        )?;
+        Ok(Plaintext::from_bytes(unpad(padded.as_bytes())?.to_vec()))
     }
 
     pub fn suite(&self) -> Suite {
@@ -143,7 +152,7 @@ impl Envelope {
         let ciphertext = decoded
             .ct
             .map(ByteBuf::into_vec)
-            .filter(|ct| ct.len() >= TAG_LEN)
+            .filter(|ct| ct.len() >= TAG_LEN && ct.len().is_multiple_of(BUCKET_LEN))
             .ok_or(EnvelopeError::Malformed)?;
         let envelope = Self {
             suite,
@@ -208,6 +217,37 @@ struct DecodedEnvelope {
     kid: Option<ByteBuf>,
     nonce: Option<ByteBuf>,
     ct: Option<ByteBuf>,
+}
+
+fn padded_plaintext(plaintext: &[u8]) -> Result<Zeroizing<Vec<u8>>, EnvelopeError> {
+    let unpadded = plaintext
+        .len()
+        .checked_add(TAG_LEN)
+        .ok_or(EnvelopeError::TooLarge)?;
+    let mut pad = (BUCKET_LEN - (unpadded % BUCKET_LEN)) % BUCKET_LEN;
+    if pad == 0 {
+        pad = BUCKET_LEN;
+    }
+    let total = plaintext
+        .len()
+        .checked_add(pad)
+        .ok_or(EnvelopeError::TooLarge)?;
+    let mut padded = Zeroizing::new(Vec::with_capacity(total));
+    padded.extend_from_slice(plaintext);
+    padded.push(0x80);
+    padded.resize(total, 0);
+    Ok(padded)
+}
+
+fn unpad(bytes: &[u8]) -> Result<&[u8], EnvelopeError> {
+    let marker = bytes
+        .iter()
+        .rposition(|byte| *byte != 0)
+        .ok_or(EnvelopeError::Malformed)?;
+    if bytes[marker] != 0x80 {
+        return Err(EnvelopeError::Malformed);
+    }
+    Ok(&bytes[..marker])
 }
 
 fn fixed<const N: usize>(value: Option<ByteBuf>) -> Result<[u8; N], EnvelopeError> {
@@ -288,6 +328,28 @@ mod tests {
             EnvelopeError::WrongPurpose => "wrong_purpose",
             EnvelopeError::Crypto(_) => "crypto",
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn print_envelope() {
+        let vectors = vectors();
+        let kid = KeyId(array(&vectors.kid_hex));
+        let context = context(&vectors.context);
+        let envelope = Envelope::seal_with_nonce(
+            &record_key(&vectors),
+            kid,
+            &context,
+            Nonce::from_bytes(array(&vectors.nonce_hex)),
+            &hex::decode(&vectors.plaintext_hex).unwrap(),
+        )
+        .unwrap();
+        println!("{}", hex::encode(envelope.to_cbor()));
+        println!(
+            "bytes {} ciphertext {}",
+            envelope.to_cbor().len(),
+            envelope.ciphertext.len()
+        );
     }
 
     #[test]
@@ -377,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn sealing_accepts_exactly_the_size_limit_and_nothing_larger() {
+    fn a_padded_envelope_length_is_always_a_bucket_multiple() {
         let key = SymmetricKey::generate().unwrap().derive(Purpose::Item);
         let context = RecordContext {
             vault_id: VaultId([1; ID_LEN]),
@@ -385,23 +447,100 @@ mod tests {
             item_version: 1,
         };
         let kid = KeyId([3; ID_LEN]);
-        let probe = 1 << 16;
-        let overhead = Envelope::seal(&key, kid, &context, &vec![0; probe])
-            .unwrap()
-            .to_cbor()
-            .len()
-            - probe;
-        let largest = vec![0x5a; MAX_ENVELOPE_LEN - overhead];
+        let mut previous = None;
+        for len in [0, 1, 15, 16, 239, 240, 241, 255, 256, 1000, 4096] {
+            let plaintext = vec![0x5a; len];
+            let envelope = Envelope::seal(&key, kid, &context, &plaintext).unwrap();
+            assert!(
+                envelope.ciphertext.len().is_multiple_of(BUCKET_LEN),
+                "{len}"
+            );
+            assert!(envelope.ciphertext.len() >= BUCKET_LEN, "{len}");
+            let bytes = envelope.to_cbor();
+            let opened = Envelope::from_cbor(&bytes)
+                .unwrap()
+                .open(&key, &context)
+                .unwrap();
+            assert_eq!(opened.as_bytes(), plaintext);
+            if let Some(prior) = previous {
+                let step = bytes.len().abs_diff(prior);
+                assert!(step.is_multiple_of(BUCKET_LEN), "{len}");
+            }
+            previous = Some(bytes.len());
+        }
+        let marked = [0x11, 0x80, 0x00, 0x00];
+        let envelope = Envelope::seal(&key, kid, &context, &marked).unwrap();
+        assert_eq!(
+            envelope.open(&key, &context).unwrap().as_bytes(),
+            marked.as_slice()
+        );
+    }
+
+    fn byte_string_len(len: usize) -> usize {
+        let head = if len < 24 {
+            1
+        } else if len < 0x100 {
+            2
+        } else if len < 0x10000 {
+            3
+        } else {
+            5
+        };
+        head + len
+    }
+
+    fn text_len(text: &str) -> usize {
+        byte_string_len(text.len())
+    }
+
+    fn envelope_cbor_len(ct_len: usize) -> usize {
+        1 + text_len("v")
+            + 1
+            + text_len("ct")
+            + byte_string_len(ct_len)
+            + text_len("kid")
+            + byte_string_len(ID_LEN)
+            + text_len("nonce")
+            + byte_string_len(NONCE_LEN)
+            + text_len("suite")
+            + 1
+    }
+
+    #[test]
+    fn sealing_accepts_the_largest_bucket_that_fits_and_nothing_larger() {
+        let key = SymmetricKey::generate().unwrap().derive(Purpose::Item);
+        let context = RecordContext {
+            vault_id: VaultId([1; ID_LEN]),
+            item_id: ItemId([2; ID_LEN]),
+            item_version: 1,
+        };
+        let kid = KeyId([3; ID_LEN]);
+        let probe = Envelope::seal(&key, kid, &context, &[0x5a; 32]).unwrap();
+        assert_eq!(
+            probe.to_cbor().len(),
+            envelope_cbor_len(probe.ciphertext.len())
+        );
+        let mut ciphertext_len = MAX_ENVELOPE_LEN - (MAX_ENVELOPE_LEN % BUCKET_LEN);
+        while envelope_cbor_len(ciphertext_len) > MAX_ENVELOPE_LEN {
+            ciphertext_len -= BUCKET_LEN;
+        }
+        let largest_len = ciphertext_len - TAG_LEN - 1;
+        let largest = vec![0x5a; largest_len];
         let envelope = Envelope::seal(&key, kid, &context, &largest).unwrap();
         let bytes = envelope.to_cbor();
-        assert_eq!(bytes.len(), MAX_ENVELOPE_LEN);
-        let decoded = Envelope::from_cbor(&bytes).unwrap();
+        assert_eq!(envelope.ciphertext.len(), ciphertext_len);
+        assert!(envelope.ciphertext.len().is_multiple_of(BUCKET_LEN));
+        assert!(bytes.len() <= MAX_ENVELOPE_LEN);
         assert_eq!(
-            decoded.open(&key, &context).unwrap().as_bytes(),
+            Envelope::from_cbor(&bytes)
+                .unwrap()
+                .open(&key, &context)
+                .unwrap()
+                .as_bytes(),
             largest.as_slice()
         );
         assert_eq!(
-            Envelope::seal(&key, kid, &context, &vec![0; largest.len() + 1]).err(),
+            Envelope::seal(&key, kid, &context, &vec![0; largest_len + 1]).err(),
             Some(EnvelopeError::TooLarge)
         );
         assert_eq!(

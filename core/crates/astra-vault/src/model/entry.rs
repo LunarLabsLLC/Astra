@@ -6,11 +6,13 @@ use serde_bytes::ByteArray;
 use zeroize::Zeroizing;
 
 use crate::cbor::{SecretBytes, decode_canonical, encode_secret};
+use crate::hlc::{Hlc, WireHlc};
 use crate::{ID_LEN, ItemId, VaultError};
 
 pub const MAX_LIST_LEN: usize = 32;
 pub const MAX_RECORD_LEN: usize = 64 * 1024;
 pub const MAX_VAULT_ENTRIES: usize = 10_000;
+pub const MAX_CONFLICTS: usize = 5;
 
 pub struct Entry {
     otp: OtpUri,
@@ -24,6 +26,7 @@ pub struct Entry {
     created: u64,
     updated: u64,
     trashed: Option<u64>,
+    conflicts: Vec<Conflict>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -51,6 +54,7 @@ impl Entry {
             created: now,
             updated: now,
             trashed: None,
+            conflicts: Vec::new(),
         }
     }
 
@@ -112,6 +116,18 @@ impl Entry {
 
     pub fn trashed(&self) -> Option<u64> {
         self.trashed
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn set_conflicts(&mut self, conflicts: Vec<Conflict>) -> Result<(), VaultError> {
+        if conflicts.len() > MAX_CONFLICTS {
+            return Err(VaultError::InvalidField);
+        }
+        for conflict in &conflicts {
+            conflict.check()?;
+        }
+        self.conflicts = conflicts;
+        Ok(())
     }
 
     pub fn code(&self, unix_seconds: u64) -> Result<String, VaultError> {
@@ -193,6 +209,7 @@ impl Entry {
             created: self.created,
             updated: self.updated,
             trashed: self.trashed,
+            conflicts: self.conflicts.clone(),
         })
     }
 
@@ -268,6 +285,7 @@ impl Entry {
             trashed: self.trashed,
             updated: self.updated,
             algorithm: self.otp.algorithm().name().to_owned(),
+            conflicts: self.conflicts.iter().map(Conflict::wire).collect(),
             favourite: self.favourite,
         };
         encode_secret(&wire, MAX_RECORD_LEN)
@@ -311,9 +329,117 @@ impl Entry {
             created: wire.created,
             updated: wire.updated,
             trashed: wire.trashed,
+            conflicts: Conflict::list(wire.conflicts)?,
         };
         entry.validate()?;
         Ok(entry)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Conflict {
+    field: ConflictField,
+    text: Option<String>,
+    texts: Option<Vec<String>>,
+    hlc: Hlc,
+}
+
+impl Conflict {
+    pub(crate) fn new(
+        field: ConflictField,
+        text: Option<String>,
+        texts: Option<Vec<String>>,
+        hlc: Hlc,
+    ) -> Result<Self, VaultError> {
+        let conflict = Self {
+            field,
+            text,
+            texts,
+            hlc,
+        };
+        conflict.check()?;
+        Ok(conflict)
+    }
+
+    fn check(&self) -> Result<(), VaultError> {
+        let text_ok = self.text.as_deref().is_none_or(is_bounded_text);
+        let texts_ok = self.texts.as_ref().is_none_or(|texts| {
+            texts.len() <= MAX_LIST_LEN && texts.iter().all(|text| is_bounded_text(text))
+        });
+        let shape_ok = match self.field {
+            ConflictField::Account => self.text.is_some() && self.texts.is_none(),
+            ConflictField::Issuer | ConflictField::Name | ConflictField::Icon => {
+                self.texts.is_none()
+            }
+            ConflictField::Tags | ConflictField::Domains => {
+                self.text.is_none() && self.texts.is_some()
+            }
+        };
+        if text_ok && texts_ok && shape_ok {
+            Ok(())
+        } else {
+            Err(VaultError::InvalidField)
+        }
+    }
+
+    fn wire(&self) -> WireConflict {
+        WireConflict {
+            hlc: self.hlc.wire(),
+            text: self.text.clone(),
+            field: self.field.name().to_owned(),
+            texts: self.texts.clone(),
+        }
+    }
+
+    fn list(wire: Vec<WireConflict>) -> Result<Vec<Self>, VaultError> {
+        if wire.len() > MAX_CONFLICTS {
+            return Err(VaultError::InvalidField);
+        }
+        wire.into_iter()
+            .map(|conflict| {
+                Self::new(
+                    ConflictField::from_name(&conflict.field).ok_or(VaultError::InvalidField)?,
+                    conflict.text,
+                    conflict.texts,
+                    Hlc::from_wire(conflict.hlc)?,
+                )
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConflictField {
+    Issuer,
+    Account,
+    Name,
+    Icon,
+    Tags,
+    Domains,
+}
+
+impl ConflictField {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Issuer => "issuer",
+            Self::Account => "account",
+            Self::Name => "name",
+            Self::Icon => "icon",
+            Self::Tags => "tags",
+            Self::Domains => "domains",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "issuer" => Self::Issuer,
+            "account" => Self::Account,
+            "name" => Self::Name,
+            "icon" => Self::Icon,
+            "tags" => Self::Tags,
+            "domains" => Self::Domains,
+            _ => return None,
+        })
     }
 }
 
@@ -367,8 +493,20 @@ struct WireEntry {
     trashed: Option<u64>,
     updated: u64,
     algorithm: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    conflicts: Vec<WireConflict>,
     #[serde(skip_serializing_if = "Option::is_none")]
     favourite: Option<u64>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct WireConflict {
+    hlc: WireHlc,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    field: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    texts: Option<Vec<String>>,
 }
 
 #[cfg(test)]
@@ -539,7 +677,64 @@ mod tests {
             assert_eq!(decoded.favourite(), case.favourite);
             assert_eq!(decoded.trashed(), case.trashed);
             assert_eq!(decoded.order(), case.order);
+            assert!(decoded.conflicts.is_empty());
         }
+    }
+
+    #[test]
+    fn an_entry_payload_holds_at_most_five_conflicts() {
+        use crate::DeviceId;
+        use crate::hlc::Hlc;
+
+        let hlc = |logical| Hlc::new(1_700_000_000_000, logical, DeviceId([0x11; ID_LEN]));
+        let conflict = |logical| {
+            Conflict::new(
+                ConflictField::Issuer,
+                Some("Old".to_owned()),
+                None,
+                hlc(logical),
+            )
+            .unwrap()
+        };
+        let mut entry = build(&vectors().entries[0]);
+        entry.set_conflicts((0..5).map(conflict).collect()).unwrap();
+        let decoded = Entry::from_cbor(&entry.to_cbor()).unwrap();
+        assert_eq!(decoded.conflicts.len(), 5);
+        assert_eq!(decoded.conflicts[4].field, ConflictField::Issuer);
+        assert_eq!(decoded.conflicts[4].text.as_deref(), Some("Old"));
+        assert_eq!(decoded.conflicts[4].hlc, hlc(4));
+        let tags = Conflict::new(
+            ConflictField::Tags,
+            None,
+            Some(vec!["work".to_owned()]),
+            hlc(1),
+        )
+        .unwrap();
+        entry.set_conflicts(vec![tags]).unwrap();
+        let decoded = Entry::from_cbor(&entry.to_cbor()).unwrap();
+        assert_eq!(
+            decoded.conflicts[0].texts.as_deref(),
+            Some(["work".to_owned()].as_slice())
+        );
+        assert_eq!(
+            entry.set_conflicts((0..6).map(conflict).collect()).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(
+            Conflict::new(ConflictField::Account, None, None, hlc(0)).err(),
+            Some(VaultError::InvalidField)
+        );
+        let mut wire: WireEntry =
+            crate::cbor::decode_canonical(&entry.to_cbor(), MAX_RECORD_LEN).unwrap();
+        let sample = Conflict::new(ConflictField::Name, Some("Kept".to_owned()), None, hlc(2))
+            .unwrap()
+            .wire();
+        wire.conflicts = vec![sample.clone(); 6];
+        let encoded = crate::cbor::encode(&wire);
+        assert_eq!(
+            Entry::from_cbor(&encoded).err(),
+            Some(VaultError::InvalidField)
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
 {
-  "description": "OTP entry payloads: deterministic CBOR (RFC 8949 section 4.2.1) with text keys icon?, name?, tags, type, label, order, digits, folder?, issuer?, period (totp), secret, counter (hotp), created, domains, trashed?, updated, algorithm, favourite?; timestamps are unix seconds",
+  "description": "OTP entry payloads: deterministic CBOR (RFC 8949 section 4.2.1) with text keys icon?, name?, tags, type, label, order, digits, folder?, issuer?, period (totp), secret, counter (hotp), created, domains, trashed?, updated, algorithm, conflicts?, favourite?; conflicts holds at most five {hlc, text?|texts?, field} values; timestamps are unix seconds",
   "confirmed_by": "cbor2 canonical encoding",
   "entries": [
     {
