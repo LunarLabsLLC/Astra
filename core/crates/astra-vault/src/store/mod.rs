@@ -754,8 +754,10 @@ impl VaultStore {
             if header.epoch != self.registry.epoch() {
                 return Err(VaultError::Tampered);
             }
-            for change in &header.changes {
-                self.observe_hlc(change.hlc);
+            for commit in &commits {
+                for change in &commit.header().changes {
+                    self.observe_hlc(change.hlc);
+                }
             }
             let keyed = commits
                 .iter()
@@ -2838,6 +2840,64 @@ mod tests {
         assert_eq!(store.registry.server(), url);
         assert_eq!(store.account.receipt_key, Some(key));
         assert_eq!(check_account(&store.registry, &store.account), Ok(()));
+    }
+
+    #[test]
+    fn an_empty_head_keeps_this_devices_hlc() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let vault = store.personal_vault();
+        let future = Hlc::new(9_000_000_000_000, 0, store.device);
+        store.clock.set(Some(future));
+        let first =
+            otp("otpauth://totp/GitHub:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub");
+        assert!(matches!(
+            store.add_entry(vault, first, false).unwrap(),
+            AddOutcome::Added(_)
+        ));
+        let stamped = newest_device_hlc(&store, vault);
+        assert!(stamped > future);
+        drop(store);
+
+        let mut store = unlock_with_password(&fixture.path);
+        let second =
+            otp("otpauth://totp/GitLab:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitLab");
+        assert!(matches!(
+            store.add_entry(vault, second, false).unwrap(),
+            AddOutcome::Added(_)
+        ));
+        let restored = newest_device_hlc(&store, vault);
+        assert!(restored > stamped);
+        store.rename_vault(vault, "Renamed").unwrap();
+        let head = db::commits(&store.connection, vault).unwrap();
+        let head = Commit::from_cbor(head.last().unwrap()).unwrap();
+        assert!(head.header().changes.is_empty());
+        drop(store);
+
+        let mut store = unlock_with_password(&fixture.path);
+        let third =
+            otp("otpauth://totp/Code:luna?secret=KRSXG5CTMVRXEZLUKRSXG5CTMVRXEZLU&issuer=Code");
+        assert!(matches!(
+            store.add_entry(vault, third, false).unwrap(),
+            AddOutcome::Added(_)
+        ));
+        assert!(newest_device_hlc(&store, vault) > restored);
+    }
+
+    fn otp(uri: &str) -> OtpUri {
+        OtpUri::parse(uri).unwrap()
+    }
+
+    fn newest_device_hlc(store: &VaultStore, vault: VaultId) -> Hlc {
+        db::commits(&store.connection, vault)
+            .unwrap()
+            .iter()
+            .map(|bytes| Commit::from_cbor(bytes).unwrap())
+            .flat_map(|commit| commit.header().changes.clone())
+            .map(|change| change.hlc)
+            .filter(|hlc| hlc.device() == store.device)
+            .max()
+            .unwrap()
     }
 
     fn password() -> Protection<'static> {
