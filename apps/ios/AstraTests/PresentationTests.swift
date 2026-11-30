@@ -36,7 +36,8 @@ final class PresentationTests: XCTestCase {
         let start = Date(timeIntervalSince1970: 1_000)
         XCTAssertFalse(LockDelay.expired(lastActivity: start, now: start.addingTimeInterval(59), delay: 60))
         XCTAssertTrue(LockDelay.expired(lastActivity: start, now: start.addingTimeInterval(60), delay: 60))
-        XCTAssertFalse(LockDelay.expired(lastActivity: start, now: start.addingTimeInterval(9_999), delay: 0))
+        XCTAssertFalse(LockDelay.expired(lastActivity: start, now: start.addingTimeInterval(29), delay: 0))
+        XCTAssertTrue(LockDelay.expired(lastActivity: start, now: start.addingTimeInterval(30), delay: 0))
     }
 
     func testRecoveryKeySplitsIntoFourteenGroups() {
@@ -51,7 +52,26 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(Messages.folderDeleted("Dev tools", accounts: 2, vault: "Personal"), "Dev tools deleted. Its 2 accounts are in Personal with no folder.")
         XCTAssertEqual(Messages.folderDeleted("Dev tools", accounts: 0, vault: "Personal"), "Dev tools deleted.")
         XCTAssertFalse(Messages.copied.contains("erase"))
-        XCTAssertEqual(Messages.notSetUpAgain(biometry: "Face ID", hasPassword: false).1, "Astra will ask for your Recovery Key next time.")
+        XCTAssertEqual(Messages.notSetUpAgain(check: "Face ID", hasPassword: false).1, "Astra will ask for your Recovery Key next time.")
+    }
+
+    func testSearchCountNamesTheFilteredVault() {
+        XCTAssertEqual(Messages.searchCount(1, of: 1, in: "Calder Works"), "1 of 1 account · Calder Works")
+        XCTAssertEqual(Messages.searchCount(2, of: 5, in: nil), "2 of 5 accounts · all vaults")
+    }
+
+    func testTheRecoveryKeyFileHasFourGroupsALine() {
+        let key = (1...14).map { String(format: "%04d", $0) }.joined(separator: "-")
+        let text = Messages.recoveryFile(key, date: "29 November 2026", hasPassword: false)
+        XCTAssertTrue(text.hasPrefix("Astra Recovery Key\n\n0001 0002 0003 0004\n"))
+        XCTAssertTrue(text.contains("\n0013 0014\n\nMade on 29 November 2026.\n"))
+        XCTAssertFalse(text.contains("master password"))
+    }
+
+    func testVaultDeletionMessages() {
+        XCTAssertEqual(Messages.vaultDeleted("Calder Works", accounts: 3, toTrash: false), "Calder Works deleted. Its 3 accounts are in Personal.")
+        XCTAssertEqual(Messages.vaultDeleted("Calder Works", accounts: 3, toTrash: true), "Calder Works deleted. Its 3 accounts are in Trash and restore to Personal.")
+        XCTAssertEqual(Messages.vaultDeleted("Calder Works", accounts: 0, toTrash: true), "Calder Works deleted.")
     }
 
     func testPasswordStrengthReadsAsAWordAndABar() {

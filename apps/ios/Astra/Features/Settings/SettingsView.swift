@@ -63,8 +63,6 @@ struct SecurityView: View {
                 Card {
                     ListRow(systemImage: "doc.on.clipboard", title: "Clear clipboard after", detail: "\(Messages.clipboardSeconds) seconds", chevron: false)
                 }
-                Text("Astra clears copied codes after this time and keeps them off your other devices.")
-                    .textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
                 SectionLabel(text: "Device").padding(.top, Space.s2)
                 Card {
                     ListRow(systemImage: "shield", title: "Protection on this iPhone", detail: model.protectionLabel, chevron: false)
@@ -86,9 +84,17 @@ struct LockAfterSheet: View {
 
     var body: some View {
         NavigationStack {
+            ScrollView {
             VStack(spacing: 0) {
                 ForEach(LockDelay.choices, id: \.self) { seconds in
-                    Button { model.lockDelay = seconds } label: {
+                    Button {
+                        guard seconds != model.lockDelay else { return }
+                        Task {
+                            if await model.confirmOwner(reason: "Change when Astra locks") {
+                                model.lockDelay = seconds
+                            }
+                        }
+                    } label: {
                         HStack {
                             Text(LockDelay.label(seconds)).textStyle(.body).foregroundStyle(Palette.textPrimary)
                             Spacer()
@@ -104,14 +110,14 @@ struct LockAfterSheet: View {
                     .accessibilityAddTraits(model.lockDelay == seconds ? .isSelected : [])
                     RowDivider()
                 }
-                Spacer()
+            }
             }
             .background(Palette.canvas.ignoresSafeArea())
             .navigationTitle("Lock after")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -168,6 +174,11 @@ struct LicencesView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s6) {
+                if let url = Bundle.main.url(forResource: "Licences", withExtension: "txt"), let text = try? String(contentsOf: url, encoding: .utf8) {
+                    SectionLabel(text: "Rust crates in the Astra core")
+                    Text(text).textStyle(.captionRegular).foregroundStyle(Palette.textSecondary)
+                }
+                SectionLabel(text: "Fonts")
                 ForEach(["Outfit", "DMSans", "DMMono"], id: \.self) { font in
                     if let url = Bundle.main.url(forResource: "OFL-\(font)", withExtension: "txt"), let text = try? String(contentsOf: url, encoding: .utf8) {
                         Text(text).textStyle(.captionRegular).foregroundStyle(Palette.textSecondary)

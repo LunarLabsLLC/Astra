@@ -84,7 +84,7 @@ struct CodeRow: View {
                 .accessibilityAction { model.copy(entry) }
                 .accessibilityAction(named: "Open details", open)
                 .accessibilityActions {
-                    ForEach(actions) { action in
+                    ForEach(actions.filter { $0.id == "Next code" } + actions.filter { $0.id != "Next code" }) { action in
                         Button(action.id, action: action.perform)
                     }
                 }
@@ -103,6 +103,9 @@ struct CodeRow: View {
     private func content(code: CurrentCode?, now: Date) -> some View {
         if typeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: Space.s1) {
+                Button(action: open) { Monogram(title: AccountText.title(entry)) }
+                    .buttonStyle(.plain)
+                    .frame(width: Size.touch, height: Size.touch)
                 names
                 codeBlock(code: code, now: now)
             }
@@ -162,7 +165,8 @@ struct CodeRow: View {
                 Button("Next code") { model.nextCode(for: entry) }
                     .textStyle(.labelSmall)
                     .foregroundStyle(Palette.accent)
-                    .frame(minHeight: 24)
+                    .frame(minHeight: Size.touch)
+                    .contentShape(Rectangle())
                     .accessibilityIdentifier("next-code")
             }
         }

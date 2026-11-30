@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct MarkBody: Shape {
     func path(in rect: CGRect) -> Path {
@@ -40,7 +41,7 @@ struct Mark: View {
 }
 
 enum ButtonKind {
-    case primary, secondary, text, danger
+    case primary, secondary, text, textDanger, danger
 }
 
 struct AstraButtonStyle: ButtonStyle {
@@ -59,8 +60,8 @@ struct AstraButtonStyle: ButtonStyle {
         }
         .textStyle(compact ? .label : .headline)
         .foregroundStyle(foreground)
-        .frame(maxWidth: kind == .text || compact ? nil : .infinity, minHeight: compact ? 40 : Size.control)
-        .padding(.horizontal, kind == .text ? Space.s2 : Space.s4)
+        .frame(maxWidth: kind == .text || kind == .textDanger || compact ? nil : .infinity, minHeight: compact ? Size.touch : Size.control)
+        .padding(.horizontal, kind == .text || kind == .textDanger ? Space.s2 : Space.s4)
         .background(background(pressed: configuration.isPressed), in: RoundedRectangle(cornerRadius: Radius.md))
         .overlay {
             if kind == .secondary {
@@ -77,6 +78,7 @@ struct AstraButtonStyle: ButtonStyle {
         case .primary, .danger: return Palette.textOnAccent
         case .secondary: return Palette.textPrimary
         case .text: return Palette.accent
+        case .textDanger: return Palette.danger
         }
     }
 
@@ -86,6 +88,7 @@ struct AstraButtonStyle: ButtonStyle {
         case .danger: enabled ? Palette.danger : Palette.sunken
         case .secondary: pressed ? Palette.sunken : Palette.surface
         case .text: pressed ? Palette.accentSubtle : .clear
+        case .textDanger: pressed ? Palette.dangerSubtle : .clear
         }
     }
 }
@@ -267,10 +270,13 @@ struct InfoBox: View {
 
 struct ToastView: View {
     let text: String
+    var failure = false
 
     var body: some View {
         HStack(alignment: .top, spacing: Space.s3) {
-            Image(systemName: "checkmark").foregroundStyle(Palette.success).accessibilityHidden(true)
+            Image(systemName: failure ? "exclamationmark.triangle" : "checkmark")
+                .foregroundStyle(failure ? Palette.danger : Palette.success)
+                .accessibilityHidden(true)
             Text(text).textStyle(.bodySmall).foregroundStyle(Palette.textPrimary)
             Spacer(minLength: 0)
         }
@@ -373,5 +379,95 @@ struct Card<Content: View>: View {
 struct RowDivider: View {
     var body: some View {
         Rectangle().fill(Palette.borderSubtle).frame(height: 1).padding(.leading, Space.s4)
+    }
+}
+
+struct CaptureHidden<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var captured = UIScreen.main.isCaptured
+
+    var body: some View {
+        SecureCanvas(content: content)
+            .opacity(captured ? 0 : 1)
+            .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
+                captured = UIScreen.main.isCaptured
+            }
+    }
+}
+
+private struct SecureCanvas<Content: View>: UIViewRepresentable {
+    let content: Content
+
+    func makeUIView(context: Context) -> UIView {
+        let field = UITextField()
+        field.isSecureTextEntry = true
+        field.isUserInteractionEnabled = false
+        let host = UIHostingController(rootView: content)
+        host.view.backgroundColor = .clear
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        context.coordinator.host = host
+        let canvas = field.subviews.first { String(describing: type(of: $0)).contains("CanvasView") }
+        let container = canvas ?? field
+        container.isUserInteractionEnabled = true
+        container.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: container.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+        let wrapper = UIView()
+        wrapper.addSubview(field)
+        field.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            field.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+            field.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+            field.topAnchor.constraint(equalTo: wrapper.topAnchor),
+            field.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+        ])
+        return wrapper
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.host?.rootView = content
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIView, context: Context) -> CGSize? {
+        context.coordinator.host?.sizeThatFits(in: CGSize(width: proposal.width ?? UIView.layoutFittingExpandedSize.width, height: proposal.height ?? UIView.layoutFittingExpandedSize.height))
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    final class Coordinator {
+        var host: UIHostingController<Content>?
+    }
+}
+
+struct Scaffold<Header: View, Content: View, Bottom: View>: View {
+    @ViewBuilder let header: Header
+    @ViewBuilder let content: Content
+    @ViewBuilder let bottom: Bottom
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header.padding(.horizontal, Space.s4)
+            GeometryReader { geometry in
+                ScrollView {
+                    content
+                        .padding(Space.s4)
+                        .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .topLeading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: Space.s3) { bottom }
+                .padding(Space.s4)
+                .background(Palette.canvas)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Palette.canvas.ignoresSafeArea())
     }
 }

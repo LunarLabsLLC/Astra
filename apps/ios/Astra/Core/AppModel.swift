@@ -6,7 +6,9 @@ import UniformTypeIdentifiers
 enum Phase: Equatable {
     case welcome
     case creating
+    case recoveryKey
     case locked
+    case unlockFailed
     case keyMissing
     case open
 }
@@ -14,6 +16,7 @@ enum Phase: Equatable {
 struct Toast: Equatable, Identifiable {
     let id = UUID()
     let text: String
+    let failure: Bool
 }
 
 struct Notice: Equatable {
@@ -25,11 +28,11 @@ struct Notice: Equatable {
 final class AppModel: ObservableObject {
     @Published private(set) var phase: Phase
     @Published private(set) var revision = 0
+    @Published private(set) var scrub = 0
     @Published private(set) var methods = UnlockMethods(deviceKey: false, recoveryKey: false, password: false)
     @Published var toast: Toast?
     @Published var notice: Notice?
     @Published var setNewPasswordAfterRecovery = false
-    @Published var busy = false
     @Published var lockDelay: Int {
         didSet { UserDefaults.standard.set(lockDelay, forKey: "lockDelay") }
     }
@@ -39,11 +42,14 @@ final class AppModel: ObservableObject {
 
     let store: AstraStore
     let keys: DeviceKeys
-    private let directory: URL
     private var lastActivity = Date()
+    private var scene: ScenePhase = .active
     private var shownCounterCodes: [String: String] = [:]
-    private var recoveryCredential: Data?
+    private var recoveryCredential: (key: Data, until: Date, device: DeviceKey?)?
     private(set) var systemPromptOpen = false
+    private(set) var vaultCreated = false
+
+    static let recoveryWindow: TimeInterval = 300
 
     enum Appearance: String, CaseIterable {
         case system, light, dark
@@ -79,7 +85,6 @@ final class AppModel: ObservableObject {
         #endif
         Self.prepare(directory)
         let store = AstraStore(path: directory.appendingPathComponent("vault.sqlite").path)
-        self.directory = directory
         self.keys = keys
         self.store = store
         lockDelay = UserDefaults.standard.object(forKey: "lockDelay") as? Int ?? LockDelay.standard
@@ -110,6 +115,10 @@ final class AppModel: ObservableObject {
         keys.record?.method ?? .biometry
     }
 
+    var checkName: String {
+        unlockMethod == .biometry ? biometryName : "your iPhone passcode"
+    }
+
     var protectionLabel: String {
         let reported: ProtectionLevel? = (try? store.deviceProtection()) ?? nil
         let kind = reported ?? keys.record.map { record -> ProtectionLevel in record.kind == .secureEnclave ? .secureEnclave : .keychain }
@@ -120,6 +129,10 @@ final class AppModel: ObservableObject {
         }
     }
 
+    var enclaveFailed: Bool {
+        keys.record?.enclaveFailed == true
+    }
+
     var unlockSummary: String {
         unlockMethod == .biometry ? "\(biometryName), or your iPhone passcode" : "Your iPhone passcode"
     }
@@ -128,8 +141,14 @@ final class AppModel: ObservableObject {
         revision &+= 1
     }
 
-    func show(_ text: String) {
-        toast = Toast(text: text)
+    func wrote() {
+        recoveryCredential = nil
+        setNewPasswordAfterRecovery = false
+        changed()
+    }
+
+    func show(_ text: String, failure: Bool = false) {
+        toast = Toast(text: text, failure: failure)
         UIAccessibility.post(notification: .announcement, argument: text)
     }
 
@@ -144,26 +163,60 @@ final class AppModel: ObservableObject {
     }
 
     func cancelCreating() {
+        guard !vaultCreated else { return }
         phase = .welcome
     }
 
-    func createVault(method: UnlockMethod, password: Data?) async throws -> String {
+    func createVault(method: UnlockMethod) async throws {
+        guard !vaultCreated else { return }
+        let staged = try keys.stage(method: method)
         let store = store
-        let key = try keys.create(method: method)
-        let recoveryKey: String = try await Task.detached {
-            try store.create(protection: .device(key: key))
-            guard let display = try store.takeNewRecoveryKey() else { throw AstraError.NoRecoveryKey }
-            let grouped = display.grouped()
-            if let password {
-                try store.setMasterPassword(credential: .recoveryKey(recoveryKey: Data(grouped.utf8)), password: password, profile: .standard)
-            }
-            return grouped
-        }.value
+        let key = staged.key
+        do {
+            try await Task.detached { try store.createWithPendingRecoveryKey(protection: .device(key: key)) }.value
+            try keys.commit(staged)
+        } catch {
+            keys.discard(staged)
+            store.lock()
+            throw error
+        }
+        vaultCreated = true
         refreshMethods()
-        return recoveryKey
+        if scene == .background { lockCreation() }
     }
 
-    func finishCreating() {
+    func setFirstPassword(_ password: Data) async throws {
+        guard let recoveryKey = pendingRecoveryKey() else { throw AstraError.Locked }
+        let store = store
+        try await Task.detached {
+            try store.setMasterPassword(
+                credential: .recoveryKey(recoveryKey: Data(recoveryKey.utf8)),
+                password: password,
+                profile: .standard,
+                mayHaveLeaked: false,
+                recoveryKey: nil,
+                key: nil
+            )
+        }.value
+        refreshMethods()
+    }
+
+    func pendingRecoveryKey() -> String? {
+        (try? store.pendingNewRecoveryKey())?.grouped()
+    }
+
+    func finishRecoveryKey(saved: Bool) -> Bool {
+        do {
+            try store.finishNewRecoveryKey(saved: saved)
+            return true
+        } catch {
+            show("Astra couldn't save that. Try again.", failure: true)
+            return false
+        }
+    }
+
+    func enterVault() {
+        vaultCreated = false
         lastActivity = Date()
         phase = .open
         #if DEBUG
@@ -172,8 +225,15 @@ final class AppModel: ObservableObject {
         changed()
     }
 
+    private func lockCreation() {
+        store.lock()
+        clearSession()
+        phase = .locked
+        vaultCreated = false
+    }
+
     func unlockWithDevice(method: UnlockMethod? = nil) async -> String? {
-        guard phase == .locked else { return nil }
+        guard phase == .locked || phase == .unlockFailed else { return nil }
         systemPromptOpen = true
         defer { systemPromptOpen = false }
         do {
@@ -191,7 +251,8 @@ final class AppModel: ObservableObject {
             phase = .keyMissing
             return nil
         } catch {
-            return Messages.unlockFailed
+            phase = .unlockFailed
+            return nil
         }
     }
 
@@ -201,24 +262,25 @@ final class AppModel: ObservableObject {
         case .Invalidated:
             phase = .keyMissing
             return nil
-        case .Unavailable, .Failed: return Messages.unlockFailed
+        case .Unavailable, .Failed:
+            phase = .unlockFailed
+            return nil
         }
+    }
+
+    func retryUnlock() {
+        if phase == .unlockFailed { phase = .locked }
     }
 
     func unlock(password: Data) async -> String? {
-        await fallbackUnlock(.password(password: password))
+        await fallbackUnlock(.password(password: password), recoveryKey: nil)
     }
 
     func unlock(recoveryKey: String) async -> String? {
-        let message = await fallbackUnlock(.recoveryKey(recoveryKey: Data(recoveryKey.utf8)))
-        if message == nil, methods.password {
-            recoveryCredential = Data(recoveryKey.utf8)
-            setNewPasswordAfterRecovery = true
-        }
-        return message
+        await fallbackUnlock(.recoveryKey(recoveryKey: Data(recoveryKey.utf8)), recoveryKey: Data(recoveryKey.utf8))
     }
 
-    private func fallbackUnlock(_ credential: Credential) async -> String? {
+    private func fallbackUnlock(_ credential: Credential, recoveryKey: Data?) async -> String? {
         let store = store
         do {
             try await Task.detached { try store.unlock(credential: credential) }.value
@@ -231,31 +293,42 @@ final class AppModel: ObservableObject {
             return Messages.unlockFailed
         }
         let keyMissing = phase == .keyMissing || keys.record == nil
-        opened()
+        guard opened() else { return nil }
+        var enrolled: DeviceKey?
         if keyMissing || ((try? store.needsDeviceEnrolment()) ?? false) {
-            await setUpDeviceAgain(credential: credential)
+            enrolled = await setUpDeviceAgain(credential: credential)
+        }
+        if let recoveryKey, methods.password, phase == .open {
+            recoveryCredential = (recoveryKey, Date().addingTimeInterval(Self.recoveryWindow), enrolled)
+            setNewPasswordAfterRecovery = true
         }
         return nil
     }
 
-    private func setUpDeviceAgain(credential: Credential) async {
+    private func setUpDeviceAgain(credential: Credential) async -> DeviceKey? {
         let needs = (try? store.needsDeviceEnrolment()) ?? false
-        let method = unlockMethod
-        let reason = "You unlocked with your \(isRecovery(credential) ? "Recovery Key" : "master password"). Confirm with \(biometryName) so this iPhone can open Astra by itself again."
+        let reason = "You unlocked with your \(isRecovery(credential) ? "Recovery Key" : "master password"). Confirm with \(checkName) so this iPhone can open Astra by itself again."
         systemPromptOpen = true
         defer { systemPromptOpen = false }
+        var staged: StagedDeviceKey?
         do {
             let context = LAContext()
             _ = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
-            let key = try keys.create(method: method)
+            let next = try keys.stage(method: unlockMethod)
+            staged = next
             let store = store
-            try await Task.detached { try store.enrolDevice(key: key, credential: needs ? nil : credential) }.value
+            try await Task.detached { try store.enrolDevice(key: next.key, credential: needs ? nil : credential) }.value
+            try keys.commit(next)
             notice = nil
+            refreshMethods()
+            return next.key
         } catch {
-            let text = Messages.notSetUpAgain(biometry: biometryName, hasPassword: methods.password)
+            if let staged { keys.discard(staged) }
+            let text = Messages.notSetUpAgain(check: checkName, hasPassword: methods.password)
             notice = Notice(title: text.0, body: text.1)
+            refreshMethods()
+            return nil
         }
-        refreshMethods()
     }
 
     private func isRecovery(_ credential: Credential) -> Bool {
@@ -264,16 +337,36 @@ final class AppModel: ObservableObject {
     }
 
     func setNewPassword(_ password: Data) async -> Bool {
-        guard let recovery = recoveryCredential else { return false }
+        guard let recovery = recoveryCredential, recovery.until > Date() else {
+            endPasswordReplacement()
+            return false
+        }
+        recoveryCredential = nil
         let store = store
         do {
+            var device = recovery.device
+            if device == nil, keys.record != nil {
+                systemPromptOpen = true
+                defer { systemPromptOpen = false }
+                device = try keys.load(context: await keys.authenticate(reason: "Unlock your vault"))
+            }
+            let key = device
             try await Task.detached {
-                try store.setMasterPassword(credential: .recoveryKey(recoveryKey: recovery), password: password, profile: .standard)
+                try store.setMasterPassword(
+                    credential: .recoveryKey(recoveryKey: recovery.key),
+                    password: password,
+                    profile: .standard,
+                    mayHaveLeaked: false,
+                    recoveryKey: nil,
+                    key: key
+                )
             }.value
-            endPasswordReplacement()
+            setNewPasswordAfterRecovery = false
+            changed()
             show(Messages.passwordChanged)
             return true
         } catch {
+            setNewPasswordAfterRecovery = false
             return false
         }
     }
@@ -283,21 +376,44 @@ final class AppModel: ObservableObject {
         setNewPasswordAfterRecovery = false
     }
 
-    private func opened() {
+    @discardableResult
+    private func opened() -> Bool {
+        guard scene != .background else {
+            store.lock()
+            clearSession()
+            phase = .locked
+            return false
+        }
         lastActivity = Date()
-        phase = .open
         refreshMethods()
+        phase = pendingRecoveryKey() == nil ? .open : .recoveryKey
         changed()
+        return true
     }
 
-    func lock() {
-        guard phase == .open else { return }
-        store.lock()
+    private func clearSession() {
         shownCounterCodes = [:]
         recoveryCredential = nil
         setNewPasswordAfterRecovery = false
         toast = nil
-        phase = .locked
+        scrub &+= 1
+    }
+
+    func lock() {
+        switch phase {
+        case .open, .recoveryKey:
+            store.lock()
+            clearSession()
+            phase = .locked
+        case .creating:
+            if vaultCreated {
+                lockCreation()
+            } else {
+                clearSession()
+            }
+        default:
+            clearSession()
+        }
     }
 
     func touched() {
@@ -305,25 +421,37 @@ final class AppModel: ObservableObject {
     }
 
     func tick(now: Date = Date()) {
-        if phase == .open, store.isLocked() {
+        if let recovery = recoveryCredential, recovery.until <= now {
+            endPasswordReplacement()
+        }
+        if phase == .open || phase == .recoveryKey, store.isLocked() {
+            clearSession()
             phase = .locked
         }
-        if phase == .open, LockDelay.expired(lastActivity: lastActivity, now: now, delay: lockDelay) {
+        if phase == .open || phase == .recoveryKey, LockDelay.expired(lastActivity: lastActivity, now: now, delay: lockDelay) {
             lock()
         }
     }
 
     func sceneChanged(to scene: ScenePhase) {
+        self.scene = scene
         switch scene {
         case .background:
             lock()
-        case .inactive where lockDelay == 0 && !systemPromptOpen:
-            lock()
+        case .inactive:
+            scrub &+= 1
+            if lockDelay == 0 && !systemPromptOpen { lock() }
         case .active:
             tick()
         default:
             break
         }
+    }
+
+    func confirmOwner(reason: String) async -> Bool {
+        systemPromptOpen = true
+        defer { systemPromptOpen = false }
+        return (try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
     }
 
     func code(for entry: EntryView) -> CurrentCode? {
@@ -337,7 +465,7 @@ final class AppModel: ObservableObject {
         guard let code = try? store.nextCode(vaultId: entry.vaultId, entryId: entry.id) else { return }
         shownCounterCodes[entry.id] = code.code
         copy(code.code)
-        changed()
+        wrote()
     }
 
     func copy(_ entry: EntryView) {

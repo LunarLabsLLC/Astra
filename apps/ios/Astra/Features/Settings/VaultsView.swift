@@ -48,7 +48,8 @@ struct NewVaultSheet: View {
                     guard !trimmed.isEmpty else { return }
                     do {
                         _ = try model.store.createVault(name: trimmed)
-                        model.changed()
+                        model.wrote()
+                        model.show(Messages.vaultCreated(trimmed))
                         dismiss()
                     } catch {
                         self.error = Messages.badName
@@ -97,7 +98,7 @@ struct VaultDetailView: View {
                         }
                         Button { newFolder = FolderTarget(parent: nil) } label: { Label("New folder", systemImage: "folder.badge.plus") }.astraButton(.secondary)
                         if !vault.personal {
-                            Button("Delete vault") { deletingVault = true }.astraButton(.text).foregroundStyle(Palette.danger)
+                            Button("Delete vault") { deletingVault = true }.astraButton(.textDanger)
                         }
                     }
                     .padding(Space.s4)
@@ -155,10 +156,10 @@ struct VaultDetailView: View {
         let accounts = data.entries(in: folder.vaultId, folder: folder.id).count
         do {
             try model.store.deleteFolder(vaultId: folder.vaultId, folderId: folder.id)
-            model.changed()
+            model.wrote()
             model.show(Messages.folderDeleted(folder.name, accounts: accounts, vault: data.vault(folder.vaultId)?.name ?? ""))
         } catch {
-            model.show(Messages.folderFailed)
+            model.show(Messages.folderFailed, failure: true)
         }
     }
 }
@@ -226,7 +227,7 @@ struct NewFolderSheet: View {
         }
         do {
             _ = try model.store.createFolder(vaultId: vault.id, name: trimmed, parentId: parent?.id)
-            model.changed()
+            model.wrote()
             model.show(Messages.folderAdded(trimmed, place: AccountText.place(vault: vault.name, folder: parent?.name)))
             dismiss()
         } catch AstraError.InvalidInput {
@@ -258,7 +259,7 @@ struct RenameFolderSheet: View {
                     }
                     do {
                         try model.store.renameFolder(vaultId: folder.vaultId, folderId: folder.id, name: trimmed)
-                        model.changed()
+                        model.wrote()
                         model.show(Messages.folderRenamed(folder.name, to: trimmed))
                         dismiss()
                     } catch {
@@ -274,7 +275,7 @@ struct RenameFolderSheet: View {
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Cancel") { dismiss() } } }
         }
         .onAppear { name = folder.name }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -287,28 +288,41 @@ struct DeleteVaultSheet: View {
     @State private var toTrash = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.s4) {
-            Text("Delete \(vault.name)?").textStyle(.title2).foregroundStyle(Palette.textPrimary).accessibilityAddTraits(.isHeader)
-            Text("Choose what happens to its \(Messages.accounts(count)).").textStyle(.body).foregroundStyle(Palette.textSecondary)
-            VStack(spacing: 0) {
-                option("Move them to Personal", selected: !toTrash) { toTrash = false }
-                option("Move them to Trash", selected: toTrash) { toTrash = true }
-            }
-            Text("From Trash they restore to Personal, because \(vault.name) will be gone.").textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
-            HStack(spacing: Space.s3) {
-                Button("Cancel") { dismiss() }.astraButton(.secondary)
-                Button("Delete vault") {
-                    try? model.store.deleteVault(vaultId: vault.id, entriesToTrash: toTrash)
-                    model.changed()
-                    dismiss()
-                    deleted()
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                Text("Delete \(vault.name)?").textStyle(.title2).foregroundStyle(Palette.textPrimary).accessibilityAddTraits(.isHeader)
+                if count == 0 {
+                    Text("It has no accounts.").textStyle(.body).foregroundStyle(Palette.textSecondary)
+                } else {
+                    Text("Choose what happens to its \(Messages.accounts(count)).").textStyle(.body).foregroundStyle(Palette.textSecondary)
+                    VStack(spacing: 0) {
+                        option("Move them to Personal", selected: !toTrash) { toTrash = false }
+                        option("Move them to Trash", selected: toTrash) { toTrash = true }
+                    }
+                    Text("From Trash they restore to Personal, because \(vault.name) will be gone.").textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
                 }
-                .astraButton(.danger)
+                HStack(spacing: Space.s3) {
+                    Button("Cancel") { dismiss() }.astraButton(.secondary)
+                    Button("Delete vault") { delete() }.astraButton(.danger)
+                }
             }
+            .padding(Space.s6)
         }
-        .padding(Space.s6)
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
         .background(Palette.raised.ignoresSafeArea())
+    }
+
+    private func delete() {
+        do {
+            try model.store.deleteVault(vaultId: vault.id, entriesToTrash: toTrash)
+            model.wrote()
+            model.show(Messages.vaultDeleted(vault.name, accounts: count, toTrash: toTrash))
+            dismiss()
+            deleted()
+        } catch {
+            model.show(Messages.vaultDeleteFailed(vault.name), failure: true)
+            dismiss()
+        }
     }
 
     private func option(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {

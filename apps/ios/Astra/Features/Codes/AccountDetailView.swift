@@ -200,10 +200,10 @@ struct EditAccountView: View {
             if entry.folderId != folder?.id {
                 try model.store.moveEntryToFolder(vaultId: entry.vaultId, entryId: entry.id, folderId: folder?.id)
             }
-            model.changed()
+            model.wrote()
             dismiss()
         } catch {
-            model.changed()
+            model.wrote()
             self.error = Messages.badAccountText
         }
     }

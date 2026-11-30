@@ -15,11 +15,12 @@ struct ScannerView: View {
         VStack(spacing: Space.s4) {
             if usable {
                 CameraPreview { text in
-                    if SetupLink(text) != nil {
-                        route = .review(text)
-                    } else {
+                    guard SetupLink(text) != nil else {
                         unreadable = true
+                        return false
                     }
+                    route = .review(text)
+                    return true
                 }
                 .clipShape(RoundedRectangle(cornerRadius: Radius.lg))
                 .overlay(alignment: .center) {
@@ -69,7 +70,7 @@ struct ScannerView: View {
 }
 
 struct CameraPreview: UIViewRepresentable {
-    let found: (String) -> Void
+    let found: (String) -> Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator(found: found)
@@ -101,18 +102,22 @@ struct CameraPreview: UIViewRepresentable {
 
     final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
         let session = AVCaptureSession()
-        let found: (String) -> Void
+        let found: (String) -> Bool
         private var done = false
+        private var rejected: String?
 
-        init(found: @escaping (String) -> Void) {
+        init(found: @escaping (String) -> Bool) {
             self.found = found
         }
 
         func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject], from connection: AVCaptureConnection) {
-            guard !done, let text = (objects.first as? AVMetadataMachineReadableCodeObject)?.stringValue else { return }
-            done = true
-            session.stopRunning()
-            found(text)
+            guard !done, let text = (objects.first as? AVMetadataMachineReadableCodeObject)?.stringValue, text != rejected else { return }
+            if found(text) {
+                done = true
+                session.stopRunning()
+            } else {
+                rejected = text
+            }
         }
     }
 

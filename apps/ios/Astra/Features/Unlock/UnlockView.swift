@@ -6,13 +6,15 @@ struct UnlockView: View {
     @State private var password = ""
     @State private var error: String?
     @State private var busy = false
-    @State private var forgot = false
+    @State private var recovery = false
     @State private var prompted = false
 
     var body: some View {
-        Screen {
+        Scaffold {
+            EmptyView()
+        } content: {
             VStack(spacing: Space.s4) {
-                Spacer()
+                Spacer(minLength: Space.s8)
                 Mark(size: 48)
                 Text("Vault locked").textStyle(.title2).foregroundStyle(Palette.textPrimary)
                     .accessibilityAddTraits(.isHeader)
@@ -20,35 +22,46 @@ struct UnlockView: View {
                     .textStyle(.body)
                     .foregroundStyle(Palette.textSecondary)
                     .multilineTextAlignment(.center)
-                Spacer()
+                Spacer(minLength: Space.s8)
                 if model.methods.password {
                     VStack(alignment: .leading, spacing: Space.s2) {
                         SecureInput(label: "Master password", text: $password, invalid: error == Messages.wrongPassword)
                             .accessibilityIdentifier("unlock-password")
+                            .submitLabel(.go)
                             .onSubmit { Task { await unlockWithPassword() } }
                         if let error { InlineError(text: error) }
                     }
-                    Button("Unlock") { Task { await unlockWithPassword() } }
-                        .astraButton(.primary, busy: busy)
-                        .disabled(password.isEmpty)
-                    Button { Task { await unlockWithDevice() } } label: { Label("Use \(model.biometryName)", systemImage: "faceid") }
-                        .astraButton(.secondary)
-                    Button("Forgot your master password?") { forgot = true }.astraButton(.text)
-                } else {
-                    if let error { InlineError(text: error) }
-                    Button { Task { await unlockWithDevice() } } label: {
-                        Label(model.unlockMethod == .biometry ? "Unlock with \(model.biometryName)" : "Unlock", systemImage: model.unlockMethod == .biometry ? "faceid" : "lock.open")
-                    }
-                    .astraButton(.primary, busy: busy)
-                    .accessibilityIdentifier("unlock-device")
-                    if model.unlockMethod == .biometry {
-                        Button("Use iPhone passcode") { Task { await unlockWithDevice(method: .passcode) } }.astraButton(.text)
-                    }
+                } else if let error {
+                    InlineError(text: error)
                 }
             }
-            .padding(Space.s4)
+        } bottom: {
+            if model.methods.password {
+                Button("Unlock") { Task { await unlockWithPassword() } }
+                    .astraButton(.primary, busy: busy)
+                    .disabled(password.isEmpty)
+                Button { Task { await unlockWithDevice() } } label: { Label("Use \(model.biometryName)", systemImage: "faceid") }
+                    .astraButton(.secondary)
+                Button("Forgot your master password?") { recovery = true }.astraButton(.text)
+            } else {
+                Button { Task { await unlockWithDevice() } } label: {
+                    Label(model.unlockMethod == .biometry ? "Unlock with \(model.biometryName)" : "Unlock", systemImage: model.unlockMethod == .biometry ? "faceid" : "lock.open")
+                }
+                .astraButton(.primary, busy: busy)
+                .accessibilityIdentifier("unlock-device")
+                if model.unlockMethod == .biometry {
+                    Button("Use iPhone passcode") { Task { await unlockWithDevice(method: .passcode) } }.astraButton(.text)
+                }
+                Button("Use your Recovery Key") { recovery = true }.astraButton(.text)
+            }
         }
-        .sheet(isPresented: $forgot) { ForgotPasswordSheet() }
+        .sheet(isPresented: $recovery) {
+            if model.methods.password { ForgotPasswordSheet() } else { RecoveryKeySheet(intro: nil) }
+        }
+        .onChange(of: model.scrub) {
+            password = ""
+            recovery = false
+        }
         .task(id: scenePhase) {
             guard scenePhase == .active, !prompted, model.keys.record != nil else { return }
             prompted = true
@@ -68,6 +81,45 @@ struct UnlockView: View {
         error = await model.unlock(password: Data(password.utf8))
         busy = false
         if error == nil { password = "" }
+    }
+}
+
+struct UnlockFailedView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var route: KeyMissingView.Route?
+
+    var body: some View {
+        Scaffold {
+            EmptyView()
+        } content: {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                Text("Astra couldn't unlock the vault").textStyle(.title1).foregroundStyle(Palette.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.top, Space.s12)
+                Text("It is still locked.")
+                    .textStyle(.body).foregroundStyle(Palette.textSecondary)
+                SectionLabel(text: "Open this vault")
+                Card {
+                    if model.methods.password {
+                        Button { route = .password } label: { ListRow(systemImage: "lock", title: "Your master password") }
+                        RowDivider()
+                    }
+                    Button { route = .recoveryKey } label: { ListRow(systemImage: "key", title: "Your Recovery Key") }
+                }
+                .buttonStyle(.plain)
+            }
+        } bottom: {
+            Button("Try again") { model.retryUnlock() }
+                .astraButton(.primary)
+                .accessibilityIdentifier("try-again")
+        }
+        .sheet(item: $route) { route in
+            switch route {
+            case .password: PasswordSheet()
+            case .recoveryKey: RecoveryKeySheet(intro: nil)
+            }
+        }
+        .onChange(of: model.scrub) { route = nil }
     }
 }
 
@@ -110,6 +162,7 @@ struct KeyMissingView: View {
             case .recoveryKey: RecoveryKeySheet(intro: nil)
             }
         }
+        .onChange(of: model.scrub) { route = nil }
     }
 }
 
@@ -141,6 +194,7 @@ struct PasswordSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { CloseButton() }
         }
+        .onChange(of: model.scrub) { password = "" }
     }
 }
 
@@ -206,6 +260,7 @@ struct RecoveryKeySheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { CloseButton() }
         }
+        .onChange(of: model.scrub) { key = "" }
     }
 }
 
@@ -230,6 +285,7 @@ struct NewPasswordSheet: View {
                     if strength == .weak { InlineError(text: PasswordText.tooWeak) }
                     SecureInput(label: "Type it again", text: $again, invalid: mismatch, newPassword: true)
                     if mismatch { InlineError(text: PasswordText.mismatch) }
+                    Text(Messages.newPasswordWindow).textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
                     if failed { InlineError(text: Messages.passwordNotChanged) }
                 }
                 .padding(Space.s4)
@@ -259,6 +315,10 @@ struct NewPasswordSheet: View {
                     }
                 }
             }
+        }
+        .onChange(of: model.scrub) {
+            password = ""
+            again = ""
         }
         .interactiveDismissDisabled()
     }

@@ -28,7 +28,9 @@ struct RootView: View {
             switch model.phase {
             case .welcome: WelcomeView()
             case .creating: CreateVaultView()
+            case .recoveryKey: RecoveryKeyResumeView()
             case .locked: UnlockView()
+            case .unlockFailed: UnlockFailedView()
             case .keyMissing: KeyMissingView()
             case .open: MainTabs()
             }
@@ -38,7 +40,7 @@ struct RootView: View {
         }
         .overlay(alignment: .bottom) {
             if let toast = model.toast {
-                ToastView(text: toast.text)
+                ToastView(text: toast.text, failure: toast.failure)
                     .padding(.bottom, 72)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     .task(id: toast.id) {
@@ -49,7 +51,10 @@ struct RootView: View {
         }
         .animation(reduceMotion ? Motion.reduced : Motion.standard, value: model.toast)
         .background(ActivityTracker { model.touched() })
-        .onChange(of: scenePhase) { _, phase in model.sceneChanged(to: phase) }
+        .onChange(of: scenePhase) { _, phase in
+            PrivacyShield.shared.set(covered: phase != .active)
+            model.sceneChanged(to: phase)
+        }
         .onReceive(clock) { model.tick(now: $0) }
         .sheet(isPresented: $model.setNewPasswordAfterRecovery) { NewPasswordSheet() }
     }
@@ -73,6 +78,26 @@ struct PrivacyCover: View {
             Mark(size: 64, fill: Palette.starlight, point: Color(uiColor: UIColor(rgb: 0x7CE0CE)))
         }
         .accessibilityHidden(true)
+    }
+}
+
+@MainActor
+final class PrivacyShield {
+    static let shared = PrivacyShield()
+    private var window: UIWindow?
+
+    func set(covered: Bool) {
+        if covered {
+            guard window == nil, let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+            let window = UIWindow(windowScene: scene)
+            window.windowLevel = .alert + 1
+            window.rootViewController = UIHostingController(rootView: PrivacyCover())
+            window.isHidden = false
+            self.window = window
+        } else {
+            window?.isHidden = true
+            window = nil
+        }
     }
 }
 

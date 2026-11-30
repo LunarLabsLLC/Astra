@@ -23,6 +23,9 @@ cp "$generated/bindings/AstraFFIFFI.h" "$generated/headers/"
 cp "$generated/bindings/AstraFFIFFI.modulemap" "$generated/headers/module.modulemap"
 cp "$generated/bindings/AstraFFI.swift" "$generated/AstraFFI.swift"
 
+(cd "$core" && cargo tree -p astra-ffi --locked -e normal --target aarch64-apple-ios --prefix none \
+  --format "{p} · {l}") | sed -e 's/ (.*)//' | grep -v '^astra-' | sort -u > "$generated/Licences.txt"
+
 xcodebuild -create-xcframework \
   -library "$core/target/aarch64-apple-ios/release/libastra_ffi.a" -headers "$generated/headers" \
   -library "$core/target/aarch64-apple-ios-sim/release/libastra_ffi.a" -headers "$generated/headers" \

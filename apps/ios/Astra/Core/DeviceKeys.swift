@@ -24,6 +24,13 @@ struct DeviceKeyRecord: Codable, Equatable {
     var kind: DeviceKeyKind
     var method: UnlockMethod
     var enclaveKey: Data?
+    var account: String?
+    var enclaveFailed: Bool?
+}
+
+struct StagedDeviceKey {
+    let key: DeviceKey
+    let record: DeviceKeyRecord
 }
 
 final class EnclaveAgreementKey: AgreementKey, @unchecked Sendable {
@@ -84,7 +91,7 @@ struct DeviceKeys {
     let recordURL: URL
     let service: String
 
-    private static let account = "device-wrapping-key"
+    private static let legacyAccount = "device-wrapping-key"
 
     static var secureEnclaveUsable: Bool {
         #if targetEnvironment(simulator)
@@ -99,16 +106,40 @@ struct DeviceKeys {
         return try? JSONDecoder().decode(DeviceKeyRecord.self, from: data)
     }
 
-    func create(method: UnlockMethod) throws -> DeviceKey {
-        try delete()
-        if Self.secureEnclaveUsable, let key = try? makeEnclaveKey(method: method) {
-            try save(DeviceKeyRecord(kind: .secureEnclave, method: method, enclaveKey: key.dataRepresentation))
-            return .agreement(key: EnclaveAgreementKey(key))
+    func stage(method: UnlockMethod) throws -> StagedDeviceKey {
+        var enclaveFailed = false
+        if Self.secureEnclaveUsable {
+            do {
+                let key = try makeEnclaveKey(method: method)
+                return StagedDeviceKey(
+                    key: .agreement(key: EnclaveAgreementKey(key)),
+                    record: DeviceKeyRecord(kind: .secureEnclave, method: method, enclaveKey: key.dataRepresentation)
+                )
+            } catch {
+                enclaveFailed = true
+            }
         }
         let key = SymmetricKey(size: .bits256)
-        try addKeychainItem(key, method: method)
-        try save(DeviceKeyRecord(kind: .keychain, method: method, enclaveKey: nil))
-        return .wrapping(key: KeychainWrappingKey(key))
+        let account = "device-wrapping-key-\(UUID().uuidString)"
+        try addKeychainItem(key, method: method, account: account)
+        return StagedDeviceKey(
+            key: .wrapping(key: KeychainWrappingKey(key)),
+            record: DeviceKeyRecord(kind: .keychain, method: method, account: account, enclaveFailed: enclaveFailed ? true : nil)
+        )
+    }
+
+    func commit(_ staged: StagedDeviceKey) throws {
+        let previous = record
+        try save(staged.record)
+        if let previous, previous.kind == .keychain, previous.account != staged.record.account {
+            SecItemDelete(query(account: previous.account ?? Self.legacyAccount) as CFDictionary)
+        }
+    }
+
+    func discard(_ staged: StagedDeviceKey) {
+        if let account = staged.record.account {
+            SecItemDelete(query(account: account) as CFDictionary)
+        }
     }
 
     func authenticate(reason: String, method: UnlockMethod? = nil) async throws -> LAContext {
@@ -137,15 +168,16 @@ struct DeviceKeys {
                 let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: data, authenticationContext: context)
                 return .agreement(key: EnclaveAgreementKey(key))
             } catch {
-                throw Self.reason(for: error)
+                let reason = Self.reason(for: error)
+                throw reason == .Cancelled ? reason : DeviceKeyError.Invalidated
             }
         case .keychain:
-            return .wrapping(key: KeychainWrappingKey(try readKeychainItem(context: context)))
+            return .wrapping(key: KeychainWrappingKey(try readKeychainItem(context: context, account: record.account ?? Self.legacyAccount)))
         }
     }
 
     func delete() throws {
-        SecItemDelete(baseQuery() as CFDictionary)
+        SecItemDelete(query(account: record?.account ?? Self.legacyAccount) as CFDictionary)
         if FileManager.default.fileExists(atPath: recordURL.path) {
             try FileManager.default.removeItem(at: recordURL)
         }
@@ -156,7 +188,8 @@ struct DeviceKeys {
         if let error = error as? LAError {
             switch error.code {
             case .userCancel, .systemCancel, .appCancel, .userFallback: return .Cancelled
-            case .notInteractive, .biometryLockout, .passcodeNotSet: return .Unavailable
+            case .passcodeNotSet: return .Invalidated
+            case .notInteractive, .biometryLockout: return .Unavailable
             default: return .Failed
             }
         }
@@ -189,17 +222,17 @@ struct DeviceKeys {
         try JSONEncoder().encode(record).write(to: recordURL, options: [.atomic, .completeFileProtection])
     }
 
-    private func baseQuery() -> [String: Any] {
+    private func query(account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: Self.account,
+            kSecAttrAccount as String: account,
             kSecUseDataProtectionKeychain as String: true,
         ]
     }
 
-    private func addKeychainItem(_ key: SymmetricKey, method: UnlockMethod) throws {
-        var query = baseQuery()
+    private func addKeychainItem(_ key: SymmetricKey, method: UnlockMethod, account: String) throws {
+        var query = query(account: account)
         query[kSecAttrAccessControl as String] = try accessControl(method: method, privateKeyUsage: false)
         query[kSecAttrSynchronizable as String] = false
         query[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
@@ -209,8 +242,8 @@ struct DeviceKeys {
         }
     }
 
-    private func readKeychainItem(context: LAContext) throws -> SymmetricKey {
-        var query = baseQuery()
+    private func readKeychainItem(context: LAContext, account: String) throws -> SymmetricKey {
+        var query = query(account: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecUseAuthenticationContext as String] = context

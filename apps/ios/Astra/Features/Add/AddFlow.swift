@@ -32,13 +32,13 @@ struct SetupLink {
 enum AddOutcome: Identifiable {
     case duplicate(String, String)
     case inTrash(String, EntryView?)
-    case seedSwap(String, String, retry: () -> Void)
+    case seedSwap(String, String, trashed: EntryView?, retry: () -> Void)
 
     var id: String {
         switch self {
         case .duplicate(let name, _): "duplicate-\(name)"
         case .inTrash(let name, _): "trash-\(name)"
-        case .seedSwap(let name, _, _): "swap-\(name)"
+        case .seedSwap(let name, _, _, _): "swap-\(name)"
         }
     }
 }
@@ -61,7 +61,7 @@ struct AddFlow: View {
             }
             .background(Palette.canvas.ignoresSafeArea())
         }
-        .presentationDetents(route.id == "menu" ? [.height(320), .large] : [.large])
+        .presentationDetents(route.id == "menu" ? [.medium, .large] : [.large])
     }
 }
 
@@ -70,41 +70,44 @@ struct AddMenu: View {
     @State private var error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Add an account").textStyle(.title2).foregroundStyle(Palette.textPrimary).padding(.vertical, Space.s3)
-            Button { route = .scan } label: { ListRow(systemImage: "qrcode.viewfinder", title: "Scan a QR code", chevron: false) }
-            RowDivider()
-            Button { route = .manual } label: { ListRow(systemImage: "key", title: "Enter a setup key", chevron: false) }
-                .accessibilityIdentifier("enter-setup-key")
-            RowDivider()
-            HStack {
-                ListRow(systemImage: "doc.on.clipboard", title: "Use a copied setup link", chevron: false)
-                PasteButton(payloadType: String.self) { strings in
-                    let text = strings.first ?? ""
-                    Task { @MainActor in
-                        if SetupLink(text) != nil {
-                            let change = UIPasteboard.general.changeCount
-                            route = .review(text)
-                            if UIPasteboard.general.changeCount == change {
-                                UIPasteboard.general.items = []
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Add an account").textStyle(.title2).foregroundStyle(Palette.textPrimary).padding(.vertical, Space.s3)
+                Button { route = .scan } label: { ListRow(systemImage: "qrcode.viewfinder", title: "Scan a QR code", chevron: false) }
+                RowDivider()
+                Button { route = .manual } label: { ListRow(systemImage: "key", title: "Enter a setup key", chevron: false) }
+                    .accessibilityIdentifier("enter-setup-key")
+                RowDivider()
+                HStack {
+                    ListRow(systemImage: "doc.on.clipboard", title: "Use a copied setup link", chevron: false)
+                    PasteButton(payloadType: String.self) { strings in
+                        let text = strings.first ?? ""
+                        Task { @MainActor in
+                            if SetupLink(text) != nil {
+                                let change = UIPasteboard.general.changeCount
+                                route = .review(text)
+                                if UIPasteboard.general.changeCount == change {
+                                    UIPasteboard.general.items = []
+                                }
+                            } else {
+                                error = Messages.notSetupLink
                             }
-                        } else {
-                            error = Messages.notSetupLink
                         }
                     }
+                    .labelStyle(.titleOnly)
+                    .buttonBorderShape(.capsule)
+                    .tint(Color(uiColor: UIColor(rgb: 0x08695F)))
+                    .foregroundStyle(.white)
+                    .padding(.trailing, Space.s4)
                 }
-                .labelStyle(.titleOnly)
-                .buttonBorderShape(.capsule)
-                .tint(Palette.accent)
-                .padding(.trailing, Space.s4)
+                if let error {
+                    InlineError(text: error).padding(.horizontal, Space.s4).padding(.top, Space.s2)
+                }
+                Spacer()
             }
-            if let error {
-                InlineError(text: error).padding(.horizontal, Space.s4).padding(.top, Space.s2)
-            }
-            Spacer()
+            .buttonStyle(.plain)
+            .padding(.horizontal, Space.s4)
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, Space.s4)
         .toolbar(.hidden, for: .navigationBar)
     }
 }
@@ -325,7 +328,7 @@ extension AppModel {
             if let folder {
                 try? store.moveEntryToFolder(vaultId: vault.id, entryId: id, folderId: folder.id)
             }
-            changed()
+            wrote()
             show(Messages.added(name.components(separatedBy: " · ").first ?? name, to: AccountText.place(vault: vault.name, folder: folder?.name)))
             return nil
         case .duplicate(let existing):
@@ -335,8 +338,11 @@ extension AppModel {
             }
             return .duplicate(name, found.map(data.place(of:)) ?? vault.name)
         case .possibleSeedSwap(let existing):
+            if let match = existing.first(where: \.inTrash) {
+                return .seedSwap(name, "", trashed: data.trash.first { $0.id == match.entryId }, retry: retry)
+            }
             let found = existing.first.flatMap { match in (data.entries[vault.id] ?? []).first { $0.id == match.entryId } }
-            return .seedSwap(name, found.map(data.place(of:)) ?? vault.name, retry: retry)
+            return .seedSwap(name, found.map(data.place(of:)) ?? vault.name, trashed: nil, retry: retry)
         }
     }
 }
@@ -360,9 +366,15 @@ private struct AddOutcomeAlert: ViewModifier {
                     }
                 }
                 Button("Cancel", role: .cancel) {}
-            case .seedSwap(_, _, let retry):
-                Button("Don't add it", role: .cancel) {}
+            case .seedSwap(_, _, let trashed, let retry):
+                if let trashed {
+                    Button("Restore the one in Trash") {
+                        model.restore(trashed, place: VaultData.load(model.store).place(of: trashed))
+                        dismiss()
+                    }
+                }
                 Button("Add as a second account", action: retry)
+                Button("Don't add it", role: .cancel) {}
             }
         } message: { outcome in
             switch outcome {
@@ -370,8 +382,8 @@ private struct AddOutcomeAlert: ViewModifier {
                 Text(Messages.duplicate(name, place: place))
             case .inTrash(let name, let entry):
                 Text(Messages.duplicateInTrash(name) + (entry.map { "\n\nRestore it to \(VaultData.load(model.store).place(of: $0)) to use it again." } ?? ""))
-            case .seedSwap(let name, let place, _):
-                Text("\(name) is already in \(place), with a different setup key.\n\nIf you just set up two-step sign-in on \(name.components(separatedBy: " · ").first ?? name) again, add this one and delete the old one. If you didn't, don't add it.")
+            case .seedSwap(let name, let place, let trashed, _):
+                Text("\(trashed == nil ? "\(name) is already in \(place)" : "\(name) is in Trash"), with a different setup key.\n\nIf you just set up two-step sign-in on \(name.components(separatedBy: " · ").first ?? name) again, add this one and delete the old one. If you didn't, don't add it.")
             }
         }
     }

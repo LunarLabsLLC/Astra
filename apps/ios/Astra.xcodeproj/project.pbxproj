@@ -47,6 +47,7 @@
 			children = (
 				A5000000000000000000000C,
 				A5000000000000000000000D,
+				A5000000000000000000002C,
 			);
 			path = Generated;
 			sourceTree = "<group>";
@@ -62,6 +63,16 @@
 			lastKnownFileType = wrapper.xcframework;
 			path = AstraFFI.xcframework;
 			sourceTree = "<group>";
+		};
+		A5000000000000000000002C = {
+			isa = PBXFileReference;
+			lastKnownFileType = text;
+			path = Licences.txt;
+			sourceTree = "<group>";
+		};
+		A5000000000000000000002D = {
+			isa = PBXBuildFile;
+			fileRef = A5000000000000000000002C;
 		};
 		A5000000000000000000000E = {
 			isa = PBXBuildFile;
@@ -147,6 +158,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A5000000000000000000002D,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -332,7 +344,7 @@
 				INFOPLIST_FILE = Astra/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Astra;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Astra uses the camera to scan the QR code a site shows when you set up two-step sign-in.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Astra uses the camera only to scan the QR code a site shows when you set up two-step sign-in.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Astra uses Face ID to unlock your vault.";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -359,7 +371,7 @@
 				INFOPLIST_FILE = Astra/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Astra;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Astra uses the camera to scan the QR code a site shows when you set up two-step sign-in.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Astra uses the camera only to scan the QR code a site shows when you set up two-step sign-in.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Astra uses Face ID to unlock your vault.";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

@@ -210,9 +210,9 @@ struct CodesView: View {
 
     @ViewBuilder
     private func results(_ data: VaultData) -> some View {
-        let trashed = Set(data.trash.map(\.id))
-        let found = ((try? model.store.search(query: query)) ?? []).filter { !trashed.contains($0.id) }
-        Text("\(found.count) of \(Messages.accounts(data.count)) · all vaults")
+        let found = data.search(model.store, query: query, vault: filter)
+        let total = filter.map { (data.entries[$0] ?? []).count } ?? data.count
+        Text(Messages.searchCount(found.count, of: total, in: filter.flatMap { data.vault($0)?.name }))
             .textStyle(.caption)
             .foregroundStyle(Palette.textSecondary)
             .padding(.bottom, Space.s2)
@@ -230,8 +230,11 @@ struct CodesView: View {
     }
 
     private func row(_ entry: EntryView, data: VaultData, place: String? = nil, sameAccount: Bool = false, favourites: Bool = false) -> some View {
-        CodeRow(entry: entry, place: place, sameAccount: sameAccount, actions: [
-            RowAction("Copy code", "doc.on.doc") { model.copy(entry) },
+        var actions = [RowAction("Copy code", "doc.on.doc") { model.copy(entry) }]
+        if case .hotp = entry.kind {
+            actions.append(RowAction("Next code", "arrow.clockwise") { model.nextCode(for: entry) })
+        }
+        return CodeRow(entry: entry, place: place, sameAccount: sameAccount, actions: actions + [
             RowAction(entry.favourite ? "Remove from Favourites" : "Add to Favourites", entry.favourite ? "bookmark.slash" : "bookmark") {
                 model.setFavourite(entry, !entry.favourite)
             },

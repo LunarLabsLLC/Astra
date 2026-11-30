@@ -27,11 +27,18 @@ final class VaultFlowTests: XCTestCase {
         let (store, recoveryKey) = try newStore(key)
         XCTAssertEqual(try store.deviceProtection(), .keychain)
         XCTAssertEqual(RecoveryKeyText.groups(recoveryKey).count, 14)
-        XCTAssertThrowsError(try store.setMasterPassword(credential: .device(key: .wrapping(key: key)), password: password, profile: .standard)) {
+        XCTAssertThrowsError(try store.setMasterPassword(credential: .device(key: .wrapping(key: key)), password: password, profile: .standard, mayHaveLeaked: false, recoveryKey: nil, key: nil)) {
             XCTAssertEqual($0 as? AstraError, .CredentialTooWeak)
         }
-        try store.setMasterPassword(credential: .recoveryKey(recoveryKey: Data(recoveryKey.utf8)), password: password, profile: .standard)
+        try store.setMasterPassword(credential: .recoveryKey(recoveryKey: Data(recoveryKey.utf8)), password: password, profile: .standard, mayHaveLeaked: false, recoveryKey: nil, key: nil)
         XCTAssertEqual(try store.unlockMethods(), UnlockMethods(deviceKey: true, recoveryKey: true, password: true))
+        store.lock()
+        try store.unlock(credential: .recoveryKey(recoveryKey: Data(recoveryKey.utf8)))
+        let replacement = Data("a different horse battery staple".utf8)
+        XCTAssertThrowsError(try store.setMasterPassword(credential: .recoveryKey(recoveryKey: Data(recoveryKey.utf8)), password: replacement, profile: .standard, mayHaveLeaked: false, recoveryKey: nil, key: nil))
+        try store.setMasterPassword(credential: .recoveryKey(recoveryKey: Data(recoveryKey.utf8)), password: replacement, profile: .standard, mayHaveLeaked: false, recoveryKey: nil, key: .wrapping(key: key))
+        store.lock()
+        try store.unlock(credential: .password(password: replacement))
     }
 
     func testAManualAccountMakesCodesAndSurvivesLockAndUnlock() throws {
@@ -114,12 +121,30 @@ final class VaultFlowTests: XCTestCase {
         XCTAssertFalse(store.isLocked())
     }
 
+    func testANewVaultKeepsItsRecoveryKeyPendingUntilItIsSaved() throws {
+        let key = KeychainWrappingKey(SymmetricKey(size: .bits256))
+        let store = AstraStore(path: directory.appendingPathComponent("pending.sqlite").path)
+        try store.createWithPendingRecoveryKey(protection: .device(key: .wrapping(key: key)))
+        let shown = try XCTUnwrap(store.pendingNewRecoveryKey()).grouped()
+        store.lock()
+        try store.unlock(credential: .device(key: .wrapping(key: key)))
+        XCTAssertEqual(try store.pendingNewRecoveryKey()?.grouped(), shown)
+        try store.finishNewRecoveryKey(saved: true)
+        XCTAssertNil(try store.pendingNewRecoveryKey())
+    }
+
     func testTheSimulatorNeverGetsTheSecureEnclaveLabel() throws {
         #if targetEnvironment(simulator)
         XCTAssertFalse(DeviceKeys.secureEnclaveUsable)
         let keys = DeviceKeys(recordURL: directory.appendingPathComponent("device-key.json"), service: "gg.scala.astra.tests.\(UUID().uuidString)")
-        guard case .wrapping = try keys.create(method: .biometry) else { return XCTFail("expected the Keychain key") }
+        let first = try keys.stage(method: .biometry)
+        guard case .wrapping = first.key else { return XCTFail("expected the Keychain key") }
+        XCTAssertNil(keys.record)
+        try keys.commit(first)
         XCTAssertEqual(keys.record?.kind, .keychain)
+        let second = try keys.stage(method: .biometry)
+        keys.discard(second)
+        XCTAssertEqual(keys.record, first.record)
         try keys.delete()
         XCTAssertNil(keys.record)
         #else

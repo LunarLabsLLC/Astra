@@ -77,8 +77,10 @@ enum LockDelay {
         }
     }
 
+    static let shortestIdle = 30
+
     static func expired(lastActivity: Date, now: Date, delay: Int) -> Bool {
-        delay > 0 && now.timeIntervalSince(lastActivity) >= Double(delay)
+        now.timeIntervalSince(lastActivity) >= Double(max(delay, shortestIdle))
     }
 }
 
@@ -163,6 +165,40 @@ enum Messages {
         return "\(folder) deleted. \(count) in \(vault) with no folder."
     }
 
+    static let recoveryKeyStep = "It opens this vault if this iPhone loses its key. Astra keeps a copy in this vault and shows it each time you unlock, until you confirm you've saved it or skip. Then Astra deletes its copy and can't show the key again."
+    static let newPasswordWindow = "Set it before Astra locks, and within 5 minutes. If you cancel, your old master password stays, and changing it takes your Recovery Key again."
+
+    static func vaultDeleted(_ vault: String, accounts: Int, toTrash: Bool) -> String {
+        guard accounts > 0 else { return "\(vault) deleted." }
+        if toTrash {
+            let count = accounts == 1 ? "Its account is" : "Its \(accounts) accounts are"
+            return "\(vault) deleted. \(count) in Trash and restore to Personal."
+        }
+        let count = accounts == 1 ? "Its account is" : "Its \(accounts) accounts are"
+        return "\(vault) deleted. \(count) in Personal."
+    }
+
+    static func vaultDeleteFailed(_ vault: String) -> String {
+        "Astra couldn't delete \(vault). Nothing was deleted."
+    }
+
+    static func vaultCreated(_ vault: String) -> String {
+        "\(vault) created."
+    }
+
+    static func searchCount(_ found: Int, of total: Int, in place: String?) -> String {
+        "\(found) of \(accounts(total)) · \(place ?? "all vaults")"
+    }
+
+    static func recoveryFile(_ grouped: String, date: String, hasPassword: Bool) -> String {
+        let groups = RecoveryKeyText.groups(grouped)
+        let lines = stride(from: 0, to: groups.count, by: 4).map { groups[$0..<min($0 + 4, groups.count)].joined(separator: " ") }
+        var text = ["Astra Recovery Key", ""] + lines + ["", "Made on \(date).", "It opens your Astra vault on this iPhone if the iPhone loses its key."]
+        if hasPassword { text.append("It also opens the vault if you forget your master password.") }
+        text += ["Capitals, spaces and hyphens don't matter when you type it.", "Keep it private.", ""]
+        return text.joined(separator: "\n")
+    }
+
     static func deletedForever(_ title: String) -> String {
         "\(title) deleted forever."
     }
@@ -171,8 +207,8 @@ enum Messages {
         count == 1 ? "1 account" : "\(count) accounts"
     }
 
-    static func notSetUpAgain(biometry: String, hasPassword: Bool) -> (String, String) {
-        ("\(biometry) couldn't be set up again", hasPassword
+    static func notSetUpAgain(check: String, hasPassword: Bool) -> (String, String) {
+        ("\(check.prefix(1).uppercased())\(check.dropFirst()) couldn't be set up again", hasPassword
             ? "Astra will ask for your master password next time."
             : "Astra will ask for your Recovery Key next time.")
     }

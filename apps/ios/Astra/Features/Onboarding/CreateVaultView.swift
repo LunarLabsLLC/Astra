@@ -5,22 +5,23 @@ struct WelcomeView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        Screen {
+        Scaffold {
+            EmptyView()
+        } content: {
             VStack(alignment: .leading, spacing: Space.s4) {
-                Spacer()
+                Spacer(minLength: Space.s8)
                 WelcomeConstellation().frame(maxWidth: .infinity)
-                Spacer()
+                Spacer(minLength: Space.s8)
                 Text("Your identity.\nWithout boundaries.").textStyle(.display).foregroundStyle(Palette.textPrimary)
                     .accessibilityAddTraits(.isHeader)
                 Text("Sign-in codes in one vault that stays on this iPhone. No account needed.")
                     .textStyle(.body)
                     .foregroundStyle(Palette.textSecondary)
-                Spacer()
-                Button("Create your vault") { model.beginCreating() }
-                    .astraButton(.primary)
-                    .accessibilityIdentifier("create-vault")
             }
-            .padding(Space.s4)
+        } bottom: {
+            Button("Create your vault") { model.beginCreating() }
+                .astraButton(.primary)
+                .accessibilityIdentifier("create-vault")
         }
     }
 }
@@ -51,38 +52,46 @@ struct WelcomeConstellation: View {
 
 struct CreateVaultView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var step = 1
     @State private var method: UnlockMethod = .biometry
     @State private var password = ""
     @State private var again = ""
-    @State private var recoveryKey: String?
-    @State private var saved = false
     @State private var busy = false
     @State private var failure: String?
-    @State private var confirmSkip = false
-    @State private var exporting = false
     @State private var keptKey = true
 
     var body: some View {
-        Screen {
+        Group {
             switch step {
             case 1: unlockStep
             case 2: passwordStep
-            case 3: recoveryStep
+            case 3:
+                RecoveryKeyStep(step: "Step 3 of 3") { saved in
+                    keptKey = saved
+                    step = 4
+                }
             default: ReadyView(keptKey: keptKey)
             }
         }
-        .animation(.default, value: step)
+        .animation(reduceMotion ? Motion.reduced : .default, value: step)
+        .onChange(of: model.scrub) {
+            password = ""
+            again = ""
+        }
     }
 
     private var unlockStep: some View {
-        VStack(alignment: .leading, spacing: Space.s4) {
+        Scaffold {
             StepHeader(step: "Step 1 of 3", back: { model.cancelCreating() })
-            Text("Unlock with \(model.biometryName)").textStyle(.display).foregroundStyle(Palette.textPrimary)
-                .accessibilityAddTraits(.isHeader)
-            Text("Astra locks itself when you leave it. \(model.biometryName) opens it again, and your iPhone passcode is the fallback.")
-                .textStyle(.body).foregroundStyle(Palette.textSecondary)
-            Spacer()
+        } content: {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                Text("Unlock with \(model.biometryName)").textStyle(.display).foregroundStyle(Palette.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Astra locks itself when you leave it. \(model.biometryName) opens it again, and your iPhone passcode is the fallback.")
+                    .textStyle(.body).foregroundStyle(Palette.textSecondary)
+            }
+        } bottom: {
             Button {
                 method = .biometry
                 step = 2
@@ -95,86 +104,33 @@ struct CreateVaultView: View {
             }
             .astraButton(.secondary)
         }
-        .padding(Space.s4)
     }
 
     private var passwordStep: some View {
         let strength: PasswordStrength? = password.isEmpty ? nil : passwordStrength(password: Data(password.utf8))
         let mismatch = !again.isEmpty && again != password
-        return VStack(alignment: .leading, spacing: 0) {
-            StepHeader(step: "Step 2 of 3", back: busy ? nil : { step = 1 }, skip: busy ? nil : { Task { await create(password: nil) } })
-                .padding(.horizontal, Space.s4)
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    Text("Add a master password?").textStyle(.display).foregroundStyle(Palette.textPrimary)
-                        .accessibilityAddTraits(.isHeader)
-                    Text("It's optional. It opens Astra if this iPhone loses its key.")
-                        .textStyle(.body).foregroundStyle(Palette.textSecondary)
-                    SecureInput(label: "Master password", text: $password, invalid: strength == .weak, newPassword: true)
-                        .accessibilityIdentifier("master-password")
-                    StrengthMeter(strength: strength)
-                    if strength == .weak { InlineError(text: PasswordText.tooWeak) }
-                    SecureInput(label: "Type it again", text: $again, invalid: mismatch, newPassword: true)
-                    if mismatch { InlineError(text: PasswordText.mismatch) }
-                    InfoBox(title: "Nobody can reset it", text: "Not Astra, not Scala Studios. It doesn't bring back a lost vault either.")
-                    if let failure { InlineError(text: failure) }
-                }
-                .padding(Space.s4)
+        return Scaffold {
+            StepHeader(step: "Step 2 of 3", back: busy || model.vaultCreated ? nil : { step = 1 }, skip: busy ? nil : { Task { await create(password: nil) } })
+        } content: {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                Text("Add a master password?").textStyle(.display).foregroundStyle(Palette.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                Text("It's optional. It opens Astra if this iPhone loses its key.")
+                    .textStyle(.body).foregroundStyle(Palette.textSecondary)
+                SecureInput(label: "Master password", text: $password, invalid: strength == .weak, newPassword: true)
+                    .accessibilityIdentifier("master-password")
+                StrengthMeter(strength: strength)
+                if strength == .weak { InlineError(text: PasswordText.tooWeak) }
+                SecureInput(label: "Type it again", text: $again, invalid: mismatch, newPassword: true)
+                if mismatch { InlineError(text: PasswordText.mismatch) }
+                InfoBox(title: "Nobody can reset it", text: "Not Astra, not Scala Studios. It doesn't bring back a lost vault either.")
+                if let failure { InlineError(text: failure) }
             }
+        } bottom: {
             Button("Set master password") { Task { await create(password: password) } }
                 .astraButton(.primary, busy: busy)
                 .disabled(strength == nil || strength == .weak || again != password)
-                .padding(Space.s4)
         }
-    }
-
-    private var recoveryStep: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            StepHeader(step: "Step 3 of 3", skip: { confirmSkip = true }).padding(.horizontal, Space.s4)
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    Text("Save your Recovery Key").textStyle(.display).foregroundStyle(Palette.textPrimary)
-                        .accessibilityAddTraits(.isHeader)
-                    Text("It opens this vault if this iPhone loses its key. Astra never stores it, so it is shown only once.")
-                        .textStyle(.body).foregroundStyle(Palette.textSecondary)
-                    RecoveryKeyBox(groups: RecoveryKeyText.groups(recoveryKey ?? ""))
-                    HStack(spacing: Space.s3) {
-                        Button { model.copy(recoveryKey?.replacingOccurrences(of: "-", with: " ") ?? "") } label: {
-                            Label("Copy", systemImage: "doc.on.doc")
-                        }
-                        .astraButton(.secondary)
-                        Button { exporting = true } label: { Label("Save as a file", systemImage: "doc") }
-                            .astraButton(.secondary)
-                    }
-                    InfoBox(title: "It doesn't replace a lost iPhone", text: "This vault lives only on this iPhone. The key has nothing else to open.")
-                    Toggle(isOn: $saved) {
-                        Text("I've saved it somewhere safe").textStyle(.body).foregroundStyle(Palette.textPrimary)
-                    }
-                    .toggleStyle(CheckboxStyle())
-                    .accessibilityIdentifier("saved-key")
-                }
-                .padding(Space.s4)
-            }
-            Button("Continue") {
-                recoveryKey = nil
-                step = 4
-            }
-            .astraButton(.primary)
-            .disabled(!saved)
-            .padding(Space.s4)
-            .accessibilityIdentifier("continue")
-        }
-        .alert("Skip the Recovery Key?", isPresented: $confirmSkip) {
-            Button("Skip anyway", role: .destructive) {
-                recoveryKey = nil
-                keptKey = false
-                step = 4
-            }
-            Button("Save the key", role: .cancel) {}
-        } message: {
-            Text(model.methods.password ? Messages.noSecretWayBack : "If this iPhone loses its key and you have no Recovery Key, Astra can't open this vault. Scala Studios can't either.")
-        }
-        .fileExporter(isPresented: $exporting, document: RecoveryKeyFile(key: recoveryKey ?? ""), contentType: .plainText, defaultFilename: "Astra Recovery Key") { _ in }
     }
 
     private func create(password: String?) async {
@@ -182,23 +138,104 @@ struct CreateVaultView: View {
         failure = nil
         defer { busy = false }
         do {
-            recoveryKey = try await model.createVault(method: method, password: password.map { Data($0.utf8) })
-            self.password = ""
-            again = ""
-            step = 3
+            try await model.createVault(method: method)
         } catch {
             failure = "Astra couldn't create the vault."
+            return
         }
+        if let password {
+            do {
+                try await model.setFirstPassword(Data(password.utf8))
+            } catch {
+                failure = "Astra couldn't set the master password. Try again, or skip it."
+                return
+            }
+        }
+        self.password = ""
+        again = ""
+        if model.phase == .creating { step = 3 }
+    }
+}
+
+struct RecoveryKeyStep: View {
+    let step: String?
+    let done: (Bool) -> Void
+    @EnvironmentObject private var model: AppModel
+    @State private var saved = false
+    @State private var confirmSkip = false
+    @State private var exporting = false
+    @State private var recoveryKey = ""
+
+    var body: some View {
+        Scaffold {
+            StepHeader(step: step ?? "", skip: { confirmSkip = true })
+        } content: {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                Text("Save your Recovery Key").textStyle(.display).foregroundStyle(Palette.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                Text(Messages.recoveryKeyStep).textStyle(.body).foregroundStyle(Palette.textSecondary)
+                CaptureHidden {
+                    RecoveryKeyBox(groups: RecoveryKeyText.groups(recoveryKey))
+                }
+                HStack(spacing: Space.s3) {
+                    Button { model.copy(recoveryKey.replacingOccurrences(of: "-", with: " ")) } label: {
+                        Label("Copy", systemImage: "doc.on.doc")
+                    }
+                    .astraButton(.secondary)
+                    Button { exporting = true } label: { Label("Save as a file", systemImage: "doc") }
+                        .astraButton(.secondary)
+                }
+                InfoBox(title: "It doesn't replace a lost iPhone", text: "This vault lives only on this iPhone. The key has nothing else to open.")
+                Toggle(isOn: $saved) {
+                    Text("I've saved it somewhere safe").textStyle(.body).foregroundStyle(Palette.textPrimary)
+                }
+                .toggleStyle(CheckboxStyle())
+                .accessibilityIdentifier("saved-key")
+            }
+        } bottom: {
+            Button("Continue") { finish(saved: true) }
+                .astraButton(.primary)
+                .disabled(!saved)
+                .accessibilityIdentifier("continue")
+        }
+        .alert("Skip the Recovery Key?", isPresented: $confirmSkip) {
+            Button("Skip anyway", role: .destructive) { finish(saved: false) }
+            Button("Save the key", role: .cancel) {}
+        } message: {
+            Text(model.methods.password ? Messages.noSecretWayBack : "If this iPhone loses its key and you have no Recovery Key, Astra can't open this vault. Scala Studios can't either.")
+        }
+        .fileExporter(
+            isPresented: $exporting,
+            document: RecoveryKeyFile(text: Messages.recoveryFile(recoveryKey, date: Date().formatted(date: .long, time: .omitted), hasPassword: model.methods.password)),
+            contentType: .plainText,
+            defaultFilename: "Astra Recovery Key"
+        ) { _ in }
+        .onAppear { recoveryKey = model.pendingRecoveryKey() ?? "" }
+    }
+
+    private func finish(saved: Bool) {
+        guard model.finishRecoveryKey(saved: saved) else { return }
+        recoveryKey = ""
+        done(saved)
+    }
+}
+
+struct RecoveryKeyResumeView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        RecoveryKeyStep(step: nil) { _ in model.enterVault() }
     }
 }
 
 struct RecoveryKeyBox: View {
     let groups: [String]
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s2), count: 4), alignment: .leading, spacing: Space.s2) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s2), count: typeSize.isAccessibilitySize ? 2 : 4), alignment: .leading, spacing: Space.s2) {
             ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
-                Text(group).textStyle(.codeKey).foregroundStyle(Palette.textPrimary)
+                Text(group).textStyle(.codeKey).foregroundStyle(Palette.textPrimary).fixedSize()
             }
         }
         .padding(Space.s4)
@@ -213,20 +250,18 @@ struct RecoveryKeyBox: View {
 
 struct RecoveryKeyFile: FileDocument {
     static var readableContentTypes: [UTType] { [.plainText] }
-    let key: String
+    let text: String
 
-    init(key: String) {
-        self.key = key
+    init(text: String) {
+        self.text = text
     }
 
     init(configuration: ReadConfiguration) throws {
-        key = ""
+        text = ""
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        let date = Date().formatted(date: .long, time: .omitted)
-        let text = "Astra Recovery Key\n\n\(key.replacingOccurrences(of: "-", with: " "))\n\nMade on \(date).\nIt opens your Astra vault if your iPhone loses its key. Keep it private.\n"
-        return FileWrapper(regularFileWithContents: Data(text.utf8))
+        FileWrapper(regularFileWithContents: Data(text.utf8))
     }
 }
 
@@ -244,7 +279,8 @@ struct CheckboxStyle: ToggleStyle {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(configuration.isOn ? .isSelected : [])
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityValue(configuration.isOn ? "On" : "Off")
     }
 }
 
@@ -253,26 +289,33 @@ struct ReadyView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        VStack(spacing: Space.s4) {
-            Spacer()
-            Mark(size: 48)
-            Text("Your vault is ready").textStyle(.title2).foregroundStyle(Palette.textPrimary)
-                .accessibilityAddTraits(.isHeader)
-            Text("It lives only on this iPhone. No account was created.")
-                .textStyle(.body).foregroundStyle(Palette.textSecondary).multilineTextAlignment(.center)
-            Card {
-                ListRow(systemImage: "shield", title: "Protection on this iPhone", detail: model.protectionLabel, chevron: false)
-                RowDivider()
-                ListRow(systemImage: "faceid", title: "Unlock", detail: model.unlockSummary, chevron: false)
-                RowDivider()
-                ListRow(systemImage: "key", title: "Recovery Key", detail: keptKey ? "Saved today" : "Not saved", chevron: false)
+        Scaffold {
+            EmptyView()
+        } content: {
+            VStack(spacing: Space.s4) {
+                Spacer(minLength: Space.s8)
+                Mark(size: 48)
+                Text("Your vault is ready").textStyle(.title2).foregroundStyle(Palette.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                Text("It lives only on this iPhone. No account was created.")
+                    .textStyle(.body).foregroundStyle(Palette.textSecondary).multilineTextAlignment(.center)
+                Card {
+                    ListRow(systemImage: "shield", title: "Protection on this iPhone", detail: model.protectionLabel, chevron: false)
+                    RowDivider()
+                    ListRow(systemImage: "faceid", title: "Unlock", detail: model.unlockSummary, chevron: false)
+                    RowDivider()
+                    ListRow(systemImage: "key", title: "Recovery Key", detail: keptKey ? "Saved today" : "Skipped", chevron: false)
+                }
+                .accessibilityIdentifier("ready-facts")
+                if model.enclaveFailed {
+                    InfoBox(title: "The Secure Enclave couldn't make a key", text: "The Keychain protects this iPhone's key instead.")
+                }
+                Spacer(minLength: Space.s8)
             }
-            .accessibilityIdentifier("ready-facts")
-            Spacer()
-            Button { model.finishCreating() } label: { Text("Add your first account") }
+        } bottom: {
+            Button { model.enterVault() } label: { Text("Add your first account") }
                 .astraButton(.primary)
                 .accessibilityIdentifier("first-account")
         }
-        .padding(Space.s4)
     }
 }

@@ -54,6 +54,20 @@ struct VaultData {
         return Set(groups.values.filter { $0.count > 1 }.flatMap { $0 })
     }
 
+    func normalised(_ list: [EntryView]) -> [EntryView] {
+        list.map { entry in
+            guard let folder = entry.folderId, !(folders[entry.vaultId] ?? []).contains(where: { $0.id == folder }) else { return entry }
+            var entry = entry
+            entry.folderId = nil
+            return entry
+        }
+    }
+
+    func search(_ store: AstraStore, query: String, vault: String?) -> [EntryView] {
+        let trashed = Set(trash.map(\.id))
+        return normalised(((try? store.search(query: query)) ?? []).filter { !trashed.contains($0.id) && (vault == nil || $0.vaultId == vault) })
+    }
+
     static func load(_ store: AstraStore) -> VaultData {
         var data = VaultData()
         data.vaults = (try? store.vaults()) ?? []
@@ -61,16 +75,11 @@ struct VaultData {
             data.folders[vault.id] = (try? store.folders(vaultId: vault.id)) ?? []
             data.entries[vault.id] = (try? store.entries(vaultId: vault.id)) ?? []
         }
-        data.favourites = (try? store.favourites()) ?? []
-        data.trash = (try? store.trash()) ?? []
+        data.favourites = data.normalised((try? store.favourites()) ?? [])
+        data.trash = data.normalised((try? store.trash()) ?? [])
         let trashed = Set(data.trash.map(\.id))
         for vault in data.vaults {
-            let folders = Set((data.folders[vault.id] ?? []).map(\.id))
-            data.entries[vault.id] = data.entries[vault.id]?.filter { !trashed.contains($0.id) }.map { entry in
-                var entry = entry
-                if let folder = entry.folderId, !folders.contains(folder) { entry.folderId = nil }
-                return entry
-            }
+            data.entries[vault.id] = data.normalised((data.entries[vault.id] ?? []).filter { !trashed.contains($0.id) })
         }
         return data
     }
