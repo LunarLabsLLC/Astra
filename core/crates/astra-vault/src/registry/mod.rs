@@ -557,6 +557,7 @@ impl Registry {
     ) -> Result<(), VaultError> {
         let mut next = self.clone();
         for entry in entries {
+            next.accept(entry)?;
             if let EntryKind::RevokeDevice { device, last }
             | EntryKind::ReplaceDevice {
                 old: device, last, ..
@@ -567,9 +568,8 @@ impl Registry {
                         .is_some_and(|seen| last.get(vault).is_none_or(|last| last < seen))
                 })
             {
-                return Err(VaultError::Rollback);
+                return Err(VaultError::RetirementBelowPin);
             }
-            next.accept(entry)?;
         }
         if next.over_cap {
             return Err(VaultError::TooLarge);
@@ -842,6 +842,11 @@ impl Registry {
             return Err(VaultError::UnknownSigner);
         }
         Ok(record.key)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn registered_key(&self, device: DeviceId) -> Option<VerifyingKey> {
+        self.devices.get(&device).map(|record| record.key)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -2205,7 +2210,7 @@ mod tests {
                 let mut receiver = registry.clone();
                 assert_eq!(
                     receiver.receive(&[refused], &pinned).err(),
-                    Some(VaultError::Rollback)
+                    Some(VaultError::RetirementBelowPin)
                 );
                 assert_eq!(receiver, registry);
             }

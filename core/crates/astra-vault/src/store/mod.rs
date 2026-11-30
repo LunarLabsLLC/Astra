@@ -161,7 +161,7 @@ pub struct VaultStore {
     registry: Registry,
     pending: Vec<Vec<u8>>,
     read_only: Option<VaultError>,
-    enrolment_until: Option<std::time::Instant>,
+    enrolment_until: Option<(std::time::Instant, u64)>,
     keyring: Keyring,
     account: AccountState,
     account_slot: Option<Vec<u8>>,
@@ -361,7 +361,10 @@ impl VaultStore {
             vault_store.finish_on_unlock(device_key, password)?;
         }
         if vault_store.needs_device_enrolment() {
-            vault_store.enrolment_until = Some(std::time::Instant::now() + ENROLMENT_WINDOW);
+            vault_store.enrolment_until = Some((
+                std::time::Instant::now() + ENROLMENT_WINDOW,
+                unix_now().saturating_add(ENROLMENT_WINDOW.as_secs()),
+            ));
         }
         Ok(vault_store)
     }
@@ -818,7 +821,9 @@ impl VaultStore {
                 (via, Some(self.reauthenticated(credential)?))
             }
             None if enrolled
-                || allowance.is_none_or(|until| std::time::Instant::now() >= until) =>
+                || allowance.is_none_or(|(until, wall)| {
+                    std::time::Instant::now() >= until || unix_now() >= wall
+                }) =>
             {
                 return Err(VaultError::CredentialRequired);
             }
@@ -1805,6 +1810,12 @@ impl VaultStore {
             .iter()
             .map(|bytes| RegistryEntry::from_cbor(bytes))
             .collect::<Result<Vec<_>, _>>()?;
+        if received.iter().any(|entry| {
+            matches!(entry.kind, EntryKind::SetRecovery { .. })
+                && entry.signer != Signer::Device(self.device)
+        }) {
+            return Err(VaultError::InvalidField);
+        }
         registry.receive(&received, &pinned_counters(&self.vaults))?;
         if registry.epoch() == self.registry.epoch() {
             let keyring = Keyring::open(

@@ -302,6 +302,11 @@ pub(crate) fn receive_commits<'a>(
     for (index, commit) in incoming.iter().enumerate() {
         commit.check_follows(previous)?;
         let header = commit.header();
+        commit.verify(
+            &registry
+                .registered_key(header.device)
+                .ok_or(VaultError::UnknownSigner)?,
+        )?;
         if registry.beyond_final(header.device, header.vault, header.counter) {
             return Ok(Received {
                 accepted: &incoming[..index],
@@ -1029,6 +1034,16 @@ mod tests {
         assert_eq!(
             receive_commits(&registry, &pinned, &[forged]).err(),
             Some(VaultError::Tampered)
+        );
+        let forged_beyond = build(Some(&kept), SECOND, &signer(3));
+        assert_eq!(
+            receive_commits(&registry, &pinned, &[kept.clone(), forged_beyond]).err(),
+            Some(VaultError::Tampered)
+        );
+        let stranger = build(Some(&pinned), DeviceId([0x33; ID_LEN]), &signer(3));
+        assert_eq!(
+            receive_commits(&registry, &pinned, &[stranger]).err(),
+            Some(VaultError::UnknownSigner)
         );
         let received = receive_commits(&registry, &pinned, std::slice::from_ref(&kept)).unwrap();
         assert!(received.dropped.is_empty());

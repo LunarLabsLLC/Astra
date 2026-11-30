@@ -64,7 +64,10 @@ fn a_retirement_below_a_pinned_counter_is_refused_and_the_store_still_opens() {
         )
     };
     let low = replace(BTreeMap::new()).unwrap();
-    assert_eq!(received(&store, low).err(), Some(VaultError::Rollback));
+    assert_eq!(
+        received(&store, low).err(),
+        Some(VaultError::RetirementBelowPin)
+    );
     let revoke = store
         .registry
         .clone()
@@ -77,7 +80,10 @@ fn a_retirement_below_a_pinned_counter_is_refused_and_the_store_still_opens() {
             &[&other_key],
         )
         .unwrap();
-    assert_eq!(received(&store, revoke).err(), Some(VaultError::Rollback));
+    assert_eq!(
+        received(&store, revoke).err(),
+        Some(VaultError::RetirementBelowPin)
+    );
     let single = store.registry.signed_unchecked(
         EntryKind::ReplaceDevice {
             old: victim,
@@ -90,6 +96,18 @@ fn a_retirement_below_a_pinned_counter_is_refused_and_the_store_still_opens() {
     assert_eq!(
         received(&store, single).err(),
         Some(VaultError::UnknownSigner)
+    );
+    let forged_low = store.registry.signed_unchecked(
+        EntryKind::RevokeDevice {
+            device: victim,
+            last: BTreeMap::new(),
+        },
+        Signer::Device(other),
+        &[&SigningKey::generate().unwrap()],
+    );
+    assert_eq!(
+        received(&store, forged_low).err(),
+        Some(VaultError::Tampered)
     );
     let honest = replace(final_counters(&store.vaults, victim)).unwrap();
     assert!(received(&store, honest).unwrap().active(victim).is_none());
@@ -150,12 +168,20 @@ fn the_no_credential_enrolment_allowance_ends_at_the_first_write_or_after_the_wi
     drop(session);
     let mut session =
         VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
-    session.enrolment_until = Some(std::time::Instant::now());
+    session.enrolment_until = Some((std::time::Instant::now(), u64::MAX));
     assert_eq!(
         session.set_device_key(&FixedKey::fixed(), None).err(),
         Some(VaultError::CredentialRequired)
     );
     drop(session);
+    let mut slept = VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+    let (deadline, _) = slept.enrolment_until.unwrap();
+    slept.enrolment_until = Some((deadline, unix_now()));
+    assert_eq!(
+        slept.set_device_key(&FixedKey::fixed(), None).err(),
+        Some(VaultError::CredentialRequired)
+    );
+    drop(slept);
     let mut session =
         VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
     session.set_device_key(&FixedKey::fixed(), None).unwrap();
@@ -325,4 +351,58 @@ fn a_keyring_entry_that_changes_the_account_keys_is_refused_and_the_store_still_
     );
     drop(store);
     assert!(VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).is_ok());
+}
+
+#[test]
+fn a_set_recovery_this_store_did_not_write_is_refused_and_the_store_still_opens() {
+    let fixture = fixture();
+    let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+    let recovery_key = confirmed_recovery_key(&mut store);
+    let (other, other_key, _) = pair(&mut store);
+    let replacement = RecoveryKey::generate().unwrap();
+    let replacement_signer = replacement.signing_key();
+    let mut registry = store.registry.clone();
+    let set = registry
+        .append(
+            EntryKind::SetRecovery {
+                recovery: Some(Box::new(RecoveryInfo {
+                    id: *replacement.recovery_id().as_bytes(),
+                    sign: replacement_signer.verifying_key(),
+                    blob: [0x77; 32],
+                })),
+            },
+            Signer::Device(other),
+            &[&other_key, &replacement_signer],
+        )
+        .unwrap();
+    let keyring = store.keyring.with_recovery(Some(RecoveryPublic {
+        seal: replacement.sealing_key().unwrap().public_key(),
+        sign: replacement_signer.verifying_key(),
+    }));
+    let ring = registry
+        .append(
+            EntryKind::Keyring {
+                keyring: keyring
+                    .seal(&store.user_key, registry.account(), registry.epoch())
+                    .unwrap(),
+            },
+            Signer::Device(other),
+            &[&other_key],
+        )
+        .unwrap();
+    assert_eq!(
+        received(&store, set.clone()).err(),
+        Some(VaultError::InvalidField)
+    );
+    for batch in [vec![set.clone()], vec![set, ring]] {
+        assert_eq!(
+            store
+                .apply(batch.into_iter().map(Change::Registry).collect())
+                .err(),
+            Some(VaultError::InvalidField)
+        );
+    }
+    drop(store);
+    assert!(VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).is_ok());
+    assert!(VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).is_ok());
 }
