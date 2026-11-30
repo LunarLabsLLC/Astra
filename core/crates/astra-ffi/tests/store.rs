@@ -135,6 +135,41 @@ fn added(result: AddResult) -> String {
 }
 
 #[test]
+fn a_pending_recovery_key_survives_until_it_is_saved_or_skipped() {
+    let directory = TempDir::new();
+    let key = TestKey::new(Ok(ProtectionLevel::SecureEnclave));
+    let store = directory.store("vault.sqlite");
+    store
+        .create_with_pending_recovery_key(new_device(&key))
+        .unwrap();
+    let shown = store.pending_new_recovery_key().unwrap().unwrap().grouped();
+    assert!(!store.recovery_key_displayed().unwrap());
+    store.lock();
+    store.unlock(device(&key)).unwrap();
+    assert_eq!(
+        store.pending_new_recovery_key().unwrap().unwrap().grouped(),
+        shown
+    );
+    store.finish_new_recovery_key(true).unwrap();
+    assert!(store.pending_new_recovery_key().unwrap().is_none());
+    assert!(store.recovery_key_displayed().unwrap());
+    store.lock();
+    store
+        .unlock(Credential::RecoveryKey {
+            recovery_key: shown.into_bytes().into(),
+        })
+        .unwrap();
+
+    let skipped = directory.store("skipped.sqlite");
+    skipped
+        .create_with_pending_recovery_key(new_device(&key))
+        .unwrap();
+    skipped.finish_new_recovery_key(false).unwrap();
+    assert!(skipped.pending_new_recovery_key().unwrap().is_none());
+    assert!(!skipped.recovery_key_displayed().unwrap());
+}
+
+#[test]
 fn create_add_code_lock_and_unlock_end_to_end() {
     let directory = TempDir::new();
     let store = directory.store("vault.sqlite");
