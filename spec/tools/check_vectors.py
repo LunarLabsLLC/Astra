@@ -118,6 +118,7 @@ def check_registry():
     first, second, third, fourth = (bytes([byte] * 16) for byte in (0x11, 0x22, 0x33, 0x44))
     personal, work = bytes([0xA0] * 16), bytes([0xA1] * 16)
     recovery_id = unhex(keys["recovery"]["recovery_id_hex"])
+    next_recovery_id = unhex(keys["next_recovery"]["recovery_id_hex"])
 
     def public(name):
         return unhex(keys[name]["public_hex"])
@@ -130,7 +131,7 @@ def check_registry():
 
     keyring = {"keyring": {"ct": bytes([0xCC] * 48), "nonce": bytes([0x24] * 24)}}
     chain = [
-        ("genesis with a recovery key", 2, "genesis", device(first), {
+        ("genesis with a recovery key", "genesis", device(first), {
             "device": first,
             "server": "local",
             "dek_pub": dek("first"),
@@ -142,109 +143,91 @@ def check_registry():
                 "blob_hash": bytes([0xBB] * 32),
             },
         }),
-        ("keyring", 2, "keyring", device(first), keyring),
-        ("vault-add", 2, "vault-add", device(first), {"vault": work, "kind": "personal"}),
-        ("add-device signed by the recovery key", 2, "add-device", {"recovery": recovery_id}, {
+        ("keyring", "keyring", device(first), keyring),
+        ("vault-add", "vault-add", device(first), {"vault": work, "kind": "personal"}),
+        ("add-device signed by the recovery key", "add-device", {"recovery": recovery_id}, {
             "device": second,
             "dek_pub": dek("second"),
             "dsk_pub": public("second"),
             "via": "recovery",
         }),
-        ("replace-device", 2, "replace-device", device(second), {
+        ("replace-device", "replace-device", device(second), {
             "old": first,
             "new": second,
             "final": [{"vault": personal, "counter": 9}],
         }),
-        ("add-device by pairing", 2, "add-device", device(second), {
+        ("add-device by pairing", "add-device", device(second), {
             "device": third,
             "dek_pub": dek("third"),
             "dsk_pub": public("third"),
             "via": "pairing",
         }),
-        ("revoke-device with last counters", 2, "revoke-device", {"recovery": recovery_id}, {
+        ("revoke-device with last counters", "revoke-device", {"recovery": recovery_id}, {
             "device": third,
             "final": [{"vault": personal, "counter": 3}, {"vault": work, "counter": 7}],
         }),
-        ("vault-delete", 2, "vault-delete", device(second), {"vault": work}),
-        ("set-recovery to none", 2, "set-recovery", device(second), {}),
-        ("add-device for a rotated identity", 2, "add-device", device(second), {
+        ("vault-delete", "vault-delete", device(second), {"vault": work}),
+        ("set-recovery to a new recovery key", "set-recovery", device(second), {
+            "recovery": {
+                "id": next_recovery_id,
+                "sign_pub": public("next_recovery"),
+                "blob_hash": bytes([0xBD] * 32),
+            },
+        }),
+        ("add-device for a rotated identity", "add-device", device(second), {
             "device": fourth,
             "dek_pub": dek("fourth"),
             "dsk_pub": public("fourth"),
             "via": "password-credential",
         }),
-        ("replace-device co-signed by the old device", 2, "replace-device", device(fourth), {
+        ("replace-device co-signed by the old device", "replace-device", device(fourth), {
             "old": second,
             "new": fourth,
             "final": [{"vault": personal, "counter": 2}],
         }),
-        ("epoch", 2, "epoch", device(fourth), {
+        ("epoch", "epoch", device(fourth), {
             "uk_id": bytes([0x66] * 32),
+            "sealed": [],
+            "ask_pub": public("ask"),
             "keyring": {"ct": bytes([0xCD] * 48), "nonce": bytes([0x25] * 24)},
+            "uek_pub": public("uek"),
+            "recovery_blob_hash": bytes([0xBE] * 32),
         }),
-        ("vault-add at epoch 1", 2, "vault-add", device(fourth), {"vault": bytes([0xA3] * 16), "kind": "personal"}),
+        ("vault-add at epoch 1", "vault-add", device(fourth), {"vault": bytes([0xA3] * 16), "kind": "personal"}),
     ]
-    legacy = [
-        ("version 1 genesis without an encryption key", 1, "genesis", device(first), {
-            "device": first,
-            "server": "local",
-            "dsk_pub": public("first"),
-            "personal": personal,
-        }),
-        ("version 1 keyring", 1, "keyring", device(first), keyring),
-        ("version 1 self-signed password-credential enrolment", 1, "add-device", device(second), {
-            "device": second,
-            "dsk_pub": public("second"),
-            "via": "password-credential",
-        }),
-        ("version 2 add-device with an encryption key", 2, "add-device", device(second), {
-            "device": third,
-            "dek_pub": dek("third"),
-            "dsk_pub": public("third"),
-            "via": "password-credential",
-        }),
-        ("version 2 replace-device retires the version 1 devices", 2, "replace-device", device(third), {
-            "old": second,
-            "new": third,
-            "final": [],
-        }),
-        ("version 2 replace-device of the genesis device", 2, "replace-device", device(third), {
-            "old": first,
-            "new": third,
-            "final": [],
-        }),
-    ]
-    cosigned = {"genesis with a recovery key", "replace-device co-signed by the old device"}
-    for label, rows, stored in (
-        ("registry", chain, vectors["entries"]),
-        ("legacy registry", legacy, vectors["legacy_entries"]),
-    ):
-        expect(f"{label}: entry count", len(stored), len(rows))
-        prev = bytes(32)
-        epoch = 0
-        for seq, ((name, version, kind, signer, fields), entry) in enumerate(zip(rows, stored)):
-            epoch += kind == "epoch"
-            body = encode({
-                "v": version,
-                "seq": seq,
-                "body": fields,
-                "prev": prev,
-                "type": kind,
-                "epoch": epoch,
-                "signer": signer,
-                "account": account,
-            })
-            sigs = [unhex(signature) for signature in entry["signatures_hex"]]
-            expect(f"{label}: {name}: signature count", len(sigs), 2 if name in cosigned else 1)
-            expect(f"{label}: {name}: name", entry["name"], name)
-            expect(f"{label}: {name}: version", entry["v"], version)
-            expect(f"{label}: {name}: body", body, unhex(entry["body_hex"]))
-            expect(f"{label}: {name}: hash", sha256(body), unhex(entry["hash_hex"]))
-            expect(f"{label}: {name}: entry", encode({"body": body, "sigs": sigs}), unhex(entry["entry_hex"]))
-            prev = sha256(body)
-        for entry in stored:
-            canonical(f"{label}: {entry['name']}: canonical entry", unhex(entry["entry_hex"]))
-            canonical(f"{label}: {entry['name']}: canonical body", unhex(entry["body_hex"]))
+    cosigned = {
+        "genesis with a recovery key",
+        "replace-device",
+        "set-recovery to a new recovery key",
+        "replace-device co-signed by the old device",
+    }
+    stored = vectors["entries"]
+    expect("registry: entry count", len(stored), len(chain))
+    prev = bytes(32)
+    epoch = 0
+    for seq, ((name, kind, signer, fields), entry) in enumerate(zip(chain, stored)):
+        epoch += kind == "epoch"
+        body = encode({
+            "v": 3,
+            "seq": seq,
+            "body": fields,
+            "prev": prev,
+            "type": kind,
+            "epoch": epoch,
+            "signer": signer,
+            "account": account,
+        })
+        sigs = [unhex(signature) for signature in entry["signatures_hex"]]
+        expect(f"registry: {name}: signature count", len(sigs), 2 if name in cosigned else 1)
+        expect(f"registry: {name}: name", entry["name"], name)
+        expect(f"registry: {name}: version", entry["v"], 3)
+        expect(f"registry: {name}: body", body, unhex(entry["body_hex"]))
+        expect(f"registry: {name}: hash", sha256(body), unhex(entry["hash_hex"]))
+        expect(f"registry: {name}: entry", encode({"body": body, "sigs": sigs}), unhex(entry["entry_hex"]))
+        prev = sha256(body)
+    for entry in stored:
+        canonical(f"registry: {entry['name']}: canonical entry", unhex(entry["entry_hex"]))
+        canonical(f"registry: {entry['name']}: canonical body", unhex(entry["body_hex"]))
     for failure in vectors["failures"]:
         if failure["error"] != "non_canonical":
             canonical(f"registry failure: {failure['name']}: entry", unhex(failure["entry_hex"]))
@@ -410,6 +393,23 @@ def check_recovery_blob():
     expect("recovery blob: slot", encode(rebuilt), blob)
 
 
+def check_rotation_blob():
+    vectors = load("rotation-blob.json")
+    account = unhex(vectors["account_id_hex"])
+    device = unhex(vectors["device_id_hex"])
+    aad = {"epoch": vectors["epoch"], "device": device, "account": account}
+    expect("rotation blob: aad", encode(aad), unhex(vectors["aad_hex"]))
+    expect("rotation blob: info", vectors["info"], "astra/v1/rotation-blob")
+    blob = unhex(vectors["blob_hex"])
+    canonical("rotation blob: canonical blob", blob)
+    fields = decode(blob)
+    expect("rotation blob: fields", sorted(fields), ["account", "ct", "device", "enc", "epoch", "suite", "v"])
+    expect("rotation blob: lengths", (len(fields["enc"]), len(fields["ct"])), (32, 32 + 16))
+    rebuilt = {"v": 1, "ct": fields["ct"], "enc": fields["enc"], "epoch": vectors["epoch"], "suite": 1,
+               "device": device, "account": account}
+    expect("rotation blob: layout", encode(rebuilt), blob)
+
+
 def check_restored_ids():
     vectors = load("restored-vault.json")
     key = subkey(unhex(vectors["user_key_hex"]), "astra/v1/restored-vault")
@@ -438,6 +438,7 @@ def check_plans():
 
 def main():
     check_registry()
+    check_rotation_blob()
     check_device_slots()
     check_password_identity()
     check_commits()
@@ -450,7 +451,7 @@ def main():
         print(f"mismatch: {failure}", file=sys.stderr)
     if failures:
         sys.exit(1)
-    print("registry, device-slot, password-identity, commit, key-wrap, subkey, restored-id, recovery-blob and pending-epoch vectors match the independent checks")
+    print("registry, device-slot, password-identity, commit, key-wrap, subkey, restored-id, recovery-blob, rotation-blob and pending-epoch vectors match the independent checks")
 
 
 if __name__ == "__main__":

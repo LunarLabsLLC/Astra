@@ -2,7 +2,8 @@ mod support;
 
 use astra_crypto::{Argon2Profile, RecoveryKey};
 use astra_vault::{
-    AddOutcome, EntryEdit, ItemId, Protection, Unlock, VaultError, VaultId, VaultStore,
+    AddOutcome, EntryEdit, ItemId, Protection, Rotation, RotationPassword, RotationRecovery,
+    Unlock, VaultError, VaultId, VaultStore,
 };
 use rusqlite::{Connection, params};
 use support::{MemoryDeviceKey, TempDir, otp};
@@ -107,6 +108,9 @@ fn active_devices(path: &std::path::Path) -> usize {
             }
             "replace-device" => {
                 active.remove(&id("old"));
+            }
+            "revoke-device" => {
+                active.remove(&id("device"));
             }
             _ => {}
         }
@@ -602,7 +606,7 @@ fn a_recovery_key_unlock_enrols_without_a_second_credential_and_others_reauthent
         assert!(VaultStore::unlock(&path, Unlock::Device(&replacement)).is_err());
         assert!(VaultStore::unlock(&path, Unlock::Device(&lost_key)).is_err());
         assert!(VaultStore::unlock(&path, Unlock::Device(&another)).is_ok());
-        assert_eq!(active_devices(&path), 1);
+        assert_eq!(active_devices(&path), 2);
     }
 }
 
@@ -663,6 +667,7 @@ fn a_password_unlock_stays_read_only_only_when_no_password_identity_names_the_de
     let lost_key = MemoryDeviceKey::new();
     let mut store = VaultStore::create(&path, Protection::Device(&lost_key)).unwrap();
     let recovery_key = store.create_recovery_key().unwrap();
+    store.mark_recovery_key_displayed().unwrap();
     store
         .set_master_password(PASSWORD, Argon2Profile::Constrained, None)
         .unwrap();
@@ -702,6 +707,15 @@ fn a_password_unlock_stays_read_only_only_when_no_password_identity_names_the_de
     let mut store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
     assert_eq!(store.device_id(), device);
     store.create_vault("Work").unwrap();
+    assert_eq!(active_devices(&path), 2);
+    store
+        .rotate_keys(Rotation {
+            recovery: RotationRecovery::Entered(&recovery_key),
+            device_key: Some(&replacement),
+            password: Some(RotationPassword::Current(PASSWORD)),
+        })
+        .unwrap();
+    drop(store);
     assert_eq!(active_devices(&path), 1);
 }
 

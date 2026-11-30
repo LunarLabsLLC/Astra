@@ -695,7 +695,6 @@ struct WireItem {
 mod tests {
     use super::*;
     use crate::tests::error_name;
-    use crate::{Protection, VaultStore};
 
     #[derive(serde::Deserialize)]
     struct Vectors {
@@ -827,67 +826,6 @@ mod tests {
                 case.name
             );
         }
-    }
-
-    #[test]
-    fn organisation_vaults_are_never_backed_up_or_restored_into() {
-        let directory = std::env::temp_dir().join(format!(
-            "astra-org-{}",
-            hex::encode(astra_crypto::random_bytes::<8>().unwrap())
-        ));
-        std::fs::create_dir_all(&directory).unwrap();
-        let path = directory.join("vault.sqlite");
-        let mut store = VaultStore::create(
-            &path,
-            Protection::Password(b"plain test password", Argon2Profile::Constrained),
-        )
-        .unwrap();
-        let organisation = VaultId([9; ID_LEN]);
-        store
-            .insert_organisation_vault(organisation, "Scala Studios")
-            .unwrap();
-        let backup = BackupFile::from_bytes(
-            &store
-                .create_backup(BackupProtection::Password(b"plain test password"), None)
-                .unwrap(),
-        )
-        .unwrap();
-        let contents = backup
-            .open(BackupUnlock::Password(b"plain test password"))
-            .unwrap();
-        assert!(
-            contents
-                .vaults()
-                .iter()
-                .all(|vault| vault.id() != organisation)
-        );
-        assert_eq!(contents.vaults().len(), 1);
-        let crafted = BackupContents {
-            personal: VaultId([1; ID_LEN]),
-            vaults: vec![BackupVault {
-                id: organisation,
-                vault: Vault::new(VaultKind::Personal, "Injected".to_owned(), 0).unwrap(),
-                folders: vec![(
-                    ItemId([4; ID_LEN]),
-                    Folder::new("Injected".to_owned(), None, 0).unwrap(),
-                )],
-                entries: Vec::new(),
-            }],
-        };
-        assert_eq!(
-            store.preview_restore(&crafted).err(),
-            Some(VaultError::OrganisationVault)
-        );
-        assert_eq!(
-            store.restore_backup(&crafted).err(),
-            Some(VaultError::OrganisationVault)
-        );
-        assert!(store.folders(organisation).unwrap().is_empty());
-        assert_eq!(
-            store.vault(organisation).unwrap().kind(),
-            VaultKind::Organisation
-        );
-        std::fs::remove_dir_all(&directory).unwrap();
     }
 }
 

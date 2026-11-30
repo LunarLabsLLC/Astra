@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use astra_crypto::{
-    KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, Purpose, SEALING_PUBLIC_KEY_LEN, SealingPublicKey,
-    SymmetricKey, VerifyingKey,
+    KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, Purpose, SEALING_PUBLIC_KEY_LEN, SealingKey,
+    SealingPublicKey, SigningKey, SymmetricKey, VerifyingKey,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -13,7 +13,7 @@ use crate::registry::{Hash, SealedKeyring};
 use crate::{AccountId, DeviceId, ID_LEN, StoreId, VaultError, VaultId, WrapContext};
 
 const MAX_STATE_LEN: usize = 64 * 1024;
-const STATE_VERSION: u64 = 2;
+const STATE_VERSION: u64 = 3;
 const LOCAL_SERVER: &str = "local";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,7 +24,7 @@ pub(crate) struct AccountState {
     pub(crate) registry: (u64, Hash),
     pub(crate) vaults: BTreeMap<VaultId, (u64, Hash)>,
     pub(crate) slots: BTreeMap<String, Hash>,
-    pub(crate) fallback: Option<DeviceId>,
+    pub(crate) stale: BTreeSet<DeviceId>,
     pub(crate) password_reentry: bool,
 }
 
@@ -70,7 +70,7 @@ impl AccountState {
             registry: (0, [0; KEY_LEN]),
             vaults: BTreeMap::new(),
             slots: BTreeMap::new(),
-            fallback: None,
+            stale: BTreeSet::new(),
             password_reentry: false,
         };
         let plaintext = astra_crypto::decrypt(
@@ -100,9 +100,11 @@ impl AccountState {
             .iter()
             .map(|slot| (slot.name.clone(), slot.digest.into_array()))
             .collect();
-        state.fallback = contents
-            .fallback
-            .map(|device| DeviceId(device.into_array()));
+        state.stale = contents
+            .stale
+            .iter()
+            .map(|device| DeviceId(device.into_array()))
+            .collect();
         state.password_reentry = contents.password_reentry;
         if state.contents() != plaintext.as_bytes() {
             return Err(VaultError::NonCanonical);
@@ -140,7 +142,11 @@ impl AccountState {
                     vault: ByteArray::new(vault.0),
                 })
                 .collect(),
-            fallback: self.fallback.map(|device| ByteArray::new(device.0)),
+            stale: self
+                .stale
+                .iter()
+                .map(|device| ByteArray::new(device.0))
+                .collect(),
             registry: WireRegistryPin {
                 seq: self.registry.0,
                 hash: ByteArray::new(self.registry.1),
@@ -169,6 +175,12 @@ impl Keyring {
             ask: Zeroizing::new(astra_crypto::random_bytes()?),
             recovery,
         })
+    }
+
+    pub(crate) fn public_keys(&self) -> Result<(SealingPublicKey, VerifyingKey), VaultError> {
+        let uek = SealingKey::from_seed(&SymmetricKey::from_bytes(*self.uek))?.public_key();
+        let ask = SigningKey::from_seed(SymmetricKey::from_bytes(*self.ask)).verifying_key();
+        Ok((uek, ask))
     }
 
     pub(crate) fn with_recovery(&self, recovery: Option<RecoveryPublic>) -> Self {
@@ -258,10 +270,10 @@ struct WireState {
 struct WireContents {
     epoch: u64,
     slots: Vec<WireSlot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stale: Vec<ByteArray<ID_LEN>>,
     server: String,
     vaults: Vec<WirePin>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    fallback: Option<ByteArray<ID_LEN>>,
     registry: WireRegistryPin,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     password_reentry: bool,
@@ -352,11 +364,11 @@ mod tests {
             registry: (4, [1; KEY_LEN]),
             vaults: BTreeMap::from([(VaultId([2; ID_LEN]), (5, [3; KEY_LEN]))]),
             slots: BTreeMap::from([("password".to_owned(), [4; KEY_LEN])]),
-            fallback: None,
+            stale: BTreeSet::new(),
             password_reentry: false,
         };
         let with_fallback = AccountState {
-            fallback: Some(DeviceId([6; ID_LEN])),
+            stale: BTreeSet::from([DeviceId([6; ID_LEN]), DeviceId([7; ID_LEN])]),
             password_reentry: true,
             ..state.clone()
         };

@@ -43,6 +43,7 @@ impl From<VaultError> for UiError {
             VaultError::Tampered
             | VaultError::Damaged
             | VaultError::Rollback
+            | VaultError::RetirementBelowPin
             | VaultError::Downgrade
             | VaultError::UnknownSigner
             | VaultError::Malformed

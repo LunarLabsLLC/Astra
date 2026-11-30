@@ -70,6 +70,7 @@ impl From<VaultError> for AstraError {
             VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => Self::Unsupported,
             VaultError::Downgrade
             | VaultError::Rollback
+            | VaultError::RetirementBelowPin
             | VaultError::UnknownSigner
             | VaultError::Tampered => Self::Tampered,
             VaultError::CredentialRequired => Self::CredentialTooWeak,

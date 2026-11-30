@@ -359,6 +359,7 @@ mod tests {
             VaultError::InvalidField => "invalid_field",
             VaultError::Downgrade => "downgrade",
             VaultError::Rollback => "rollback",
+            VaultError::RetirementBelowPin => "retirement_below_pin",
             VaultError::Tampered => "tampered",
             VaultError::UnknownSigner => "unknown_signer",
             VaultError::Crypto(_) => "crypto",
