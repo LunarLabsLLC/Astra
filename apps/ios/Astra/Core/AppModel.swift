@@ -1,0 +1,359 @@
+import LocalAuthentication
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+enum Phase: Equatable {
+    case welcome
+    case creating
+    case locked
+    case keyMissing
+    case open
+}
+
+struct Toast: Equatable, Identifiable {
+    let id = UUID()
+    let text: String
+}
+
+struct Notice: Equatable {
+    let title: String
+    let body: String
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published private(set) var phase: Phase
+    @Published private(set) var revision = 0
+    @Published private(set) var methods = UnlockMethods(deviceKey: false, recoveryKey: false, password: false)
+    @Published var toast: Toast?
+    @Published var notice: Notice?
+    @Published var setNewPasswordAfterRecovery = false
+    @Published var busy = false
+    @Published var lockDelay: Int {
+        didSet { UserDefaults.standard.set(lockDelay, forKey: "lockDelay") }
+    }
+    @Published var appearance: Appearance {
+        didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "appearance") }
+    }
+
+    let store: AstraStore
+    let keys: DeviceKeys
+    private let directory: URL
+    private var lastActivity = Date()
+    private var shownCounterCodes: [String: String] = [:]
+    private var recoveryCredential: Data?
+    private(set) var systemPromptOpen = false
+
+    enum Appearance: String, CaseIterable {
+        case system, light, dark
+
+        var label: String {
+            switch self {
+            case .system: "Match the system"
+            case .light: "Light"
+            case .dark: "Dark"
+            }
+        }
+
+        var scheme: ColorScheme? {
+            switch self {
+            case .system: nil
+            case .light: .light
+            case .dark: .dark
+            }
+        }
+    }
+
+    init() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let directory = support.appendingPathComponent("Vault", isDirectory: true)
+        let keys = DeviceKeys(recordURL: directory.appendingPathComponent("device-key.json"), service: "gg.scala.astra.device")
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-astra-reset") {
+            try? keys.delete()
+            try? FileManager.default.removeItem(at: directory)
+            UserDefaults.standard.removeObject(forKey: "lockDelay")
+            UserDefaults.standard.removeObject(forKey: "appearance")
+        }
+        #endif
+        Self.prepare(directory)
+        let store = AstraStore(path: directory.appendingPathComponent("vault.sqlite").path)
+        self.directory = directory
+        self.keys = keys
+        self.store = store
+        lockDelay = UserDefaults.standard.object(forKey: "lockDelay") as? Int ?? LockDelay.standard
+        appearance = Appearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "") ?? .system
+        phase = store.exists() ? .locked : .welcome
+        refreshMethods()
+    }
+
+    private static func prepare(_ directory: URL) {
+        let manager = FileManager.default
+        try? manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [
+            .posixPermissions: 0o700,
+            .protectionKey: FileProtectionType.complete,
+        ])
+        var url = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+    }
+
+    var biometryName: String {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        return context.biometryType == .touchID ? "Touch ID" : "Face ID"
+    }
+
+    var unlockMethod: UnlockMethod {
+        keys.record?.method ?? .biometry
+    }
+
+    var protectionLabel: String {
+        let reported: ProtectionLevel? = (try? store.deviceProtection()) ?? nil
+        let kind = reported ?? keys.record.map { record -> ProtectionLevel in record.kind == .secureEnclave ? .secureEnclave : .keychain }
+        switch kind {
+        case .secureEnclave: return "Protected by the Secure Enclave"
+        case .keychain: return "Protected by the Keychain"
+        default: return "Password only"
+        }
+    }
+
+    var unlockSummary: String {
+        unlockMethod == .biometry ? "\(biometryName), or your iPhone passcode" : "Your iPhone passcode"
+    }
+
+    func changed() {
+        revision &+= 1
+    }
+
+    func show(_ text: String) {
+        toast = Toast(text: text)
+        UIAccessibility.post(notification: .announcement, argument: text)
+    }
+
+    func refreshMethods() {
+        if let methods = try? store.unlockMethods() {
+            self.methods = methods
+        }
+    }
+
+    func beginCreating() {
+        phase = .creating
+    }
+
+    func cancelCreating() {
+        phase = .welcome
+    }
+
+    func createVault(method: UnlockMethod, password: Data?) async throws -> String {
+        let store = store
+        let key = try keys.create(method: method)
+        let recoveryKey: String = try await Task.detached {
+            try store.create(protection: .device(key: key))
+            guard let display = try store.takeNewRecoveryKey() else { throw AstraError.NoRecoveryKey }
+            let grouped = display.grouped()
+            if let password {
+                try store.setMasterPassword(credential: .recoveryKey(recoveryKey: Data(grouped.utf8)), password: password, profile: .standard)
+            }
+            return grouped
+        }.value
+        refreshMethods()
+        return recoveryKey
+    }
+
+    func finishCreating() {
+        lastActivity = Date()
+        phase = .open
+        #if DEBUG
+        seedForScreenshots()
+        #endif
+        changed()
+    }
+
+    func unlockWithDevice(method: UnlockMethod? = nil) async -> String? {
+        guard phase == .locked else { return nil }
+        systemPromptOpen = true
+        defer { systemPromptOpen = false }
+        do {
+            let context = try await keys.authenticate(reason: "Unlock your vault", method: method)
+            let key = try keys.load(context: context)
+            let store = store
+            try await Task.detached { try store.unlock(credential: .device(key: key)) }.value
+            opened()
+            return nil
+        } catch let reason as DeviceKeyError {
+            return failed(reason)
+        } catch AstraError.DeviceKey(let reason) {
+            return failed(reason)
+        } catch AstraError.WrongCredential, AstraError.NotEnrolled {
+            phase = .keyMissing
+            return nil
+        } catch {
+            return Messages.unlockFailed
+        }
+    }
+
+    private func failed(_ reason: DeviceKeyError) -> String? {
+        switch reason {
+        case .Cancelled: return nil
+        case .Invalidated:
+            phase = .keyMissing
+            return nil
+        case .Unavailable, .Failed: return Messages.unlockFailed
+        }
+    }
+
+    func unlock(password: Data) async -> String? {
+        await fallbackUnlock(.password(password: password))
+    }
+
+    func unlock(recoveryKey: String) async -> String? {
+        let message = await fallbackUnlock(.recoveryKey(recoveryKey: Data(recoveryKey.utf8)))
+        if message == nil, methods.password {
+            recoveryCredential = Data(recoveryKey.utf8)
+            setNewPasswordAfterRecovery = true
+        }
+        return message
+    }
+
+    private func fallbackUnlock(_ credential: Credential) async -> String? {
+        let store = store
+        do {
+            try await Task.detached { try store.unlock(credential: credential) }.value
+        } catch AstraError.WrongCredential {
+            if case .recoveryKey = credential { return Messages.wrongRecoveryKey }
+            return Messages.wrongPassword
+        } catch AstraError.RecoveryKeyMistyped, AstraError.InvalidInput {
+            return Messages.mistypedRecoveryKey
+        } catch {
+            return Messages.unlockFailed
+        }
+        let keyMissing = phase == .keyMissing || keys.record == nil
+        opened()
+        if keyMissing || ((try? store.needsDeviceEnrolment()) ?? false) {
+            await setUpDeviceAgain(credential: credential)
+        }
+        return nil
+    }
+
+    private func setUpDeviceAgain(credential: Credential) async {
+        let needs = (try? store.needsDeviceEnrolment()) ?? false
+        let method = unlockMethod
+        let reason = "You unlocked with your \(isRecovery(credential) ? "Recovery Key" : "master password"). Confirm with \(biometryName) so this iPhone can open Astra by itself again."
+        systemPromptOpen = true
+        defer { systemPromptOpen = false }
+        do {
+            let context = LAContext()
+            _ = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            let key = try keys.create(method: method)
+            let store = store
+            try await Task.detached { try store.enrolDevice(key: key, credential: needs ? nil : credential) }.value
+            notice = nil
+        } catch {
+            let text = Messages.notSetUpAgain(biometry: biometryName, hasPassword: methods.password)
+            notice = Notice(title: text.0, body: text.1)
+        }
+        refreshMethods()
+    }
+
+    private func isRecovery(_ credential: Credential) -> Bool {
+        if case .recoveryKey = credential { return true }
+        return false
+    }
+
+    func setNewPassword(_ password: Data) async -> Bool {
+        guard let recovery = recoveryCredential else { return false }
+        let store = store
+        do {
+            try await Task.detached {
+                try store.setMasterPassword(credential: .recoveryKey(recoveryKey: recovery), password: password, profile: .standard)
+            }.value
+            endPasswordReplacement()
+            show(Messages.passwordChanged)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func endPasswordReplacement() {
+        recoveryCredential = nil
+        setNewPasswordAfterRecovery = false
+    }
+
+    private func opened() {
+        lastActivity = Date()
+        phase = .open
+        refreshMethods()
+        changed()
+    }
+
+    func lock() {
+        guard phase == .open else { return }
+        store.lock()
+        shownCounterCodes = [:]
+        recoveryCredential = nil
+        setNewPasswordAfterRecovery = false
+        toast = nil
+        phase = .locked
+    }
+
+    func touched() {
+        lastActivity = Date()
+    }
+
+    func tick(now: Date = Date()) {
+        if phase == .open, store.isLocked() {
+            phase = .locked
+        }
+        if phase == .open, LockDelay.expired(lastActivity: lastActivity, now: now, delay: lockDelay) {
+            lock()
+        }
+    }
+
+    func sceneChanged(to scene: ScenePhase) {
+        switch scene {
+        case .background:
+            lock()
+        case .inactive where lockDelay == 0 && !systemPromptOpen:
+            lock()
+        case .active:
+            tick()
+        default:
+            break
+        }
+    }
+
+    func code(for entry: EntryView) -> CurrentCode? {
+        if case .hotp = entry.kind {
+            return shownCounterCodes[entry.id].map { CurrentCode(code: $0, secondsRemaining: nil) }
+        }
+        return try? store.currentCode(vaultId: entry.vaultId, entryId: entry.id)
+    }
+
+    func nextCode(for entry: EntryView) {
+        guard let code = try? store.nextCode(vaultId: entry.vaultId, entryId: entry.id) else { return }
+        shownCounterCodes[entry.id] = code.code
+        copy(code.code)
+        changed()
+    }
+
+    func copy(_ entry: EntryView) {
+        if case .hotp = entry.kind, shownCounterCodes[entry.id] == nil {
+            nextCode(for: entry)
+            return
+        }
+        guard let code = code(for: entry) else { return }
+        copy(code.code)
+    }
+
+    func copy(_ text: String) {
+        UIPasteboard.general.setItems(
+            [[UTType.utf8PlainText.identifier: text]],
+            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(TimeInterval(Messages.clipboardSeconds))]
+        )
+        show(Messages.copied)
+    }
+}

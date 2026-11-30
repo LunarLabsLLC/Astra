@@ -1,0 +1,265 @@
+import SwiftUI
+
+struct UnlockView: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var password = ""
+    @State private var error: String?
+    @State private var busy = false
+    @State private var forgot = false
+    @State private var prompted = false
+
+    var body: some View {
+        Screen {
+            VStack(spacing: Space.s4) {
+                Spacer()
+                Mark(size: 48)
+                Text("Vault locked").textStyle(.title2).foregroundStyle(Palette.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                Text(model.methods.password ? "Enter your master password to see your codes." : "Unlock with \(model.biometryName) to see your codes.")
+                    .textStyle(.body)
+                    .foregroundStyle(Palette.textSecondary)
+                    .multilineTextAlignment(.center)
+                Spacer()
+                if model.methods.password {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        SecureInput(label: "Master password", text: $password, invalid: error == Messages.wrongPassword)
+                            .accessibilityIdentifier("unlock-password")
+                            .onSubmit { Task { await unlockWithPassword() } }
+                        if let error { InlineError(text: error) }
+                    }
+                    Button("Unlock") { Task { await unlockWithPassword() } }
+                        .astraButton(.primary, busy: busy)
+                        .disabled(password.isEmpty)
+                    Button { Task { await unlockWithDevice() } } label: { Label("Use \(model.biometryName)", systemImage: "faceid") }
+                        .astraButton(.secondary)
+                    Button("Forgot your master password?") { forgot = true }.astraButton(.text)
+                } else {
+                    if let error { InlineError(text: error) }
+                    Button { Task { await unlockWithDevice() } } label: {
+                        Label(model.unlockMethod == .biometry ? "Unlock with \(model.biometryName)" : "Unlock", systemImage: model.unlockMethod == .biometry ? "faceid" : "lock.open")
+                    }
+                    .astraButton(.primary, busy: busy)
+                    .accessibilityIdentifier("unlock-device")
+                    if model.unlockMethod == .biometry {
+                        Button("Use iPhone passcode") { Task { await unlockWithDevice(method: .passcode) } }.astraButton(.text)
+                    }
+                }
+            }
+            .padding(Space.s4)
+        }
+        .sheet(isPresented: $forgot) { ForgotPasswordSheet() }
+        .task(id: scenePhase) {
+            guard scenePhase == .active, !prompted, model.keys.record != nil else { return }
+            prompted = true
+            await unlockWithDevice()
+        }
+    }
+
+    private func unlockWithDevice(method: UnlockMethod? = nil) async {
+        busy = true
+        error = await model.unlockWithDevice(method: method)
+        busy = false
+    }
+
+    private func unlockWithPassword() async {
+        guard !password.isEmpty else { return }
+        busy = true
+        error = await model.unlock(password: Data(password.utf8))
+        busy = false
+        if error == nil { password = "" }
+    }
+}
+
+struct KeyMissingView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var route: Route?
+
+    enum Route: String, Identifiable {
+        case password, recoveryKey
+        var id: String { rawValue }
+    }
+
+    var body: some View {
+        Screen {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    Text("The key to this vault is missing").textStyle(.title1).foregroundStyle(Palette.textPrimary)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.top, Space.s12)
+                    Text("This iPhone no longer has the key that opens your vault. Your accounts are still here, locked.")
+                        .textStyle(.body).foregroundStyle(Palette.textSecondary)
+                    SectionLabel(text: "Open this vault")
+                    Card {
+                        if model.methods.password {
+                            Button { route = .password } label: { ListRow(systemImage: "lock", title: "Your master password") }
+                            RowDivider()
+                        }
+                        Button { route = .recoveryKey } label: { ListRow(systemImage: "key", title: "Your Recovery Key") }
+                    }
+                    .buttonStyle(.plain)
+                    Text(model.methods.password ? Messages.noSecretWayBack : Messages.noRecoveryKeyWayBack)
+                        .textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
+                }
+                .padding(Space.s4)
+            }
+        }
+        .sheet(item: $route) { route in
+            switch route {
+            case .password: PasswordSheet()
+            case .recoveryKey: RecoveryKeySheet(intro: nil)
+            }
+        }
+    }
+}
+
+struct PasswordSheet: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var password = ""
+    @State private var error: String?
+    @State private var busy = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                SecureInput(label: "Master password", text: $password, invalid: error != nil)
+                if let error { InlineError(text: error) }
+                Spacer()
+                Button("Unlock") {
+                    Task {
+                        busy = true
+                        error = await model.unlock(password: Data(password.utf8))
+                        busy = false
+                    }
+                }
+                .astraButton(.primary, busy: busy)
+                .disabled(password.isEmpty)
+            }
+            .padding(Space.s4)
+            .background(Palette.canvas.ignoresSafeArea())
+            .navigationTitle("Master password")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { CloseButton() }
+        }
+    }
+}
+
+struct ForgotPasswordSheet: View {
+    var body: some View {
+        RecoveryKeySheet(intro: (
+            "Astra can't reset your master password",
+            "Nobody can, Scala Studios included.\n\nYour Recovery Key opens the vault on this iPhone. Then you set a new master password."
+        ))
+    }
+}
+
+struct RecoveryKeySheet: View {
+    let intro: (String, String)?
+    @EnvironmentObject private var model: AppModel
+    @State private var key = ""
+    @State private var error: String?
+    @State private var busy = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    if let intro {
+                        Text(intro.0).textStyle(.title2).foregroundStyle(Palette.textPrimary).accessibilityAddTraits(.isHeader)
+                        Text(intro.1).textStyle(.body).foregroundStyle(Palette.textSecondary)
+                    }
+                    FieldLabel(text: "Recovery Key")
+                    TextEditor(text: $key)
+                        .textStyle(.codeKey)
+                        .foregroundStyle(Palette.textPrimary)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                        .scrollContentBackground(.hidden)
+                        .focused($focused)
+                        .frame(minHeight: 120)
+                        .padding(Space.s3)
+                        .background(Palette.surface, in: RoundedRectangle(cornerRadius: Radius.md))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(error != nil ? Palette.danger : focused ? Palette.accent : Palette.borderControl, lineWidth: error != nil || focused ? 2 : 1))
+                        .accessibilityLabel("Recovery Key")
+                    Text("Capitals, spaces and hyphens don't matter.").textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
+                    if let error { InlineError(text: error) }
+                    Text(intro == nil || !model.methods.password ? Messages.noRecoveryKeyWayBack : Messages.noSecretWayBack)
+                        .textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
+                }
+                .padding(Space.s4)
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button("Use your Recovery Key") {
+                    Task {
+                        busy = true
+                        error = await model.unlock(recoveryKey: key.uppercased())
+                        busy = false
+                    }
+                }
+                .astraButton(.primary, busy: busy)
+                .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .padding(Space.s4)
+                .background(Palette.canvas)
+            }
+            .background(Palette.canvas.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { CloseButton() }
+        }
+    }
+}
+
+struct NewPasswordSheet: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+    @State private var again = ""
+    @State private var busy = false
+    @State private var failed = false
+
+    var body: some View {
+        let strength: PasswordStrength? = password.isEmpty ? nil : passwordStrength(password: Data(password.utf8))
+        let mismatch = !again.isEmpty && again != password
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    Text("Set a new master password").textStyle(.title2).foregroundStyle(Palette.textPrimary).accessibilityAddTraits(.isHeader)
+                    Text("You unlocked with your Recovery Key, so Astra doesn't ask for the old one.").textStyle(.body).foregroundStyle(Palette.textSecondary)
+                    SecureInput(label: "New master password", text: $password, invalid: strength == .weak, newPassword: true)
+                    StrengthMeter(strength: strength)
+                    if strength == .weak { InlineError(text: PasswordText.tooWeak) }
+                    SecureInput(label: "Type it again", text: $again, invalid: mismatch, newPassword: true)
+                    if mismatch { InlineError(text: PasswordText.mismatch) }
+                    if failed { InlineError(text: Messages.passwordNotChanged) }
+                }
+                .padding(Space.s4)
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button("Set master password") {
+                    Task {
+                        busy = true
+                        failed = !(await model.setNewPassword(Data(password.utf8)))
+                        busy = false
+                        if !failed { dismiss() }
+                    }
+                }
+                .astraButton(.primary, busy: busy)
+                .disabled(strength == nil || strength == .weak || again != password)
+                .padding(Space.s4)
+                .background(Palette.canvas)
+            }
+            .background(Palette.canvas.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") {
+                        model.endPasswordReplacement()
+                        model.show(Messages.passwordNotChanged)
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled()
+    }
+}

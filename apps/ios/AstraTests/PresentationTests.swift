@@ -1,0 +1,71 @@
+import XCTest
+@testable import Astra
+
+final class PresentationTests: XCTestCase {
+    private func entry(issuer: String? = "GitHub", label: String = "mira-okafor", custom: String? = nil, folder: String? = nil) -> EntryView {
+        EntryView(id: "e1", vaultId: "v1", vaultName: "Personal", issuer: issuer, label: label, customName: custom, folderId: folder, favourite: false, kind: .totp(periodSeconds: 30), digits: 6)
+    }
+
+    func testTitleIsTheCustomNameThenTheServiceThenTheAccount() {
+        XCTAssertEqual(AccountText.title(entry()), "GitHub")
+        XCTAssertEqual(AccountText.title(entry(custom: "Calder release bot")), "Calder release bot")
+        XCTAssertEqual(AccountText.title(entry(issuer: nil)), "mira-okafor")
+    }
+
+    func testSecondLineShowsTheServiceBeforeTheAccountWhenACustomNameIsSet() {
+        XCTAssertEqual(AccountText.subtitle(entry()), "mira-okafor")
+        XCTAssertEqual(AccountText.subtitle(entry(custom: "Calder release bot")), "GitHub · mira-okafor")
+        XCTAssertNil(AccountText.subtitle(entry(issuer: nil)))
+    }
+
+    func testPlaceJoinsVaultAndFolder() {
+        XCTAssertEqual(AccountText.place(vault: "Personal", folder: "Dev tools"), "Personal › Dev tools")
+        XCTAssertEqual(AccountText.place(vault: "Personal", folder: nil), "Personal")
+    }
+
+    func testCodesAreGroupedInHalvesAndSpokenAsDigits() {
+        XCTAssertEqual(CodeText.grouped("482913"), "482 913")
+        XCTAssertEqual(CodeText.grouped("48291312"), "4829 1312")
+        XCTAssertEqual(CodeText.grouped("1234"), "1234")
+        XCTAssertEqual(CodeText.spoken("067241"), "0 6 7, 2 4 1")
+    }
+
+    func testLockDelaysHaveNoNeverAndCountFromTheLastTouch() {
+        XCTAssertEqual(LockDelay.choices.map(LockDelay.label), ["Immediately", "30 seconds", "1 minute", "5 minutes", "15 minutes"])
+        XCTAssertEqual(LockDelay.standard, 60)
+        let start = Date(timeIntervalSince1970: 1_000)
+        XCTAssertFalse(LockDelay.expired(lastActivity: start, now: start.addingTimeInterval(59), delay: 60))
+        XCTAssertTrue(LockDelay.expired(lastActivity: start, now: start.addingTimeInterval(60), delay: 60))
+        XCTAssertFalse(LockDelay.expired(lastActivity: start, now: start.addingTimeInterval(9_999), delay: 0))
+    }
+
+    func testRecoveryKeySplitsIntoFourteenGroups() {
+        let key = ["A7KQ", "2MXD", "9FTR", "C4HP", "W6NB", "J3YE", "5G8S", "Z8VA", "R2SM", "K7DX", "H4QC", "T9PF", "6WJN", "E3BY"].joined(separator: "-")
+        XCTAssertEqual(RecoveryKeyText.groups(key).count, 14)
+        XCTAssertEqual(RecoveryKeyText.groups(key).first, "A7KQ")
+    }
+
+    func testMessagesUseTheApprovedWording() {
+        XCTAssertEqual(Messages.moved("GitLab", vault: "Personal", folder: "Money"), "GitLab moved to Personal › Money.")
+        XCTAssertEqual(Messages.moved("GitLab", vault: "Personal", folder: nil), "GitLab moved to Personal with no folder.")
+        XCTAssertEqual(Messages.folderDeleted("Dev tools", accounts: 2, vault: "Personal"), "Dev tools deleted. Its 2 accounts are in Personal with no folder.")
+        XCTAssertEqual(Messages.folderDeleted("Dev tools", accounts: 0, vault: "Personal"), "Dev tools deleted.")
+        XCTAssertFalse(Messages.copied.contains("erase"))
+        XCTAssertEqual(Messages.notSetUpAgain(biometry: "Face ID", hasPassword: false).1, "Astra will ask for your Recovery Key next time.")
+    }
+
+    func testPasswordStrengthReadsAsAWordAndABar() {
+        XCTAssertEqual(PasswordText.strength(.veryStrong), "Very strong")
+        XCTAssertEqual(PasswordText.bars(.weak), 1)
+        XCTAssertEqual(passwordStrength(password: Data("short".utf8)), .weak)
+    }
+
+    func testSetupLinksAreReadForTheReviewStep() {
+        let link = SetupLink("otpauth://totp/GitHub:mira-okafor?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&digits=8&period=60")
+        XCTAssertEqual(link?.issuer, "GitHub")
+        XCTAssertEqual(link?.label, "mira-okafor")
+        XCTAssertEqual(link?.digits, 8)
+        XCTAssertEqual(link?.period, 60)
+        XCTAssertNil(SetupLink("https://example.com"))
+    }
+}
