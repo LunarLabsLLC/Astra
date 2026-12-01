@@ -7,6 +7,8 @@ use astra_crypto::{
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
 use super::account::{AccountState, Keyring, RecoveryPublic};
 use super::identity::{Identity, StoredIdentity};
@@ -257,7 +259,7 @@ struct EpochRecovery {
     blob: Option<Vec<u8>>,
     public: Option<SealingPublicKey>,
     displayed: bool,
-    backup_auth: Option<[u8; astra_crypto::KEY_LEN]>,
+    backup_auth: Option<Zeroizing<[u8; astra_crypto::KEY_LEN]>>,
 }
 
 struct EpochState {
@@ -536,11 +538,16 @@ impl VaultStore {
         let opens = RecoverySlot::from_cbor(&slot)
             .and_then(|slot| slot.open(recovery_key))
             .is_ok_and(|user_key| user_key.user_key_id() == self.user_key.user_key_id());
+        let expected_auth = crate::backup::derive_backup_auth(recovery_key);
+        let auth_matches = self
+            .keyring
+            .backup_auth()
+            .is_some_and(|auth| bool::from(auth.as_slice().ct_eq(expected_auth.as_slice())));
         let named = info.id == *recovery_key.recovery_id().as_bytes()
             && info.sign == recovery_key.signing_key().verifying_key()
             && self.keyring.recovery.map(|recovery| recovery.seal) == Some(public)
             && self.recovery_public == Some(public)
-            && self.keyring.backup_auth() == Some(crate::backup::derive_backup_auth(recovery_key));
+            && auth_matches;
         if opens && named {
             Ok(())
         } else {
@@ -1084,6 +1091,7 @@ impl VaultStore {
             &self.user_key,
             &keyring,
             db::slot(connection, BACKUP_AUTH_SLOT)?.as_deref(),
+            None,
         )?;
         if registry.active(self.device) != Some(self.signer.verifying_key()) {
             return Err(VaultError::UnknownSigner);
@@ -2074,7 +2082,7 @@ mod tests {
             .rotate_keys(rotation(Kind::Password, &key, &recovery_key))
             .unwrap();
         assert_eq!(store.epoch(), 1);
-        assert_eq!(store.backup_auth(), Some(kept));
+        assert_eq!(store.backup_auth(), Some(kept.clone()));
         let still = store
             .create_backup(crate::BackupProtection::RecoveryKey, None)
             .unwrap();

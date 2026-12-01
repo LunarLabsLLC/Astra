@@ -185,21 +185,20 @@ impl SubKey {
         self.purpose
     }
 
-    pub fn mac_bytes(&self) -> Result<[u8; KEY_LEN], CryptoError> {
+    pub fn mac_bytes(&self) -> Result<Zeroizing<[u8; KEY_LEN]>, CryptoError> {
         if !self.purpose.is_mac() {
             return Err(CryptoError::WrongPurpose);
         }
-        Ok(*self.bytes)
+        Ok(self.bytes.clone())
     }
 
-    pub fn from_mac_bytes(purpose: Purpose, key: [u8; KEY_LEN]) -> Result<Self, CryptoError> {
+    pub fn from_mac_bytes(purpose: Purpose, key: &[u8; KEY_LEN]) -> Result<Self, CryptoError> {
         if !purpose.is_mac() {
             return Err(CryptoError::WrongPurpose);
         }
-        Ok(Self {
-            bytes: Zeroizing::new(key),
-            purpose,
-        })
+        let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
+        bytes.copy_from_slice(key);
+        Ok(Self { bytes, purpose })
     }
 
     pub fn mac(&self, message: &[u8]) -> Result<[u8; KEY_LEN], CryptoError> {
@@ -298,7 +297,11 @@ mod tests {
             let subkey = root.derive(purpose);
             let mac = subkey.mac(b"Hi There");
             if purpose.is_mac() {
-                assert_eq!(subkey.mac_bytes().unwrap(), *subkey.expose(), "{purpose:?}");
+                assert_eq!(
+                    *subkey.mac_bytes().unwrap(),
+                    *subkey.expose(),
+                    "{purpose:?}"
+                );
                 let tag = mac.unwrap();
                 assert!(subkey.verify(b"Hi There", &tag).is_ok(), "{purpose:?}");
                 let mut wrong = tag;
@@ -321,7 +324,7 @@ mod tests {
                     "{purpose:?}"
                 );
                 assert_eq!(
-                    SubKey::from_mac_bytes(purpose, [0x0b; KEY_LEN]).err(),
+                    SubKey::from_mac_bytes(purpose, &[0x0b; KEY_LEN]).err(),
                     Some(CryptoError::WrongPurpose),
                     "{purpose:?}"
                 );

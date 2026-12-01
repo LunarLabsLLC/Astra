@@ -21,7 +21,7 @@ pub const BACKUP_LABEL: &str = "astra/v1/backup";
 pub const BACKUP_SEAL_INFO: &[u8] = b"astra/v1/backup-recovery-seal";
 pub const MAX_BACKUP_LEN: usize = 16 * 1024 * 1024;
 
-pub(crate) fn derive_backup_auth(recovery_key: &RecoveryKey) -> [u8; KEY_LEN] {
+pub(crate) fn derive_backup_auth(recovery_key: &RecoveryKey) -> Zeroizing<[u8; KEY_LEN]> {
     recovery_key
         .key()
         .derive(Purpose::BackupAuth)
@@ -147,8 +147,7 @@ impl BackupFile {
             astra_crypto::encrypt(&backup_key.derive(Purpose::Backup), &nonce, &aad, plaintext)?;
         let mac = backup_auth
             .map(|auth| {
-                SubKey::from_mac_bytes(Purpose::BackupAuth, *auth)
-                    .and_then(|key| key.mac(plaintext))
+                SubKey::from_mac_bytes(Purpose::BackupAuth, auth).and_then(|key| key.mac(plaintext))
             })
             .transpose()?;
         Ok(Self {
@@ -419,7 +418,7 @@ impl VaultStore {
             recovery.as_ref(),
             password,
             unix_now(),
-            backup_auth.as_ref(),
+            backup_auth.as_deref(),
         )?
         .to_bytes())
     }
@@ -769,6 +768,7 @@ mod tests {
     struct OpenFailure {
         name: String,
         backup_hex: String,
+        error: Option<String>,
     }
 
     fn vectors() -> Vectors {
@@ -817,20 +817,18 @@ mod tests {
         let vectors = vectors();
         let recovery_key = RecoveryKey::parse(&vectors.recovery_key).unwrap();
         assert_eq!(
-            hex::encode(derive_backup_auth(&recovery_key)),
+            hex::encode(*derive_backup_auth(&recovery_key)),
             vectors.backup_auth_hex
         );
         let contents = hex::decode(&vectors.contents_hex).unwrap();
-        let mac = SubKey::from_mac_bytes(
-            Purpose::BackupAuth,
-            hex::decode(&vectors.backup_auth_hex)
-                .unwrap()
-                .try_into()
-                .unwrap(),
-        )
-        .unwrap()
-        .mac(&contents)
-        .unwrap();
+        let backup_auth: [u8; KEY_LEN] = hex::decode(&vectors.backup_auth_hex)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let mac = SubKey::from_mac_bytes(Purpose::BackupAuth, &backup_auth)
+            .unwrap()
+            .mac(&contents)
+            .unwrap();
         assert_eq!(hex::encode(mac), vectors.mac_hex);
         let backup = file(&vectors.backup_hex);
         assert_eq!(hex::encode(backup.to_bytes()), vectors.backup_hex);
@@ -880,14 +878,20 @@ mod tests {
             assert_eq!(error_name(error), case.error, "{}", case.name);
         }
         let recovery_key = RecoveryKey::parse(&vectors.recovery_key).unwrap();
+        assert!(
+            vectors
+                .open_failures
+                .iter()
+                .any(|case| case.name == "bad mac")
+        );
         for case in &vectors.open_failures {
-            assert!(
-                file(&case.backup_hex)
-                    .open(BackupUnlock::RecoveryKey(&recovery_key))
-                    .is_err(),
-                "{}",
-                case.name
-            );
+            let error = file(&case.backup_hex)
+                .open(BackupUnlock::RecoveryKey(&recovery_key))
+                .err()
+                .unwrap_or_else(|| panic!("opened {}", case.name));
+            if let Some(expected) = &case.error {
+                assert_eq!(error_name(error), expected, "{}", case.name);
+            }
         }
     }
 }

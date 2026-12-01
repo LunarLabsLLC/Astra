@@ -1621,9 +1621,13 @@ mod tests {
         Folder,
         MetaName,
         MetaOrder,
+        Secret,
+        Algorithm,
+        Digits,
+        Period,
     }
 
-    const OPS: [Op; 15] = [
+    const OPS: [Op; 19] = [
         Op::Name,
         Op::Issuer,
         Op::Account,
@@ -1639,6 +1643,10 @@ mod tests {
         Op::Folder,
         Op::MetaName,
         Op::MetaOrder,
+        Op::Secret,
+        Op::Algorithm,
+        Op::Digits,
+        Op::Period,
     ];
 
     #[derive(Clone, Debug)]
@@ -1742,7 +1750,39 @@ mod tests {
                         });
                         entry.clock.folder = stamp;
                     }
-                    Op::Counter | Op::Create | Op::Delete | Op::MetaName | Op::MetaOrder => {}
+                    Op::Secret => {
+                        let tag = u8::try_from(step).unwrap_or(0);
+                        entry.fields.secret.secret =
+                            vec![replica.wrapping_add(0x40), tag, 1, 2, 3, 4, 5, 6, 7, 8];
+                        entry.clock.secret = stamp;
+                    }
+                    Op::Algorithm => {
+                        entry.fields.secret.algorithm = match (replica + (step as u8)) % 3 {
+                            0 => Algorithm::Sha1,
+                            1 => Algorithm::Sha256,
+                            _ => Algorithm::Sha512,
+                        };
+                        entry.clock.secret = stamp;
+                    }
+                    Op::Digits => {
+                        let digits = 6 + ((replica + (step as u8)) % 3);
+                        entry.fields.secret.digits = Digits::new(digits).unwrap();
+                        entry.clock.secret = stamp;
+                    }
+                    Op::Period if !entry.fields.secret.hotp => {
+                        entry.fields.secret.period = match (replica + (step as u8)) % 3 {
+                            0 => 15,
+                            1 => 60,
+                            _ => 45,
+                        };
+                        entry.clock.secret = stamp;
+                    }
+                    Op::Counter
+                    | Op::Period
+                    | Op::Create
+                    | Op::Delete
+                    | Op::MetaName
+                    | Op::MetaOrder => {}
                 }
                 entry.fields.updated = entry.fields.updated.max(u64::from(step));
                 entry.version = entry.version.saturating_add(1);
@@ -1777,7 +1817,7 @@ mod tests {
         outbox
     }
 
-    fn sync_order(order: [&Sim; 3], ancestor: &Sim, folders: &BTreeSet<ItemId>) -> Rebased {
+    fn sync_sequence(order: &[&Sim], ancestor: &Sim, folders: &BTreeSet<ItemId>) -> Rebased {
         let mut entries = order[0].entries.clone();
         let mut meta = order[0].meta.clone();
         let mut next = 0x90u8;
@@ -1808,11 +1848,30 @@ mod tests {
         }
     }
 
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+    struct SecretKey {
+        hotp: bool,
+        period: u32,
+        secret: Vec<u8>,
+        algorithm: &'static str,
+        digits: u8,
+    }
+
+    fn secret_key(material: &SecretMaterial) -> SecretKey {
+        SecretKey {
+            hotp: material.hotp,
+            period: material.period,
+            secret: material.secret.clone(),
+            algorithm: material.algorithm.name(),
+            digits: material.digits.get(),
+        }
+    }
+
     #[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
     #[allow(clippy::large_enum_variant)]
     enum Canon {
         Live {
-            secret: Vec<u8>,
+            secret: SecretKey,
             counter: u64,
             issuer: Option<String>,
             account: String,
@@ -1834,7 +1893,7 @@ mod tests {
         match presence {
             Presence::Deleted { counter } => Canon::Deleted { counter: *counter },
             Presence::Live(entry) => Canon::Live {
-                secret: entry.fields.secret.secret.clone(),
+                secret: secret_key(&entry.fields.secret),
                 counter: entry.fields.counter,
                 issuer: entry.fields.issuer.clone(),
                 account: entry.fields.account.clone(),
@@ -1867,23 +1926,80 @@ mod tests {
         (known, spawned, rebased.meta.clone())
     }
 
-    fn secrets_live(sim: &Sim) -> Vec<Vec<u8>> {
-        sim.entries
+    fn live_secret_keys(entries: &BTreeMap<ItemId, Presence>) -> BTreeSet<SecretKey> {
+        entries
             .values()
             .filter_map(|presence| match presence {
-                Presence::Live(entry) => Some(entry.fields.secret.secret.clone()),
+                Presence::Live(entry) => Some(secret_key(&entry.fields.secret)),
                 Presence::Deleted { .. } => None,
             })
             .collect()
     }
 
+    fn secret_split_items(ancestor: &Sim, replicas: &[&Sim]) -> BTreeSet<ItemId> {
+        let mut splits = BTreeSet::new();
+        for (id, base_presence) in &ancestor.entries {
+            let Presence::Live(base) = base_presence else {
+                continue;
+            };
+            let mut changed = BTreeSet::new();
+            for replica in replicas {
+                if let Some(Presence::Live(entry)) = replica.entries.get(id)
+                    && entry.fields.secret != base.fields.secret
+                {
+                    changed.insert(secret_key(&entry.fields.secret));
+                }
+            }
+            if changed.len() >= 2 {
+                splits.insert(*id);
+            }
+        }
+        splits
+    }
+
+    fn required_secrets(ancestor: &Sim, replicas: &[&Sim]) -> BTreeSet<SecretKey> {
+        let mut required = BTreeSet::new();
+        for replica in replicas {
+            for (id, presence) in &replica.entries {
+                let Presence::Live(entry) = presence else {
+                    continue;
+                };
+                match ancestor.entries.get(id) {
+                    Some(Presence::Live(base)) => {
+                        if entry.fields.secret != base.fields.secret {
+                            required.insert(secret_key(&entry.fields.secret));
+                        } else {
+                            let replaced = replicas.iter().any(|other| {
+                                matches!(
+                                    other.entries.get(id),
+                                    Some(Presence::Live(other_entry))
+                                        if other_entry.fields.secret != base.fields.secret
+                                )
+                            });
+                            let any_deleted = replicas.iter().any(|other| {
+                                matches!(other.entries.get(id), Some(Presence::Deleted { .. }))
+                            });
+                            if !replaced && (!any_deleted || user_edit(Some(base), entry)) {
+                                required.insert(secret_key(&entry.fields.secret));
+                            }
+                        }
+                    }
+                    _ => {
+                        required.insert(secret_key(&entry.fields.secret));
+                    }
+                }
+            }
+        }
+        required
+    }
+
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(48))]
+        #![proptest_config(ProptestConfig::with_cases(64))]
         #[test]
         fn two_and_three_replicas_converge(
-            left in prop::collection::vec(0u8..15, 0..8),
-            middle in prop::collection::vec(0u8..15, 0..8),
-            right in prop::collection::vec(0u8..15, 0..8),
+            left in prop::collection::vec(0u8..19, 0..8),
+            middle in prop::collection::vec(0u8..19, 0..8),
+            right in prop::collection::vec(0u8..19, 0..8),
         ) {
             let ancestor = ancestor();
             let folders = BTreeSet::from([FOLDER]);
@@ -1892,6 +2008,18 @@ mod tests {
                 fork(&ancestor, 2, &middle.iter().map(|op| OPS[usize::from(*op)]).collect::<Vec<_>>()),
                 fork(&ancestor, 3, &right.iter().map(|op| OPS[usize::from(*op)]).collect::<Vec<_>>()),
             ];
+            for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+                let mut pair_ids = BTreeSet::new();
+                pair_ids.extend(replicas[a].entries.keys().copied());
+                pair_ids.extend(replicas[b].entries.keys().copied());
+                let ab = sync_sequence(&[&replicas[a], &replicas[b]], &ancestor, &folders);
+                let ba = sync_sequence(&[&replicas[b], &replicas[a]], &ancestor, &folders);
+                prop_assert_eq!(project(&ab, &pair_ids), project(&ba, &pair_ids));
+                let present = live_secret_keys(&ab.entries);
+                for secret in required_secrets(&ancestor, &[&replicas[a], &replicas[b]]) {
+                    prop_assert!(present.contains(&secret));
+                }
+            }
             let mut original = BTreeSet::new();
             for replica in &replicas {
                 original.extend(replica.entries.keys().copied());
@@ -1906,60 +2034,54 @@ mod tests {
             ];
             let merged: Vec<Rebased> = orders
                 .into_iter()
-                .map(|order| sync_order(order.map(|index| &replicas[index]), &ancestor, &folders))
-                .collect();
-            let expected = project(&merged[0], &original);
-            for rebased in &merged[1..] {
-                prop_assert_eq!(&project(rebased, &original), &expected);
-            }
-            let mut required = Vec::new();
-            for replica in &replicas {
-                required.extend(secrets_live(replica));
-            }
-            let present: Vec<Vec<u8>> = merged[0]
-                .entries
-                .values()
-                .filter_map(|presence| match presence {
-                    Presence::Live(entry) => Some(entry.fields.secret.secret.clone()),
-                    Presence::Deleted { .. } => None,
+                .map(|order| {
+                    sync_sequence(
+                        &[&replicas[order[0]], &replicas[order[1]], &replicas[order[2]]],
+                        &ancestor,
+                        &folders,
+                    )
                 })
                 .collect();
-            for secret in required {
-                let contested = replicas.iter().any(|replica| {
-                    replica.entries.values().any(|presence| match presence {
-                        Presence::Live(entry) => {
-                            entry.fields.secret.secret == secret && user_edit_any(&ancestor, entry)
+            let splits = secret_split_items(&ancestor, &[&replicas[0], &replicas[1], &replicas[2]]);
+            let expected = project(&merged[0], &original);
+            let expected_secrets = live_secret_keys(&merged[0].entries);
+            for rebased in &merged[1..] {
+                if splits.is_empty() {
+                    prop_assert_eq!(&project(rebased, &original), &expected);
+                } else {
+                    prop_assert_eq!(&rebased.meta, &merged[0].meta);
+                    prop_assert_eq!(live_secret_keys(&rebased.entries), expected_secrets.clone());
+                    for id in &original {
+                        if splits.contains(id) {
+                            let winner = |map: &BTreeMap<ItemId, Presence>| match map.get(id) {
+                                Some(Presence::Live(entry)) => Some(secret_key(&entry.fields.secret)),
+                                _ => None,
+                            };
+                            prop_assert_eq!(winner(&rebased.entries), winner(&merged[0].entries));
+                        } else {
+                            prop_assert_eq!(
+                                rebased.entries.get(id).map(canon),
+                                merged[0].entries.get(id).map(canon)
+                            );
                         }
-                        Presence::Deleted { .. } => false,
-                    })
-                });
-                if contested {
-                    prop_assert!(present.contains(&secret));
+                    }
                 }
             }
-            for replica in &replicas {
-                if let Some(Presence::Live(local)) = replicas_hotp(replica)
-                    && let Some(Presence::Live(merged_entry)) = merged[0].entries.get(&HOTP)
-                    && local.fields.secret == merged_entry.fields.secret
-                {
-                    prop_assert!(merged_entry.fields.counter >= local.fields.counter);
+            let required = required_secrets(&ancestor, &[&replicas[0], &replicas[1], &replicas[2]]);
+            for rebased in &merged {
+                let present = live_secret_keys(&rebased.entries);
+                for secret in &required {
+                    prop_assert!(present.contains(secret));
+                }
+                for replica in &replicas {
+                    if let Some(Presence::Live(local)) = replicas_hotp(replica)
+                        && let Some(Presence::Live(merged_entry)) = rebased.entries.get(&HOTP)
+                        && local.fields.secret == merged_entry.fields.secret
+                    {
+                        prop_assert!(merged_entry.fields.counter >= local.fields.counter);
+                    }
                 }
             }
-        }
-    }
-
-    fn user_edit_any(ancestor: &Sim, entry: &LiveEntry) -> bool {
-        match ancestor
-            .entries
-            .values()
-            .find_map(|presence| match presence {
-                Presence::Live(base) if base.fields.secret.hotp == entry.fields.secret.hotp => {
-                    Some(base)
-                }
-                _ => None,
-            }) {
-            Some(base) => !same_user_fields(&base.fields, &entry.fields),
-            None => true,
         }
     }
 
