@@ -1494,12 +1494,11 @@ impl VaultStore {
         Ok(entries)
     }
 
-    pub fn add_entry(
-        &mut self,
+    pub fn match_entry(
+        &self,
         vault: VaultId,
-        otp: OtpUri,
-        allow_seed_swap: bool,
-    ) -> Result<AddOutcome, VaultError> {
+        otp: &OtpUri,
+    ) -> Result<Option<AddOutcome>, VaultError> {
         let state = self.personal_state(vault)?;
         let mut seed_swaps = Vec::new();
         for (id, sealed) in &state.entries {
@@ -1507,14 +1506,25 @@ impl VaultStore {
                 item: *id,
                 in_trash: sealed.value.trashed().is_some(),
             };
-            match classify(sealed.value.otp(), &otp) {
-                Match::Duplicate => return Ok(AddOutcome::Duplicate(existing)),
+            match classify(sealed.value.otp(), otp) {
+                Match::Duplicate => return Ok(Some(AddOutcome::Duplicate(existing))),
                 Match::PossibleSeedSwap => seed_swaps.push(existing),
                 Match::Distinct => {}
             }
         }
-        if !seed_swaps.is_empty() && !allow_seed_swap {
-            return Ok(AddOutcome::PossibleSeedSwap(seed_swaps));
+        Ok((!seed_swaps.is_empty()).then_some(AddOutcome::PossibleSeedSwap(seed_swaps)))
+    }
+
+    pub fn add_entry(
+        &mut self,
+        vault: VaultId,
+        otp: OtpUri,
+        allow_seed_swap: bool,
+    ) -> Result<AddOutcome, VaultError> {
+        match self.match_entry(vault, &otp)? {
+            Some(AddOutcome::PossibleSeedSwap(_)) if allow_seed_swap => {}
+            Some(outcome) => return Ok(outcome),
+            None => {}
         }
         let mut entry = Entry::new(otp, unix_now());
         entry.set_order(self.next_entry_order(vault)?);
