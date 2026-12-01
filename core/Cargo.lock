@@ -146,6 +146,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "astra-sync"
+version = "0.0.0"
+dependencies = [
+ "astra-crypto",
+ "astra-vault",
+ "ciborium",
+ "data-encoding",
+ "hex",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "static_assertions",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "astra-vault"
 version = "0.0.0"
 dependencies = [

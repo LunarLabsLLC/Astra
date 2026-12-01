@@ -22,8 +22,9 @@ pub use agreement::{
     DeviceKeyAgreement, unwrap_with_agreement, wrap_with_agreement,
 };
 pub use asymmetric::{
-    ENCAPPED_KEY_LEN, PUBLIC_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SIGNATURE_LEN, SealedKey, SealingKey,
-    SealingPublicKey, Signature, SigningKey, VerifyingKey, seal_key,
+    ENCAPPED_KEY_LEN, PUBLIC_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SIGNATURE_LEN, SealedBytes,
+    SealedKey, SealingKey, SealingPublicKey, Signature, SigningKey, VerifyingKey, seal_bytes,
+    seal_key,
 };
 pub use error::CryptoError;
 pub use key::{

@@ -5,7 +5,7 @@ use hpke::kem::X25519HkdfSha256;
 use hpke::{Deserializable, Kem, OpModeR, OpModeS, Serializable};
 use zeroize::Zeroizing;
 
-use crate::{CryptoError, KEY_LEN, SubKey, SymmetricKey, TAG_LEN, WRAPPED_KEY_LEN};
+use crate::{CryptoError, KEY_LEN, Plaintext, SubKey, SymmetricKey, TAG_LEN, WRAPPED_KEY_LEN};
 
 pub const SEALING_PUBLIC_KEY_LEN: usize = 32;
 pub const ENCAPPED_KEY_LEN: usize = 32;
@@ -55,6 +55,35 @@ impl SealingKey {
         .map_err(|_| CryptoError::Decrypt)?;
         SymmetricKey::from_slice(buffer.as_slice())
     }
+
+    pub fn open_bytes(
+        &self,
+        info: &[u8],
+        aad: &[u8],
+        sealed: &SealedBytes,
+    ) -> Result<Plaintext, CryptoError> {
+        if sealed.ciphertext.len() < TAG_LEN {
+            return Err(CryptoError::Decrypt);
+        }
+        let encapped = <SealKem as Kem>::EncappedKey::from_bytes(&sealed.encapped)
+            .map_err(|_| CryptoError::Decrypt)?;
+        let split = sealed.ciphertext.len() - TAG_LEN;
+        let tag = AeadTag::<ChaCha20Poly1305>::from_bytes(&sealed.ciphertext[split..])
+            .map_err(|_| CryptoError::Decrypt)?;
+        let mut buffer = Zeroizing::new(sealed.ciphertext[..split].to_vec());
+        hpke::single_shot_open_inout_detached::<ChaCha20Poly1305, HkdfSha256, SealKem>(
+            &OpModeR::Base,
+            &self.0,
+            &encapped,
+            info,
+            InOutBuf::from(buffer.as_mut_slice()),
+            aad,
+            &tag,
+        )
+        .map_err(|_| CryptoError::Decrypt)?;
+        let bytes = std::mem::take(&mut *buffer);
+        Ok(Plaintext::from_bytes(bytes))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +105,12 @@ impl SealingPublicKey {
 pub struct SealedKey {
     pub encapped: [u8; ENCAPPED_KEY_LEN],
     pub ciphertext: [u8; WRAPPED_KEY_LEN],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealedBytes {
+    pub encapped: [u8; ENCAPPED_KEY_LEN],
+    pub ciphertext: Vec<u8>,
 }
 
 pub fn seal_key(
@@ -105,6 +140,37 @@ pub fn seal_key(
     sealed.ciphertext[..KEY_LEN].copy_from_slice(buffer.as_slice());
     tag.write_exact(&mut sealed.ciphertext[KEY_LEN..]);
     Ok(sealed)
+}
+
+pub fn seal_bytes(
+    recipient: &SealingPublicKey,
+    info: &[u8],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<SealedBytes, CryptoError> {
+    let public = <SealKem as Kem>::PublicKey::from_bytes(&recipient.0)
+        .map_err(|_| CryptoError::InvalidPublicKey)?;
+    let mut buffer = Zeroizing::new(plaintext.to_vec());
+    let (encapped, tag) =
+        hpke::single_shot_seal_inout_detached::<ChaCha20Poly1305, HkdfSha256, SealKem>(
+            &OpModeS::Base,
+            &public,
+            info,
+            InOutBuf::from(buffer.as_mut_slice()),
+            aad,
+        )
+        .map_err(|_| CryptoError::Encrypt)?;
+    let mut encapped_bytes = [0u8; ENCAPPED_KEY_LEN];
+    encapped.write_exact(&mut encapped_bytes);
+    let mut ciphertext = Vec::with_capacity(plaintext.len() + TAG_LEN);
+    ciphertext.extend_from_slice(buffer.as_slice());
+    let mut tag_bytes = [0u8; TAG_LEN];
+    tag.write_exact(&mut tag_bytes);
+    ciphertext.extend_from_slice(&tag_bytes);
+    Ok(SealedBytes {
+        encapped: encapped_bytes,
+        ciphertext,
+    })
 }
 
 const _: () = assert!(WRAPPED_KEY_LEN == KEY_LEN + TAG_LEN);
@@ -142,6 +208,35 @@ mod tests {
         assert!(recipient.open_key(b"info", b"aad", &tampered).is_err());
         let again = seal_key(&recipient.public_key(), b"info", b"aad", &key).unwrap();
         assert_ne!(again.encapped, sealed.encapped);
+    }
+
+    #[test]
+    fn sealed_bytes_open_only_with_the_matching_key_info_and_aad() {
+        let recipient = sealing_key(4);
+        let payload = b"pairing payload bytes";
+        let sealed = seal_bytes(&recipient.public_key(), b"info", b"aad", payload).unwrap();
+        assert_eq!(sealed.ciphertext.len(), payload.len() + TAG_LEN);
+        assert_eq!(
+            recipient
+                .open_bytes(b"info", b"aad", &sealed)
+                .unwrap()
+                .as_bytes(),
+            payload
+        );
+        assert!(recipient.open_bytes(b"other", b"aad", &sealed).is_err());
+        assert!(recipient.open_bytes(b"info", b"other", &sealed).is_err());
+        assert!(sealing_key(5).open_bytes(b"info", b"aad", &sealed).is_err());
+        let mut tampered = sealed.clone();
+        tampered.ciphertext[0] ^= 1;
+        assert!(recipient.open_bytes(b"info", b"aad", &tampered).is_err());
+        let short = SealedBytes {
+            encapped: sealed.encapped,
+            ciphertext: vec![0; TAG_LEN - 1],
+        };
+        assert_eq!(
+            recipient.open_bytes(b"info", b"aad", &short).err(),
+            Some(CryptoError::Decrypt)
+        );
     }
 
     #[test]

@@ -1,5 +1,3 @@
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::cmp::Ordering;
 
 use astra_crypto::{KEY_LEN, SIGNATURE_LEN, Signature, SigningKey, VerifyingKey};
@@ -10,17 +8,17 @@ use crate::cbor::{decode_canonical, encode};
 use crate::registry::{Hash, MAX_VAULTS};
 use crate::{AccountId, DeviceId, ID_LEN, VaultError, VaultId};
 
-pub(crate) const RECEIPT_LABEL: &[u8] = b"astra/v1/server-receipt";
-pub(crate) const JTI_LEN: usize = 16;
-const MAX_RECEIPT_LEN: usize = 16 * 1024;
+pub const RECEIPT_LABEL: &[u8] = b"astra/v1/server-receipt";
+pub const JTI_LEN: usize = 16;
+pub const MAX_RECEIPT_LEN: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CounterDrift {
+pub enum CounterDrift {
     RolledBack,
     Disputed,
 }
 
-pub(crate) fn counter_drift(local: u64, receipt: u64) -> Option<CounterDrift> {
+pub fn counter_drift(local: u64, receipt: u64) -> Option<CounterDrift> {
     match local.cmp(&receipt) {
         Ordering::Equal => None,
         Ordering::Less => Some(CounterDrift::RolledBack),
@@ -29,29 +27,29 @@ pub(crate) fn counter_drift(local: u64, receipt: u64) -> Option<CounterDrift> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReceiptVault {
-    pub(crate) vault: VaultId,
-    pub(crate) seq: u64,
-    pub(crate) hash: Hash,
-    pub(crate) counter: u64,
+pub struct ReceiptVault {
+    pub vault: VaultId,
+    pub seq: u64,
+    pub hash: Hash,
+    pub counter: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Receipt {
-    pub(crate) server: String,
-    pub(crate) account: AccountId,
-    pub(crate) device: DeviceId,
-    pub(crate) jti: [u8; JTI_LEN],
-    pub(crate) time: u64,
-    pub(crate) registry: (u64, Hash),
-    pub(crate) vaults: Vec<ReceiptVault>,
+pub struct Receipt {
+    pub server: String,
+    pub account: AccountId,
+    pub device: DeviceId,
+    pub jti: [u8; JTI_LEN],
+    pub time: u64,
+    pub registry: (u64, Hash),
+    pub vaults: Vec<ReceiptVault>,
     body: Vec<u8>,
     signature: Signature,
 }
 
 impl Receipt {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn sign(
+    pub fn sign(
         key: &SigningKey,
         server: &str,
         account: AccountId,
@@ -84,7 +82,7 @@ impl Receipt {
         })
     }
 
-    pub(crate) fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
         let signed: WireSignedReceipt = decode_canonical(bytes, MAX_RECEIPT_LEN)?;
         let wire: WireReceipt = decode_canonical(&signed.body, MAX_RECEIPT_LEN)?;
         let vaults = vaults_from_wire(&wire)?;
@@ -101,19 +99,19 @@ impl Receipt {
         })
     }
 
-    pub(crate) fn to_cbor(&self) -> Vec<u8> {
+    pub fn to_cbor(&self) -> Vec<u8> {
         encode(&WireSignedReceipt {
             sig: ByteArray::new(self.signature.to_bytes()),
             body: ByteBuf::from(self.body.clone()),
         })
     }
 
-    pub(crate) fn verify(&self, key: &VerifyingKey) -> Result<(), VaultError> {
+    pub fn verify(&self, key: &VerifyingKey) -> Result<(), VaultError> {
         key.verify(&signed_message(&self.body), &self.signature)
             .map_err(|_| VaultError::Tampered)
     }
 
-    pub(crate) fn verify_for_pin(
+    pub fn verify_for_pin(
         &self,
         url: &str,
         key: &VerifyingKey,

@@ -78,6 +78,10 @@ impl Purpose {
 pub struct RecoveryId([u8; KEY_LEN]);
 
 impl RecoveryId {
+    pub const fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
+        Self(bytes)
+    }
+
     pub const fn as_bytes(&self) -> &[u8; KEY_LEN] {
         &self.0
     }

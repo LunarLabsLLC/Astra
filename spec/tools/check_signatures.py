@@ -140,22 +140,193 @@ def check_rotation_blob():
     expect("rotation blob: opens to the user key", hpke_open(dek, vectors) == vectors["user_key_hex"])
 
 
-def hpke_open(seal, vectors):
-    blob = decode(bytes.fromhex(vectors["blob_hex"]))
+def hpke_open_raw(seal, blob_hex, info, aad_hex):
+    blob = decode(bytes.fromhex(blob_hex))
     kem = b"KEM" + (0x0020).to_bytes(2, "big")
     suite = b"HPKE" + (0x0020).to_bytes(2, "big") + (0x0001).to_bytes(2, "big") + (0x0003).to_bytes(2, "big")
     shared = seal.exchange(X25519PublicKey.from_public_bytes(blob["enc"]))
     eae = labeled_extract(b"", b"eae_prk", shared, kem)
     secret = labeled_expand(eae, b"shared_secret", blob["enc"] + raw(seal.public_key()), 32, kem)
     context = (bytes([0]) + labeled_extract(b"", b"psk_id_hash", b"", suite)
-               + labeled_extract(b"", b"info_hash", vectors["info"].encode(), suite))
+               + labeled_extract(b"", b"info_hash", info.encode(), suite))
     schedule = labeled_extract(secret, b"secret", b"", suite)
     key = labeled_expand(schedule, b"key", context, 32, suite)
     nonce = labeled_expand(schedule, b"base_nonce", context, 12, suite)
     try:
-        return ChaCha20Poly1305(key).decrypt(nonce, blob["ct"], bytes.fromhex(vectors["aad_hex"])).hex()
+        return ChaCha20Poly1305(key).decrypt(nonce, blob["ct"], bytes.fromhex(aad_hex)).hex()
     except Exception:
         return ""
+
+
+def hpke_open(seal, vectors):
+    return hpke_open_raw(seal, vectors["blob_hex"], vectors["info"], vectors["aad_hex"])
+
+
+SYNC_VECTORS = TOOLS.parent / "vectors" / "sync"
+
+
+def b64url_decode(part):
+    import base64
+    padded = part + "=" * ((4 - len(part) % 4) % 4)
+    return base64.urlsafe_b64decode(padded.encode("ascii"))
+
+
+def check_sync_request_proof():
+    vectors = json.loads((SYNC_VECTORS / "request-proof.json").read_text())
+    label = vectors["label"].encode()
+    device_pub = raw(Ed25519PrivateKey.from_private_bytes(bytes.fromhex(vectors["keys"]["device"]["seed_hex"])).public_key())
+    expect("sync request-proof: device public key", device_pub.hex() == vectors["keys"]["device"]["public_hex"])
+    other_pub = raw(Ed25519PrivateKey.from_private_bytes(bytes.fromhex(vectors["keys"]["other"]["seed_hex"])).public_key())
+    expect("sync request-proof: other public key", other_pub.hex() == vectors["keys"]["other"]["public_hex"])
+    for case in vectors["cases"]:
+        body = bytes.fromhex(case["body_cbor_hex"])
+        sig = bytes.fromhex(case["signature_hex"])
+        expect(f"sync request-proof: {case['name']}: signature", verifies(device_pub, sig, label + body))
+    for failure in vectors["failures"]:
+        if failure["error"] == "tampered":
+            body_part, sig_part = failure["header"].split(".")
+            body = b64url_decode(body_part)
+            sig = b64url_decode(sig_part)
+            expect(f"sync request-proof failure: {failure['name']}", not verifies(device_pub, sig, label + body))
+
+
+def check_sync_recovery_proof():
+    vectors = json.loads((SYNC_VECTORS / "recovery-proof.json").read_text())
+    label = vectors["label"].encode()
+    rk = bytes.fromhex(vectors["recovery_key_hex"])
+    pub = raw(Ed25519PrivateKey.from_private_bytes(subkey(rk, b"astra/v1/recovery-sign")).public_key())
+    expect("sync recovery-proof: recovery public key", pub.hex() == vectors["recovery_sign_public_hex"])
+    expect("sync recovery-proof: recovery id", subkey(rk, b"astra/v1/recovery-id").hex() == vectors["recovery_id_hex"])
+    other_pub = raw(Ed25519PrivateKey.from_private_bytes(bytes.fromhex(vectors["other_key"]["seed_hex"])).public_key())
+    expect("sync recovery-proof: other public key", other_pub.hex() == vectors["other_key"]["public_hex"])
+    for case in vectors["cases"]:
+        body = bytes.fromhex(case["body_cbor_hex"])
+        sig = bytes.fromhex(case["signature_hex"])
+        expect(f"sync recovery-proof: {case['name']}: signature", verifies(pub, sig, label + body))
+    for failure in vectors["failures"]:
+        if failure["error"] == "tampered":
+            body_part, sig_part = failure["header"].split(".")
+            body = b64url_decode(body_part)
+            sig = b64url_decode(sig_part)
+            expect(f"sync recovery-proof failure: {failure['name']}", not verifies(pub, sig, label + body))
+
+
+def check_sync_pairing():
+    vectors = json.loads((SYNC_VECTORS / "pairing.json").read_text())
+    keys = vectors["keys"]
+    dek = X25519PrivateKey.from_private_bytes(bytes.fromhex(keys["dek"]["seed_hex"]))
+    other_dek = X25519PrivateKey.from_private_bytes(bytes.fromhex(keys["other_dek"]["seed_hex"]))
+    dsk = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["dsk"]["seed_hex"]))
+    receipt = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["receipt"]["seed_hex"]))
+    expect("sync pairing: dek public key", raw(dek.public_key()).hex() == keys["dek"]["public_hex"])
+    expect("sync pairing: other_dek public key", raw(other_dek.public_key()).hex() == keys["other_dek"]["public_hex"])
+    expect("sync pairing: dsk public key", raw(dsk.public_key()).hex() == keys["dsk"]["public_hex"])
+    expect("sync pairing: receipt public key", raw(receipt.public_key()).hex() == keys["receipt"]["public_hex"])
+
+    opened = hpke_open_raw(dek, vectors["sealed_hex"], vectors["info"], vectors["qr"]["aad_hex"])
+    expect("sync pairing: hpke open matches payload", opened == vectors["payload"]["cbor_hex"])
+    expect("sync pairing: wrong dek fails", hpke_open_raw(other_dek, vectors["sealed_hex"], vectors["info"], vectors["qr"]["aad_hex"]) == "")
+    expect("sync pairing: offline aad fails", hpke_open_raw(dek, vectors["sealed_hex"], vectors["info"], vectors["offline_qr"]["aad_hex"]) == "")
+
+    receipt_raw = decode(bytes.fromhex(vectors["payload"]["receipts_hex"][0]))
+    expect(
+        "sync pairing: embedded receipt verifies",
+        verifies(raw(receipt.public_key()), receipt_raw["sig"], b"astra/v1/server-receipt" + receipt_raw["body"]),
+    )
+
+
+def check_ed25519_edge_cases():
+    vectors = json.loads((SYNC_VECTORS / "ed25519-edge-cases.json").read_text())
+    message = bytes.fromhex(vectors["message_hex"])
+    control = vectors["control"]
+    control_pub = raw(Ed25519PrivateKey.from_private_bytes(bytes.fromhex(control["seed_hex"])).public_key())
+    expect("ed25519 edge cases: control public key", control_pub.hex() == control["public_hex"])
+    expect("ed25519 edge cases: control signature", verifies(control_pub, bytes.fromhex(control["signature_hex"]), message))
+
+    p = (1 << 255) - 19
+    l_order = (1 << 252) + 27742317777372353535851937790883648493
+    d = (-121665 * pow(121666, p - 2, p)) % p
+    i_const = pow(2, (p - 1) // 4, p)
+
+    def ed_add(pt1, pt2):
+        x1, y1 = pt1
+        x2, y2 = pt2
+        x1x2 = (x1 * x2) % p
+        y1y2 = (y1 * y2) % p
+        dxxyy = (d * x1x2 * y1y2) % p
+        x3 = ((x1 * y2 + y1 * x2) * pow((1 + dxxyy) % p, p - 2, p)) % p
+        y3 = ((y1y2 + x1x2) * pow((1 - dxxyy) % p, p - 2, p)) % p
+        return (x3, y3)
+
+    def ed_mul(pt, scalar):
+        res = (0, 1)
+        cur = pt
+        while scalar > 0:
+            if scalar & 1:
+                res = ed_add(res, cur)
+            cur = ed_add(cur, cur)
+            scalar >>= 1
+        return res
+
+    def decode_point(raw_bytes):
+        y = int.from_bytes(raw_bytes, "little") & ((1 << 255) - 1)
+        sign = raw_bytes[31] >> 7
+        if y >= p:
+            return None
+        y2 = (y * y) % p
+        u = (y2 - 1) % p
+        v = (d * y2 + 1) % p
+        x2 = (u * pow(v, p - 2, p)) % p
+        x = pow(x2, (p + 3) // 8, p)
+        if (x * x - x2) % p != 0:
+            x = (x * i_const) % p
+        if (x * x - x2) % p != 0:
+            return None
+        if x == 0 and sign == 1:
+            return None
+        if (x & 1) != sign:
+            x = (p - x) % p
+        return (x, y)
+
+    by = (4 * pow(5, p - 2, p)) % p
+    bx = 15112221349535400772501151409588531511454012693041857206046113283949847762202
+    base_pt = (bx, by)
+    identity = (0, 1)
+
+    small_order_keys = set()
+    for failure in vectors["failures"]:
+        cat = failure["category"]
+        name = f"ed25519 edge case: {failure['name']}"
+        pub_bytes = bytes.fromhex(failure["public_hex"])
+        sig_bytes = bytes.fromhex(failure["signature_hex"])
+        r_bytes, s_bytes = sig_bytes[:32], sig_bytes[32:]
+        s_int = int.from_bytes(s_bytes, "little")
+        if cat == "small_order_public_key":
+            pt = decode_point(pub_bytes)
+            expect(name, pt is not None and ed_mul(pt, 8) == identity)
+            small_order_keys.add(pub_bytes)
+        elif cat == "small_order_r":
+            r_pt = decode_point(r_bytes)
+            expect(name, r_pt is not None and ed_mul(r_pt, 8) == identity and s_int < l_order)
+        elif cat == "non_canonical_s":
+            expect(name, s_int >= l_order)
+        elif cat == "non_canonical_r":
+            r_y = int.from_bytes(r_bytes, "little") & ((1 << 255) - 1)
+            expect(name, r_y >= p)
+        elif cat == "non_canonical_public_key":
+            a_y = int.from_bytes(pub_bytes, "little") & ((1 << 255) - 1)
+            expect(name, a_y >= p)
+        elif cat == "torsion_public_key":
+            a_pt = decode_point(pub_bytes)
+            r_pt = decode_point(r_bytes)
+            k = int.from_bytes(hashlib.sha512(r_bytes + pub_bytes + message).digest(), "little") % l_order
+            lhs = ed_mul(base_pt, s_int)
+            rhs = ed_add(r_pt, ed_mul(a_pt, k))
+            expect(name, a_pt is not None and r_pt is not None and s_int < l_order
+                   and ed_mul(lhs, 8) == ed_mul(rhs, 8) and lhs != rhs)
+        else:
+            expect(name, False)
+    expect("ed25519 edge cases: all 8 small-order public keys covered", len(small_order_keys) == 8)
 
 
 check_registry()
@@ -163,8 +334,12 @@ check_receipts()
 check_commits()
 check_recovery_blob()
 check_rotation_blob()
+check_sync_request_proof()
+check_sync_recovery_proof()
+check_sync_pairing()
+check_ed25519_edge_cases()
 for failure in failures:
     print(f"mismatch: {failure}", file=sys.stderr)
 if failures:
     sys.exit(1)
-print("registry, receipt and commit signatures, public keys and the HPKE recovery and rotation blobs verify with the cryptography package")
+print("vault and sync signatures, public keys, HPKE blobs and Ed25519 edge cases verify independently")
