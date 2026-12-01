@@ -3102,3 +3102,408 @@ fn pairs_edited_vault_through_scala_cloud() {
     assert!(!failed.exists());
     assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 2);
 }
+
+#[test]
+fn sync_server_info_and_existing_vault_link_enforce_binding_and_preserve_entries() {
+    use astra_crypto::{SigningKey, SymmetricKey};
+    use astra_ffi::{
+        AccountLinkResult, SyncMethod, SyncRequest, SyncResponse, SyncSignupMode, SyncTransport,
+        SyncTransportError, sync_server_info,
+    };
+    use astra_sync::{
+        AccountCreateResponse, AccountLinkOutcome, AccountLinkRequest, AccountLinkResponse,
+        AccountLinkStatusResponse, CommitWriteResponse, HeadsResponse, RequestProof, ServerInfo,
+        ServerLimits, ServerReceipt, SignupMode, SyncErrorBody, SyncErrorCode, WIRE_VERSION,
+    };
+
+    let dir = TempDir::new();
+    let store = dir.store("link-existing.sqlite");
+    create(
+        &store,
+        NewProtection::Password {
+            password: SecretBytes::from(b"correct horse battery".to_vec()),
+            profile: PasswordProfile::Constrained,
+        },
+    );
+    let vault = store.vaults().unwrap()[0].id.clone();
+    let added = store
+        .add_from_uri(
+            vault.clone(),
+            SecretBytes::from(
+                b"otpauth://totp/GitHub:mira?secret=JBSWY3DPEHPK3PXP&issuer=GitHub".to_vec(),
+            ),
+            false,
+        )
+        .unwrap();
+    let entry_id = match added {
+        AddResult::Added { entry_id } => entry_id,
+        _ => panic!("expected added"),
+    };
+
+    let server_key = SigningKey::from_seed(SymmetricKey::from_bytes([0x64; 32]));
+    let connect_url = "https://portal.scala.gg/connect/astra".to_owned();
+    let raw = astra_vault::VaultStore::unlock(
+        &dir.0.join("link-existing.sqlite"),
+        astra_vault::Unlock::Password(b"correct horse battery"),
+    )
+    .unwrap();
+    let codes_at = |store: &astra_vault::VaultStore| {
+        let (local_vault, _) = store.vaults()[0];
+        store
+            .entries(local_vault)
+            .unwrap()
+            .into_iter()
+            .map(|(item, entry)| (item, entry.code(1_700_000_000).unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let codes_before = codes_at(&raw);
+    assert_eq!(codes_before.len(), 1);
+    let staged = raw
+        .prepare_server_pin(SYNC_SERVER, server_key.verifying_key())
+        .unwrap();
+    let account_id = staged.account();
+    let device_id = staged.device();
+    let head = staged.registry_head();
+    let vault_id = staged.vault_ids().next().unwrap();
+    let (vault_seq, vault_hash, vault_counter) = staged.vault_head(vault_id).unwrap();
+    drop(raw);
+
+    let mode = Arc::new(Mutex::new("unlinked"));
+    let mode_cb = mode.clone();
+    let pushed = Arc::new(Mutex::new(false));
+    let pushed_cb = pushed.clone();
+    let link_calls = Arc::new(Mutex::new(0usize));
+    let link_calls_cb = link_calls.clone();
+    let clock = Arc::new(Mutex::new(1_700_000_000_000u64));
+    let clock_cb = clock.clone();
+    let connect_cb = connect_url.clone();
+
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
+        if request.url.ends_with("/v1/info") {
+            return Ok::<_, SyncTransportError>(SyncResponse {
+                status: 200,
+                body: ServerInfo {
+                    versions: vec![WIRE_VERSION],
+                    signup_mode: SignupMode::Invite,
+                    connect_url: Some(connect_cb.clone()),
+                    receipt_key: server_key.verifying_key(),
+                    limits: ServerLimits::default(),
+                }
+                .to_cbor()
+                .unwrap(),
+            });
+        }
+        if request.url.ends_with("/v1/accounts") {
+            let receipt = ServerReceipt::sign(
+                &server_key,
+                SYNC_SERVER,
+                account_id,
+                device_id,
+                [0x21; 16],
+                1_700_000_000_000,
+                head,
+                Vec::new(),
+            )
+            .unwrap();
+            return Ok(SyncResponse {
+                status: 201,
+                body: AccountCreateResponse {
+                    receipt: receipt.to_cbor(),
+                }
+                .to_cbor()
+                .unwrap(),
+            });
+        }
+        let proof = RequestProof::from_header(request.proof.as_deref().unwrap()).unwrap();
+        let current_vaults = || {
+            if *pushed_cb.lock().unwrap() {
+                vec![astra_vault::ReceiptVault {
+                    vault: vault_id,
+                    seq: vault_seq,
+                    hash: vault_hash,
+                    counter: vault_counter,
+                }]
+            } else {
+                Vec::new()
+            }
+        };
+        let next_time = || {
+            let mut now = clock_cb.lock().unwrap();
+            *now += 1_000;
+            *now
+        };
+        if request.url.ends_with("/v1/heads") {
+            let vaults = current_vaults();
+            let receipt = ServerReceipt::sign(
+                &server_key,
+                SYNC_SERVER,
+                account_id,
+                device_id,
+                *proof.jti(),
+                next_time(),
+                head,
+                vaults.clone(),
+            )
+            .unwrap();
+            return Ok(SyncResponse {
+                status: 200,
+                body: HeadsResponse {
+                    registry: astra_sync::HeadRef {
+                        seq: head.0,
+                        hash: head.1,
+                    },
+                    vaults: vaults
+                        .iter()
+                        .map(|v| astra_sync::VaultHead {
+                            vault: v.vault,
+                            seq: v.seq,
+                            hash: v.hash,
+                            counter: v.counter,
+                        })
+                        .collect(),
+                    receipt: receipt.to_cbor(),
+                }
+                .to_cbor()
+                .unwrap(),
+            });
+        }
+        if request.url.contains("/v1/vaults/") && request.url.ends_with("/commits") {
+            *pushed_cb.lock().unwrap() = true;
+            let receipt = ServerReceipt::sign(
+                &server_key,
+                SYNC_SERVER,
+                account_id,
+                device_id,
+                *proof.jti(),
+                next_time(),
+                head,
+                current_vaults(),
+            )
+            .unwrap();
+            return Ok(SyncResponse {
+                status: 201,
+                body: CommitWriteResponse {
+                    receipt: receipt.to_cbor(),
+                }
+                .to_cbor()
+                .unwrap(),
+            });
+        }
+        if request.url.ends_with("/v1/account/link") {
+            let current_mode = *mode_cb.lock().unwrap();
+            if matches!(request.method, SyncMethod::Get) {
+                if current_mode == "unsupported" {
+                    return Ok(SyncResponse {
+                        status: 403,
+                        body: SyncErrorBody {
+                            error: SyncErrorCode::Unsupported,
+                            head: None,
+                            retry_after: None,
+                        }
+                        .to_cbor()
+                        .unwrap(),
+                    });
+                }
+                let receipt = ServerReceipt::sign(
+                    &server_key,
+                    SYNC_SERVER,
+                    account_id,
+                    device_id,
+                    *proof.jti(),
+                    next_time(),
+                    head,
+                    current_vaults(),
+                )
+                .unwrap();
+                return Ok(SyncResponse {
+                    status: 200,
+                    body: AccountLinkStatusResponse {
+                        linked: current_mode == "linked",
+                        receipt: receipt.to_cbor(),
+                    }
+                    .to_cbor()
+                    .unwrap(),
+                });
+            }
+            *link_calls_cb.lock().unwrap() += 1;
+            let parsed = AccountLinkRequest::from_cbor(&request.body).unwrap();
+            assert_eq!(parsed.token, b"link.token.ascii");
+            match current_mode {
+                "invalid-token" => {
+                    return Ok(SyncResponse {
+                        status: 403,
+                        body: SyncErrorBody {
+                            error: SyncErrorCode::LinkTokenInvalid,
+                            head: None,
+                            retry_after: None,
+                        }
+                        .to_cbor()
+                        .unwrap(),
+                    });
+                }
+                "already-linked-other" => {
+                    return Ok(SyncResponse {
+                        status: 409,
+                        body: SyncErrorBody {
+                            error: SyncErrorCode::AlreadyLinked,
+                            head: None,
+                            retry_after: None,
+                        }
+                        .to_cbor()
+                        .unwrap(),
+                    });
+                }
+                "unlinked" => {
+                    *mode_cb.lock().unwrap() = "linked";
+                    let receipt = ServerReceipt::sign(
+                        &server_key,
+                        SYNC_SERVER,
+                        account_id,
+                        device_id,
+                        *proof.jti(),
+                        next_time(),
+                        head,
+                        current_vaults(),
+                    )
+                    .unwrap();
+                    return Ok(SyncResponse {
+                        status: 200,
+                        body: AccountLinkResponse {
+                            linked: true,
+                            status: AccountLinkOutcome::Linked,
+                            receipt: receipt.to_cbor(),
+                        }
+                        .to_cbor()
+                        .unwrap(),
+                    });
+                }
+                "linked" => {
+                    let receipt = ServerReceipt::sign(
+                        &server_key,
+                        SYNC_SERVER,
+                        account_id,
+                        device_id,
+                        *proof.jti(),
+                        next_time(),
+                        head,
+                        current_vaults(),
+                    )
+                    .unwrap();
+                    return Ok(SyncResponse {
+                        status: 200,
+                        body: AccountLinkResponse {
+                            linked: true,
+                            status: AccountLinkOutcome::AlreadyLinked,
+                            receipt: receipt.to_cbor(),
+                        }
+                        .to_cbor()
+                        .unwrap(),
+                    });
+                }
+                _ => unreachable!(),
+            }
+        }
+        panic!("unexpected request {}", request.url);
+    }));
+
+    let info = sync_server_info(SYNC_SERVER.to_owned(), transport.clone()).unwrap();
+    assert_eq!(info.signup_mode, SyncSignupMode::Invite);
+    assert_eq!(info.connect_url, Some(connect_url));
+
+    store
+        .turn_on_sync(
+            SYNC_SERVER.to_owned(),
+            Some(SecretBytes::from(b"invite-token".to_vec())),
+            transport.clone(),
+        )
+        .unwrap();
+    let status = store.sync_status().unwrap();
+    assert!(status.registered);
+    assert_eq!(status.account_id.len(), 32);
+
+    assert!(!store.account_link_status(transport.clone()).unwrap());
+
+    assert_eq!(
+        store.link_account(
+            "https://other.example/astra".to_owned(),
+            status.account_id.clone(),
+            SecretBytes::from(b"link.token.ascii".to_vec()),
+            transport.clone(),
+        ),
+        Err(AstraError::NotAllowed)
+    );
+    assert_eq!(
+        store.link_account(
+            SYNC_SERVER.to_owned(),
+            "00000000000000000000000000000000".to_owned(),
+            SecretBytes::from(b"link.token.ascii".to_vec()),
+            transport.clone(),
+        ),
+        Err(AstraError::NotAllowed)
+    );
+    assert_eq!(*link_calls.lock().unwrap(), 0);
+
+    *mode.lock().unwrap() = "invalid-token";
+    assert_eq!(
+        store.link_account(
+            SYNC_SERVER.to_owned(),
+            status.account_id.clone(),
+            SecretBytes::from(b"link.token.ascii".to_vec()),
+            transport.clone(),
+        ),
+        Err(AstraError::LinkTokenInvalid)
+    );
+
+    *mode.lock().unwrap() = "already-linked-other";
+    assert_eq!(
+        store.link_account(
+            SYNC_SERVER.to_owned(),
+            status.account_id.clone(),
+            SecretBytes::from(b"link.token.ascii".to_vec()),
+            transport.clone(),
+        ),
+        Err(AstraError::AccountAlreadyLinked)
+    );
+
+    *mode.lock().unwrap() = "unsupported";
+    assert_eq!(
+        store.account_link_status(transport.clone()),
+        Err(AstraError::Unsupported)
+    );
+
+    *mode.lock().unwrap() = "unlinked";
+    assert_eq!(
+        store
+            .link_account(
+                SYNC_SERVER.to_owned(),
+                status.account_id.clone(),
+                SecretBytes::from(b"link.token.ascii".to_vec()),
+                transport.clone(),
+            )
+            .unwrap(),
+        AccountLinkResult::Linked
+    );
+    assert!(store.account_link_status(transport.clone()).unwrap());
+    assert_eq!(
+        store
+            .link_account(
+                SYNC_SERVER.to_owned(),
+                status.account_id,
+                SecretBytes::from(b"link.token.ascii".to_vec()),
+                transport.clone(),
+            )
+            .unwrap(),
+        AccountLinkResult::AlreadyLinked
+    );
+    store.sync_now(transport).unwrap();
+    assert!(*pushed.lock().unwrap());
+    let entries = store.entries(vault).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, entry_id);
+    let reopened = astra_vault::VaultStore::unlock(
+        &dir.0.join("link-existing.sqlite"),
+        astra_vault::Unlock::Password(b"correct horse battery"),
+    )
+    .unwrap();
+    assert_eq!(codes_at(&reopened), codes_before);
+}

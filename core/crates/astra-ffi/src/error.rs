@@ -79,6 +79,10 @@ pub enum AstraError {
     PairingExpired,
     #[error("the pairing session was already used")]
     PairingUsed,
+    #[error("this sync account is already linked to another Scala Cloud account")]
+    AccountAlreadyLinked,
+    #[error("the Scala Cloud link authorization was rejected or expired")]
+    LinkTokenInvalid,
     #[error("the device enrolment may have been appended without publishing the pairing mailbox")]
     PairingIncomplete,
     #[error("an internal error occurred")]

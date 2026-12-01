@@ -17,7 +17,8 @@ pub use model::{
     VaultView,
 };
 pub use store::{
-    AstraStore, PairingOffer, PairingScan, SyncMethod, SyncRequest, SyncResponse, SyncStatus,
-    SyncTransport, SyncTransportError, VaultSyncStatus, inspect_backup, pairing_accept,
-    pairing_offer, password_strength,
+    AccountLinkResult, AstraStore, PairingOffer, PairingScan, SyncMethod, SyncRequest,
+    SyncResponse, SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError,
+    VaultSyncStatus, inspect_backup, pairing_accept, pairing_offer, password_strength,
+    sync_server_info,
 };

@@ -343,6 +343,7 @@ struct ListRow: View {
     var detail: String?
     var tint: Color = Palette.textPrimary
     var chevron = true
+    var verticalPadding: CGFloat = 0
 
     var body: some View {
         HStack(spacing: Space.s3) {
@@ -356,12 +357,14 @@ struct ListRow: View {
                     Text(detail).textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
                 }
             }
+            .multilineTextAlignment(.leading)
             Spacer(minLength: Space.s2)
             if chevron {
                 Image(systemName: "chevron.right").foregroundStyle(Palette.textTertiary).accessibilityHidden(true)
             }
         }
         .padding(.horizontal, Space.s4)
+        .padding(.vertical, verticalPadding)
         .frame(minHeight: Size.setting)
         .contentShape(Rectangle())
     }

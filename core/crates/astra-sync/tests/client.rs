@@ -1,9 +1,10 @@
 use astra_crypto::{Argon2Profile, SigningKey, SymmetricKey, random_bytes};
 use astra_sync::{
-    AccountCreateRequest, AccountCreateResponse, Client, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, PushOutcome,
-    ReceiptVault, RegistryResponse, RequestProof, RequestStamp, ServerReceipt, SyncError,
-    SyncErrorBody, VaultHead, WireRecordState,
+    AccountCreateRequest, AccountCreateResponse, AccountLinkOutcome, AccountLinkRequest,
+    AccountLinkResponse, AccountLinkStatusResponse, Client, CommitWriteRequest,
+    CommitWriteResponse, CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod,
+    PushOutcome, ReceiptVault, RegistryResponse, RequestProof, RequestStamp, ServerReceipt,
+    SyncError, SyncErrorBody, VaultHead, WireRecordState,
 };
 use astra_vault::{Protection, Unlock, VaultError, VaultId, VaultStore};
 use std::collections::BTreeMap;
@@ -959,4 +960,119 @@ fn a_refreshed_pull_checks_vault_pins_inside_the_returned_chain() {
         );
     }
     assert_eq!(head(&client, vault), previous);
+}
+
+#[test]
+fn account_link_status_and_claim_verify_proof_and_receipt() {
+    let (_fixture, store, client, mut server, vault) = fixture();
+    let signer = store.sync_signer().unwrap();
+    let registry = client.state().registry_head();
+    let vault_head = head(&client, vault);
+
+    let status_stamp = server.stamp();
+    let status_request = client.account_link_status(&signer, status_stamp).unwrap();
+    assert_eq!(status_request.method(), HttpMethod::Get);
+    assert_eq!(status_request.url(), format!("{SERVER}/v1/account/link"));
+    assert!(status_request.body().is_empty());
+    let proof = RequestProof::from_header(status_request.proof().unwrap()).unwrap();
+    assert_eq!(proof.htm(), HttpMethod::Get);
+    assert_eq!(proof.htu(), status_request.url());
+    assert_eq!(*proof.jti(), status_stamp.jti);
+    assert_eq!(proof.account(), client.state().account());
+    assert_eq!(proof.device(), client.state().device());
+
+    let status_response = AccountLinkStatusResponse {
+        linked: false,
+        receipt: server
+            .receipt(&client, registry, vec![vault_head.clone()])
+            .to_cbor(),
+    }
+    .to_cbor()
+    .unwrap();
+    assert!(
+        !client
+            .accept_account_link_status(&status_request, &status_response)
+            .unwrap()
+    );
+
+    let wrong_key = SigningKey::from_seed(SymmetricKey::from_bytes([0xee; 32]));
+    let bad_receipt = ServerReceipt::sign(
+        &wrong_key,
+        SERVER,
+        client.state().account(),
+        client.state().device(),
+        status_stamp.jti,
+        100_100,
+        registry,
+        vec![vault_head.clone()],
+    )
+    .unwrap()
+    .to_cbor();
+    let bad_status = AccountLinkStatusResponse {
+        linked: true,
+        receipt: bad_receipt,
+    }
+    .to_cbor()
+    .unwrap();
+    assert_eq!(
+        client.accept_account_link_status(&status_request, &bad_status),
+        Err(SyncError::Vault(VaultError::Tampered))
+    );
+
+    let link_stamp = server.stamp();
+    let link_token = b"eyJ2IjoxfQ.link-token-value".to_vec();
+    let link_request = client
+        .link_account(&signer, link_token.clone(), link_stamp)
+        .unwrap();
+    assert_eq!(link_request.method(), HttpMethod::Post);
+    assert_eq!(link_request.url(), format!("{SERVER}/v1/account/link"));
+    assert_eq!(
+        AccountLinkRequest::from_cbor(link_request.body())
+            .unwrap()
+            .token,
+        link_token
+    );
+    let link_proof = RequestProof::from_header(link_request.proof().unwrap()).unwrap();
+    assert_eq!(link_proof.htm(), HttpMethod::Post);
+    assert_eq!(link_proof.htu(), link_request.url());
+    assert_eq!(*link_proof.jti(), link_stamp.jti);
+
+    let link_response = AccountLinkResponse {
+        linked: true,
+        status: AccountLinkOutcome::Linked,
+        receipt: server
+            .receipt(&client, registry, vec![vault_head.clone()])
+            .to_cbor(),
+    }
+    .to_cbor()
+    .unwrap();
+    assert_eq!(
+        client
+            .accept_account_link(&link_request, &link_response)
+            .unwrap(),
+        AccountLinkOutcome::Linked
+    );
+
+    let replay_response = AccountLinkResponse {
+        linked: true,
+        status: AccountLinkOutcome::AlreadyLinked,
+        receipt: ServerReceipt::sign(
+            &server.key,
+            SERVER,
+            client.state().account(),
+            client.state().device(),
+            [0xfe; 16],
+            100_200,
+            registry,
+            vec![vault_head],
+        )
+        .unwrap()
+        .to_cbor(),
+    }
+    .to_cbor()
+    .unwrap();
+    assert_eq!(
+        client.accept_account_link(&link_request, &replay_response),
+        Err(SyncError::Tampered)
+    );
 }

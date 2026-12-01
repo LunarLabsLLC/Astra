@@ -19,6 +19,8 @@ pub const MAX_VAULTS_PER_ACCOUNT: usize = MAX_VAULTS;
 pub const MAX_DEVICES_PER_ACCOUNT: usize = MAX_ACTIVE_DEVICES;
 pub const DEFAULT_STORAGE_QUOTA_BYTES: u64 = 50 * 1024 * 1024;
 pub const MAX_INVITE_LEN: usize = 512;
+pub const MAX_ACCOUNT_LINK_REQUEST_LEN: usize = 1024;
+const MAX_ACCOUNT_LINK_RESPONSE_LEN: usize = MAX_RECEIPT_LEN + 128;
 pub const MAX_MAILBOX_BLOB_LEN: usize = 64 * 1024;
 pub const MAX_REGISTRY_BATCH_ENTRIES: usize = 256;
 pub const MAX_COMMIT_BATCH: usize = 1000;
@@ -244,6 +246,175 @@ impl AccountCreateResponse {
 
     pub fn parsed_receipt(&self) -> Result<ServerReceipt, SyncError> {
         Ok(ServerReceipt::from_cbor(&self.receipt)?)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountLinkStatusResponse {
+    pub linked: bool,
+    pub receipt: Vec<u8>,
+}
+
+impl AccountLinkStatusResponse {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, SyncError> {
+        self.validate()?;
+        let bytes = encode(&WireAccountLinkStatusResponse {
+            v: WIRE_VERSION,
+            linked: self.linked,
+            receipt: ByteBuf::from(self.receipt.clone()),
+        });
+        if bytes.len() > MAX_ACCOUNT_LINK_RESPONSE_LEN {
+            return Err(SyncError::TooLarge);
+        }
+        Ok(bytes)
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireAccountLinkStatusResponse =
+            decode_canonical(bytes, MAX_ACCOUNT_LINK_RESPONSE_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        let response = Self {
+            linked: wire.linked,
+            receipt: wire.receipt.into_vec(),
+        };
+        response.validate()?;
+        Ok(response)
+    }
+
+    pub fn parsed_receipt(&self) -> Result<ServerReceipt, SyncError> {
+        Ok(ServerReceipt::from_cbor(&self.receipt)?)
+    }
+
+    fn validate(&self) -> Result<(), SyncError> {
+        if self.receipt.is_empty() {
+            return Err(SyncError::InvalidField);
+        }
+        if self.receipt.len() > MAX_RECEIPT_LEN {
+            return Err(SyncError::TooLarge);
+        }
+        let _ = ServerReceipt::from_cbor(&self.receipt)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountLinkRequest {
+    pub token: Vec<u8>,
+}
+
+impl AccountLinkRequest {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, SyncError> {
+        self.validate()?;
+        let bytes = encode(&WireAccountLinkRequest {
+            v: WIRE_VERSION,
+            token: ByteBuf::from(self.token.clone()),
+        });
+        if bytes.len() > MAX_ACCOUNT_LINK_REQUEST_LEN {
+            return Err(SyncError::TooLarge);
+        }
+        Ok(bytes)
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireAccountLinkRequest = decode_canonical(bytes, MAX_ACCOUNT_LINK_REQUEST_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        let request = Self {
+            token: wire.token.into_vec(),
+        };
+        request.validate()?;
+        Ok(request)
+    }
+
+    fn validate(&self) -> Result<(), SyncError> {
+        if self.token.is_empty() {
+            return Err(SyncError::InvalidField);
+        }
+        if self.token.len() > MAX_INVITE_LEN {
+            return Err(SyncError::TooLarge);
+        }
+        if !self.token.iter().all(|byte| (0x21..=0x7e).contains(byte)) {
+            return Err(SyncError::InvalidField);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountLinkOutcome {
+    Linked,
+    AlreadyLinked,
+}
+
+impl AccountLinkOutcome {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Linked => "linked",
+            Self::AlreadyLinked => "already-linked",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, SyncError> {
+        match value {
+            "linked" => Ok(Self::Linked),
+            "already-linked" => Ok(Self::AlreadyLinked),
+            _ => Err(SyncError::InvalidField),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountLinkResponse {
+    pub linked: bool,
+    pub status: AccountLinkOutcome,
+    pub receipt: Vec<u8>,
+}
+
+impl AccountLinkResponse {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, SyncError> {
+        self.validate()?;
+        let bytes = encode(&WireAccountLinkResponse {
+            v: WIRE_VERSION,
+            linked: self.linked,
+            status: self.status.as_str().to_owned(),
+            receipt: ByteBuf::from(self.receipt.clone()),
+        });
+        if bytes.len() > MAX_ACCOUNT_LINK_RESPONSE_LEN {
+            return Err(SyncError::TooLarge);
+        }
+        Ok(bytes)
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireAccountLinkResponse = decode_canonical(bytes, MAX_ACCOUNT_LINK_RESPONSE_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        let response = Self {
+            linked: wire.linked,
+            status: AccountLinkOutcome::parse(&wire.status)?,
+            receipt: wire.receipt.into_vec(),
+        };
+        response.validate()?;
+        Ok(response)
+    }
+
+    pub fn parsed_receipt(&self) -> Result<ServerReceipt, SyncError> {
+        Ok(ServerReceipt::from_cbor(&self.receipt)?)
+    }
+
+    fn validate(&self) -> Result<(), SyncError> {
+        if !self.linked || self.receipt.is_empty() {
+            return Err(SyncError::InvalidField);
+        }
+        if self.receipt.len() > MAX_RECEIPT_LEN {
+            return Err(SyncError::TooLarge);
+        }
+        let _ = ServerReceipt::from_cbor(&self.receipt)?;
+        Ok(())
     }
 }
 
@@ -830,6 +1001,8 @@ pub enum SyncErrorCode {
     TooLarge,
     InviteRequired,
     InviteInvalid,
+    LinkTokenInvalid,
+    AlreadyLinked,
     EpochRequired,
     Unsupported,
     Other(String),
@@ -849,6 +1022,8 @@ impl SyncErrorCode {
             Self::TooLarge => "too-large",
             Self::InviteRequired => "invite-required",
             Self::InviteInvalid => "invite-invalid",
+            Self::LinkTokenInvalid => "link-token-invalid",
+            Self::AlreadyLinked => "already-linked",
             Self::EpochRequired => "epoch-required",
             Self::Unsupported => "unsupported",
             Self::Other(code) => code.as_str(),
@@ -878,6 +1053,8 @@ impl SyncErrorCode {
             "too-large" => Self::TooLarge,
             "invite-required" => Self::InviteRequired,
             "invite-invalid" => Self::InviteInvalid,
+            "link-token-invalid" => Self::LinkTokenInvalid,
+            "already-linked" => Self::AlreadyLinked,
             "epoch-required" => Self::EpochRequired,
             "unsupported" => Self::Unsupported,
             other => Self::Other(other.to_owned()),
@@ -1236,4 +1413,28 @@ struct WireSyncErrorBody {
     error: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retry_after: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireAccountLinkStatusResponse {
+    v: u64,
+    linked: bool,
+    receipt: ByteBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireAccountLinkRequest {
+    v: u64,
+    token: ByteBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireAccountLinkResponse {
+    v: u64,
+    linked: bool,
+    status: String,
+    receipt: ByteBuf,
 }

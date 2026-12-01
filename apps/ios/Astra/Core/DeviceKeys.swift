@@ -145,6 +145,7 @@ struct DeviceKeys {
     func authenticate(reason: String, method: UnlockMethod? = nil) async throws -> LAContext {
         guard let record else { throw DeviceKeyError.Invalidated }
         let context = LAContext()
+        context.touchIDAuthenticationAllowableReuseDuration = 0
         do {
             if (method ?? record.method) == .biometry {
                 _ = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
