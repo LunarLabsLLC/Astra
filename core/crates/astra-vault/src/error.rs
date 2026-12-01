@@ -20,6 +20,8 @@ pub enum VaultError {
     Downgrade,
     #[error("a registry or vault head or a device counter went backwards")]
     Rollback,
+    #[error("a signed head conflicts with the pairing pin")]
+    Fork,
     #[error("a retirement ends a device below a counter this store already accepted")]
     RetirementBelowPin,
     #[error("the data was signed by a device that was not active")]

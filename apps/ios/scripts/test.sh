@@ -26,7 +26,8 @@ run() {
 rm -rf "$build/tests.xcresult"
 run -resultBundlePath "$build/tests.xcresult" \
   -only-testing:AstraTests \
-  -only-testing:AstraUITests/AstraUITests/testCreateAddCopyLockAndUnlock
+  -only-testing:AstraUITests/AstraUITests/testCreateAddCopyLockAndUnlock \
+  -only-testing:AstraUITests/AstraUITests/testSyncSetupRequiresInviteAndHTTPS
 
 if [ "${1:-}" = "--screenshots" ]; then
   for appearance in light dark; do

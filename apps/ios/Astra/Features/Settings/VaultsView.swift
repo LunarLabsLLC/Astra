@@ -397,7 +397,9 @@ struct TrashView: View {
             Button("Cancel", role: .cancel) {}
             Button("Delete forever", role: .destructive) { model.deleteForever(entry) }
         } message: { _ in
-            Text("This can't be undone. Astra deletes the setup key from this vault.")
+            Text(model.syncStatus?.registered == true
+                 ? "Astra deletes the setup key from this vault and syncs the deletion when your devices connect. If the account was edited on another device before it received the deletion, it can reappear."
+                 : "This can't be undone. Astra deletes the setup key from this vault.")
         }
     }
 }

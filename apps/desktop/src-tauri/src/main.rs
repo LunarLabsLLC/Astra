@@ -49,6 +49,12 @@ macro_rules! commands {
             shell::ipc::delete_folder,
             shell::ipc::version,
             shell::ipc::end_replacement,
+            shell::ipc::pairing_start,
+            shell::ipc::pairing_cancel,
+            shell::ipc::pairing_receive,
+            shell::ipc::sync_status,
+            shell::ipc::sync_now,
+            shell::ipc::turn_on_sync,
             $($extra),*
         ]
     };

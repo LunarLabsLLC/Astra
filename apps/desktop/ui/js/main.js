@@ -33,12 +33,18 @@ const state = {
   screen: null,
   shortcut: null,
   version: null,
+  sync: null,
+  syncError: null,
+  anchorDismissed: false,
 };
 
 let main = null;
 let dialog = null;
 let menu = null;
 let toastTimer = null;
+let pairing = null;
+let pairingTimer = null;
+const DEFAULT_SERVER = "https://sync.scala.gg/astra";
 
 function announce(text) {
   announcer.textContent = "";
@@ -63,6 +69,7 @@ function errorLine(id, text) {
 }
 
 function say(line, text) {
+  if (!line) return;
   line.hidden = !text;
   replace(line, text ? [icon("i-alert", false), text] : []);
 }
@@ -107,6 +114,47 @@ async function start() {
     if (!unlocked && state.status?.unlocked) locked();
     else if (unlocked && state.screen === "unlock") route();
   });
+  await listen("astra://pairing", ([id, phase]) => {
+    if (pairing?.id !== id) return;
+    if (phase === "receiving") {
+      clearInterval(pairingTimer);
+      pairing.modules = null;
+      pairing.code = null;
+      const cancel = button("Cancel", () => cancelPairing());
+      show(column(
+        h("h1", { class: "t1", text: "Receiving your vaults" }),
+        h("p", { role: "status", text: "Downloading encrypted vaults and verifying their integrity…" }),
+        errorLine("pairing-network"),
+        cancel,
+      ), hints([[["Esc"], "Cancel"]]));
+      cancel.focus();
+    } else if (phase === "offline") {
+      say(document.getElementById("pairing-network"), "Astra couldn't reach the sync server. Astra will keep checking until the QR code expires.");
+    } else {
+      say(document.getElementById("pairing-network"), "");
+    }
+  });
+  await listen("astra://sync", async (result) => {
+    state.syncError = result.Err ?? null;
+    await refreshSync();
+    if (state.view === "settings" && state.pane === "sync" && state.sync?.registered) {
+      const current = document.querySelector(".sync-pane");
+      if (current && !current.querySelector("[aria-busy=true]") && !current.contains(document.activeElement)) current.replaceWith(syncPane());
+    }
+    if (main && !dialog && !menu) {
+      try {
+        await loadRows();
+      } catch (error) {
+        if (lost(error)) return;
+        throw error;
+      }
+      if (main && !dialog && !menu) {
+        paintList();
+        paintDetail();
+      }
+    }
+    paintSyncNotice();
+  });
   await listen("astra://closing", () => keepRunningNotice());
   await listen("astra://navigate", (place) => {
     if (place === "settings" && main) openSettings();
@@ -125,14 +173,22 @@ async function start() {
 async function route() {
   const status = await refreshStatus();
   if (!status.exists) return welcome();
-  if (!status.unlocked) return unlockScreen();
+  if (!status.unlocked) {
+    state.sync = null;
+    state.syncError = null;
+    return unlockScreen();
+  }
   state.protection = status.protection;
+  await refreshSync();
   if (status.recoveryPending) return recoveryStep();
   return codes();
 }
 
 function locked() {
   state.status = { ...state.status, unlocked: false };
+  state.sync = null;
+  state.syncError = null;
+  state.anchorDismissed = false;
   state.rows = [];
   state.library = null;
   state.selected = null;
@@ -145,14 +201,15 @@ function welcome() {
     column(
       mark(48),
       h("h1", { class: "display" }, "Your identity.", h("br"), "Without boundaries."),
-      h("p", { text: "Sign-in codes in one vault that stays on this computer. No account needed." }),
+      h("p", { text: "Sign-in codes in an encrypted vault. Create a vault on this computer, or pair with a device that already uses Astra." }),
       create,
+      button("Pair with another device", () => startPairing()),
     ),
   );
   create.focus();
 }
 
-function passwordStep() {
+function passwordStep(receive = null) {
   const optional = state.status.keyring;
   const first = passwordField("Master password", "create-password");
   const again = passwordField("Type it again", "create-again");
@@ -161,7 +218,7 @@ function passwordStep() {
   const mismatch = errorLine("create-mismatch", "These don't match. Type the same password in both fields.");
   first.input.setAttribute("aria-describedby", "create-weak");
   again.input.setAttribute("aria-describedby", "create-mismatch");
-  const submit = h("button", { class: "btn pri d", type: "button", disabled: true }, optional ? "Set master password" : "Create vault", kbd("Enter"));
+  const submit = h("button", { class: "btn pri d", type: "button", disabled: true }, optional ? "Set master password" : receive ? "Save and continue" : "Create vault", kbd("Enter"));
   const skip = optional ? h("button", { class: "btn txt d skip", type: "button" }, "Skip") : null;
   let strength = "weak";
   let working = false;
@@ -182,6 +239,11 @@ function passwordStep() {
   again.input.addEventListener("input", check);
   const create = async (password, button) => {
     if (working) return;
+    if (receive) {
+      first.input.value = "";
+      again.input.value = "";
+      return receive(password);
+    }
     working = true;
     submit.disabled = true;
     if (skip) skip.disabled = true;
@@ -212,7 +274,7 @@ function passwordStep() {
   if (optional) {
     show(
       column(
-        h("div", { class: "nbar" }, h("span", { class: "cap", text: "Step 1 of 2" }), skip),
+        h("div", { class: "nbar" }, receive ? button("Back", () => cancelPairing()) : h("span", { class: "cap", text: "Step 1 of 2" }), skip),
         h("h1", { class: "t1", text: "Add a master password?" }),
         h("p", { text: "It's optional. With one, Astra asks for it every time you unlock on this computer. Without one, anyone signed in to this computer account can open Astra." }),
         first.label, first.field, meter.node, weak, again.label, again.field, mismatch,
@@ -223,7 +285,7 @@ function passwordStep() {
   } else {
     show(
       column(
-        h("span", { class: "cap", text: "Step 1 of 2" }),
+        receive ? button("Back", () => cancelPairing()) : h("span", { class: "cap", text: "Step 1 of 2" }),
         h("h1", { class: "t1", text: "Set a master password" }),
         h("p", { text: "This computer has no keyring Astra can use, so the vault is locked with a master password. You'll type it each time Astra opens." }),
         first.label, first.field, meter.node, weak, again.label, again.field, mismatch,
@@ -362,7 +424,7 @@ function unlockScreen(error = null) {
       state.screen = "unlock";
       if (code === "keyMissing") return keyMissingScreen();
       if (code === "keyring") return keyringScreen();
-      if (code === "damaged") return damagedScreen();
+      if (code === "damaged" || code === "rollback") return damagedScreen(code);
       if (code === "locked") return route();
       fail(code);
     }
@@ -454,7 +516,7 @@ function keyringScreen() {
       done();
       state.screen = "unlock";
       if (code === "keyMissing") return keyMissingScreen();
-      if (code === "damaged") return damagedScreen();
+      if (code === "damaged" || code === "rollback") return damagedScreen(code);
       if (code === "locked") return route();
       retry.focus();
     }
@@ -464,9 +526,12 @@ function keyringScreen() {
   retry.focus();
 }
 
-function damagedScreen() {
+function damagedScreen(error = "damaged") {
   const quit = h("button", { class: "btn sec d start", type: "button", onclick: () => invoke("quit") }, "Quit Astra", kbd("Ctrl Q"));
-  show(column(mark(48), h("h1", { class: "t1", text: "Vault locked" }), unlockErrors.damaged(), quit));
+  const notice = error === "rollback"
+    ? h("div", { class: "warnbox bad", role: "alert" }, icon("i-alert", false), "This vault file doesn’t match Astra’s last saved check. Astra didn’t open it.")
+    : unlockErrors.damaged();
+  show(column(mark(48), h("h1", { class: "t1", text: "Vault locked" }), notice, quit));
   quit.focus();
 }
 
@@ -672,9 +737,11 @@ async function codes(focus = "search") {
   list.addEventListener("keydown", onListKey);
   const add = h("button", { class: "addrow", type: "button", onclick: (event) => openAdd(event.currentTarget) }, icon("i-plus"), "Add account", kbd("Ctrl N"));
   const detail = h("section", { class: "dpane", "aria-label": "Selected account", "data-pane": "detail" });
+  const syncNotice = h("div", { id: "sync-notice" });
   const lpane = h(
     "section",
     { class: "lpane", "aria-label": "Account list", "data-pane": "list" },
+    syncNotice,
     h("label", { class: "dsearch" }, icon("i-search"), search, kbd("Ctrl K")),
     meta,
     state.filter.kind === "trash"
@@ -687,6 +754,7 @@ async function codes(focus = "search") {
   const bar = hints([]);
   replace(root, h("div", { class: "wbody" }, sidebar(), lpane, detail), bar);
   main = { search, meta, empty, list, detail, toast: null, hints: bar };
+  paintSyncNotice();
   paintList();
   board.start();
   if (focus === "search") search.focus();
@@ -1437,7 +1505,9 @@ function confirmDeleteForever(row, opener) {
   confirmDialog(opener, {
     id: "forever-title",
     title: `Delete ${title(row)} forever?`,
-    sentences: ["This can't be undone. Astra deletes the setup key from this vault."],
+    sentences: [state.sync?.registered
+      ? "Astra deletes the setup key from this vault and syncs the deletion when your devices connect. If the account was edited on another device before it received the deletion, it can reappear."
+      : "This can't be undone. Astra deletes the setup key from this vault."],
     cancel: { label: "Cancel" },
     confirm: {
       label: "Delete forever",
@@ -1763,14 +1833,18 @@ async function openSettings(pane = state.pane) {
     const on = state.pane === id;
     return h("button", { class: on ? "nav on" : "nav", type: "button", "aria-current": on ? "page" : null, onclick: () => openSettings(id) }, icon(iconName), h("span", { class: "l", text: label }));
   };
-  const detail = h("section", { class: "dpane", "aria-label": state.pane === "security" ? "Security" : "App settings", "data-pane": "detail" }, state.pane === "security" ? securityPane() : appPane());
+  if (pane === "sync") await refreshSync();
+  if (!state.status.unlocked) return route();
+  const panels = { security: ["Security", securityPane], sync: ["Sync", syncPane], app: ["App settings", appPane] };
+  const [label, render] = panels[pane];
+  const detail = h("section", { class: "dpane", "aria-label": label, "data-pane": "detail" }, render());
   replace(
     root,
     h(
       "div",
       { class: "wbody" },
       sidebar(),
-      h("nav", { class: "lpane cat", "aria-label": "Settings", "data-pane": "list" }, category("security", "i-shield", "Security"), category("app", "i-tune", "App settings")),
+      h("nav", { class: "lpane cat", "aria-label": "Settings", "data-pane": "list" }, category("security", "i-shield", "Security"), category("sync", "i-sync", "Sync"), category("app", "i-tune", "App settings")),
       detail,
     ),
     hints([
@@ -1781,6 +1855,370 @@ async function openSettings(pane = state.pane) {
   );
   main = null;
   root.querySelector(".lpane.cat .nav.on")?.focus();
+}
+
+function button(text, onclick, tone = "sec") {
+  return h("button", { class: `btn ${tone} d`, type: "button", onclick, text });
+}
+
+function syncFact(term, value) {
+  return h("div", {}, h("dt", { text: term }), h("dd", {}, value));
+}
+
+async function refreshSync() {
+  try {
+    state.sync = await invoke("sync_status");
+  } catch {
+    state.sync = null;
+  }
+}
+
+function serverError(server) {
+  if (!server.startsWith("https://")) return "The server address must start with https://.";
+  if (/[@?#\\\s\x00-\x20\x7f]/.test(server)) return "Enter only the server address, without a username, query or fragment.";
+  if (new TextEncoder().encode(server).length > 2048) return "That server address is too long.";
+  try {
+    if (!new URL(server).hostname || !server.slice(8).split("/")[0]) throw new Error();
+  } catch {
+    return "Enter a valid HTTPS server address.";
+  }
+  return "";
+}
+
+function syncErrorText(error, server) {
+  switch (error) {
+    case "syncAddress": return "Enter a valid HTTPS server address.";
+    case "syncBusy": return "Astra is finishing another operation. Try again.";
+    case "syncOffline": return `Astra couldn't reach ${server}. Check your connection and try again.`;
+    case "syncRateLimited": return "Too many requests. Wait a few minutes and try again.";
+    case "syncInvite": return "The invite token wasn't accepted. Check it or ask the server operator for a new one.";
+    case "syncRecovery": return "Finish confirming your Recovery Key before turning on sync.";
+    case "syncNotReady": return "This vault has an unfinished device update and can't start syncing yet.";
+    case "syncTooLarge": return "The sync request exceeded the server's size limit.";
+    case "syncUnsupported": return "This server isn't compatible with this version of Astra.";
+    case "syncMoved": return "The server's vault history changed during the request. Try again.";
+    case "syncIntegrity": return `Astra couldn't verify the sync data from ${server}.`;
+    default: return "Astra couldn't complete the request. Try again.";
+  }
+}
+
+async function cancelPairing(next = welcome) {
+  const current = pairing;
+  pairing = null;
+  clearInterval(pairingTimer);
+  if (current?.id !== undefined) {
+    current.modules = null;
+    current.code = null;
+    const canvas = document.querySelector(".pairing-qr");
+    if (canvas) canvas.width = 1;
+    await invoke("pairing_cancel", { id: current.id });
+  }
+  return next();
+}
+
+async function startPairing(server = DEFAULT_SERVER) {
+  const current = { server };
+  pairing = current;
+  show(column(
+    h("h1", { class: "t1", text: "Pair with another device" }),
+    h("p", { role: "status", text: "Preparing your pairing QR code…" }),
+    button("Cancel", () => cancelPairing()),
+  ));
+  root.querySelector("button")?.focus();
+  try {
+    const view = await invoke("pairing_start", { server });
+    if (pairing !== current) return invoke("pairing_cancel", { id: view.id });
+    Object.assign(current, view);
+    showPairing(current);
+  } catch (error) {
+    if (pairing !== current) return;
+    if (error === "exists") return cancelPairing(route);
+    pairingProblem(error, server);
+  }
+}
+
+function changePairingServer(server) {
+  pairing = { server };
+  const field = textField("Server address", "pairing-server", server);
+  const error = errorLine("pairing-server-error");
+  field.input.setAttribute("aria-describedby", error.id);
+  const submit = button("Show QR code", () => {
+    const message = serverError(field.input.value);
+    say(error, message);
+    field.input.setAttribute("aria-invalid", String(Boolean(message)));
+    if (message) return field.input.focus();
+    startPairing(field.input.value);
+  }, "pri");
+  field.input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") submit.click();
+  });
+  show(column(
+    h("h1", { class: "t1", text: "Sync server" }),
+    field.label, field.field, error, submit,
+    button("Reset to default", () => { field.input.value = DEFAULT_SERVER; field.input.focus(); }, "txt"),
+    button("Cancel", () => cancelPairing()),
+  ));
+  field.input.select();
+  field.input.focus();
+}
+
+function showPairing(current, waiting = false) {
+  clearInterval(pairingTimer);
+  const cancel = button("Cancel", () => cancelPairing());
+  const canvas = h("canvas", {
+    class: "pairing-qr",
+    width: current.width + 8, height: current.width + 8,
+    role: "img", "aria-label": "Pairing QR code. Scan with Astra on your other device.",
+  });
+  const ink = canvas.getContext("2d");
+  ink.fillStyle = "#fff";
+  ink.fillRect(0, 0, canvas.width, canvas.height);
+  ink.fillStyle = "#000";
+  current.modules.forEach((dark, index) => {
+    if (dark) ink.fillRect(index % current.width + 4, Math.floor(index / current.width) + 4, 1, 1);
+  });
+  const countdown = countdownNode();
+  countdown.removeAttribute("aria-hidden");
+  countdown.classList.add("pairing-countdown", "jump");
+  const begin = button("The codes match", () =>
+    passwordStep((password) => receivePairing(current, password)), "pri");
+  const host = new URL(current.server).host;
+  show(column(
+    h("div", { class: "nbar" },
+      button("Back", () => cancelPairing(), "txt"),
+      h("span", { class: "cap", text: `Sync server: ${host}` }),
+      !waiting && button("Change", () => cancelPairing(() => changePairingServer(current.server)), "txt")),
+    h("h1", { class: "t1", text: "Scan this QR code" }),
+    h("p", { text: "On your iPhone, open Astra, go to Settings › Sync, and choose Pair a new device." }),
+    canvas, countdown,
+    h("div", { class: "pairing-code" },
+      h("span", { class: "cap", text: "Verification code", "aria-hidden": "true" }),
+      h("strong", { text: current.code, "aria-hidden": "true" }),
+      h("span", { class: "sr", text: `Verification code: ${[...current.code.replace(/\D/g, "")].join(", ")}` }),
+      h("p", { class: "help", text: "Check that this code matches the code shown on your other device before approving there." })),
+    h("p", { class: "help", role: "status", text: "Waiting for approval on your other device…" }),
+    errorLine("pairing-network"),
+    !waiting && begin,
+    cancel,
+  ), hints([[["Esc"], "Cancel"]]));
+  cancel.focus();
+  const tick = () => {
+    const remaining = Math.max(0, Math.ceil((current.expiresMs - Date.now()) / 1000));
+    if (!remaining) {
+      announce("This pairing QR code expired.");
+      return cancelPairing(() => pairingProblem("pairingExpired", current.server));
+    }
+    countdown.style.setProperty("--t", String(remaining / 6));
+    countdown.classList.toggle("warn", remaining <= 60);
+    countdown.lastChild.textContent = `Expires in ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`;
+    if (remaining <= 60 && !current.warned) {
+      current.warned = true;
+      announce("1 minute left before this pairing QR code expires.");
+    }
+  };
+  pairingTimer = setInterval(tick, 1000);
+  tick();
+}
+
+async function receivePairing(current, password) {
+  if (pairing !== current) return;
+  if (Date.now() >= current.expiresMs) return cancelPairing(() => pairingProblem("pairingExpired", current.server));
+  showPairing(current, true);
+  try {
+    const pending = invoke("pairing_receive", { id: current.id, code: current.code, password });
+    password = null;
+    const protection = await pending;
+    if (pairing !== current) return;
+    clearInterval(pairingTimer);
+    await refreshStatus();
+    await refreshSync();
+    if (pairing !== current) return;
+    pairing = null;
+    state.protection = protection;
+    const open = button("Open your codes", () => codes(), "pri");
+    show(column(
+      mark(48),
+      h("h1", { class: "t1", text: "This computer is paired" }),
+      h("dl", { class: "meta w" },
+        syncFact("Synced vaults", state.sync?.vaults.map((vault) => vault.name).join(", ")),
+        syncFact("Sync server", current.server),
+        syncFact("Protection on this computer", protection === "desktopKeyring" && state.status.password
+          ? "Desktop keyring and master password" : protectionLabel(protection))),
+      open,
+    ));
+    open.focus();
+  } catch (error) {
+    if (pairing !== current) return;
+    if (error === "exists" || error === "locked") return cancelPairing(route);
+    cancelPairing(() => pairingProblem(error, current.server));
+  }
+}
+
+function safeHost(server) {
+  try {
+    return new URL(server).host || server;
+  } catch {
+    return server;
+  }
+}
+
+function pairingProblem(error, server) {
+  const expired = error === "pairingExpired";
+  const integrity = error === "syncIntegrity";
+  pairing = { server };
+  const retry = button("Show a new QR code", () => startPairing(server), "pri");
+  const back = button("Return to start", () => cancelPairing());
+  show(column(
+    h("h1", { class: "t1", text: expired ? "This QR code expired" : integrity ? "Pairing couldn't be verified" : "Astra couldn't finish pairing" }),
+    h("div", { class: integrity ? "warnbox bad" : "warnbox", role: "alert" }, icon("i-alert", false),
+      expired ? "This pairing QR code expires 10 minutes after it’s created. The new device can retrieve the encrypted pairing data once."
+        : integrity ? "Astra couldn’t verify the pairing data. No vault was installed on this computer."
+        : syncErrorText(error, safeHost(server))),
+    !integrity && retry, back,
+    error === "syncAddress" && button("Change server", () => changePairingServer(server), "txt"),
+  ), hints([[["Esc"], "Cancel"]]));
+  (integrity ? back : retry).focus();
+}
+
+function paintSyncNotice() {
+  const container = document.getElementById("sync-notice");
+  if (!container) return;
+  const stopped = state.sync?.stopped;
+  const error = state.syncError && state.syncError !== "syncOffline";
+  const recreated = state.status?.anchorRecreated && !state.sync?.server && !state.anchorDismissed;
+  if (!stopped && !error && !recreated) return replace(container);
+  const body = stopped ? "Astra rejected unverified sync data. You can still use the codes stored on this computer while offline."
+    : error ? "Astra couldn't sync your latest changes. Your codes still work offline."
+    : "The check Astra keeps in your desktop keyring was missing, so Astra created a new one. This can happen after restoring your system or resetting your keyring. If you didn’t restore or reset this computer, check that your recent changes are present.";
+  const action = stopped
+    ? button("Review details", (event) => showSyncAlert(event.currentTarget, new URL(state.sync.server ?? DEFAULT_SERVER).host), "txt")
+    : error
+      ? button("Open Sync", () => openSettings("sync"), "txt")
+      : button("Dismiss", () => { state.anchorDismissed = true; replace(container); main?.search.focus(); }, "txt");
+  if (!stopped && !error) action.setAttribute("aria-label", "Dismiss vault history warning");
+  replace(container, h("div", { class: stopped ? "warnbox bad" : "warnbox", role: stopped ? "alert" : "status" },
+    icon("i-alert", false),
+    h("span", {}, h("b", { text: stopped ? "Sync stopped" : error ? "Couldn't sync" : "Astra couldn't verify this vault's history" }), body, action)));
+}
+
+function showSyncAlert(opener, host) {
+  confirmDialog(opener, {
+    id: "sync-alert-title", title: "Sync security alert",
+    sentences: [syncErrorText("syncIntegrity", host), "Astra rejected the unverified changes. You can still use the codes stored on this computer while offline."],
+    cancel: { label: "Close" }, confirm: { label: "Back to codes", run: (close) => { close(false); codes(); } },
+  });
+}
+
+function syncPane() {
+  const sync = state.sync;
+  if (!sync) return h("p", { role: "status", text: "Astra couldn't read sync status." });
+  const server = sync.server ?? DEFAULT_SERVER;
+  const host = new URL(server).host;
+  const status = h("p", { role: "status", class: "help" });
+  const error = errorLine("sync-error", state.syncError ? syncErrorText(state.syncError, host) : "");
+  error.hidden = !state.syncError || sync.stopped;
+  const wrap = h("div", { class: "sync-pane" }, h("h2", { class: "t2", text: "Sync" }));
+  const action = async (control, command, args, text) => {
+    const done = busy(control);
+    control.disabled = true;
+    status.textContent = text;
+    say(error, "");
+    try {
+      const request = invoke(command, args);
+      if (args) args.invite = null;
+      await request;
+      state.syncError = null;
+    } catch (failure) {
+      if (failure === "locked" || failure === "stale") return route();
+      state.syncError = failure;
+    } finally {
+      done();
+    }
+    if (wrap.isConnected) {
+      await refreshSync();
+      if (wrap.isConnected) {
+        wrap.replaceWith(syncPane());
+        const pane = document.querySelector(".sync-pane");
+        const focus = state.syncError === "syncInvite" ? pane?.querySelector("#sync-token") : pane?.querySelector(".sync-action");
+        (focus ?? document.querySelector(".cat .nav.on"))?.focus();
+      }
+    }
+    if (!state.syncError) announce("Sync complete.");
+  };
+  if (sync.registered || sync.stopped) {
+    const syncNow = button(state.syncError && !sync.stopped ? "Try again" : "Sync now", (event) =>
+      action(event.currentTarget, "sync_now", undefined, `Checking ${host} for changes…`));
+    syncNow.classList.add("sync-action");
+    syncNow.disabled = sync.stopped;
+    const review = button("Review details", (event) => showSyncAlert(event.currentTarget, host), "txt");
+    wrap.append(
+      h("div", { class: sync.stopped ? "warnbox bad" : "sync-state", role: sync.stopped ? "alert" : "status" },
+        icon(sync.stopped || state.syncError ? "i-alert" : "i-check", false),
+        h("strong", { text: sync.stopped ? "Sync stopped" : state.syncError ? "Couldn't sync" : "Sync is on" }),
+        sync.stopped ? review : syncNow),
+      status, error,
+      h("h3", { class: "slabel", text: "Vaults" }),
+      h("dl", { class: "meta w" }, sync.vaults.map((vault) => syncFact(vault.name, vault.lastSyncedMs == null
+        ? "Not synced yet" : `Last synced ${new Date(vault.lastSyncedMs).toLocaleString()}`))),
+      h("p", { class: "help", text: `Each vault’s ‘Last synced’ time comes from a signed receipt from ${host}. This time can stay the same when there are no changes.` }),
+      h("h3", { class: "slabel", text: "Connection" }),
+      h("dl", { class: "meta w" }, syncFact("Sync server", h("code", { text: server }))),
+    );
+    return wrap;
+  }
+  const token = passwordField("Invite token", "sync-token");
+  token.field.classList.add("keyf");
+  token.input.setAttribute("aria-describedby", "sync-error sync-token-help");
+  if (state.syncError === "syncInvite") {
+    token.input.setAttribute("aria-invalid", "true");
+    token.field.classList.add("bad");
+  }
+  const address = textField("Server address", "sync-server", server);
+  address.input.setAttribute("aria-describedby", "sync-address-help");
+  const addressBox = h("div", { hidden: true, class: "sync-fields" }, address.label, address.field,
+    h("p", { class: "help", id: "sync-address-help", text: "Enter an address starting with https://. Once Astra saves the server address for this account, it stays fixed in this version." }),
+    button("Reset to default", () => { address.input.value = DEFAULT_SERVER; check(); address.input.focus(); }, "txt"));
+  const change = button("Use another server", () => { addressBox.hidden = false; change.hidden = true; address.input.focus(); address.input.select(); }, "txt");
+  const submit = button(sync.server ? "Finish setting up sync" : "Turn on sync", () => {
+    const message = serverError(address.input.value);
+    if (message) {
+      say(error, message);
+      address.input.setAttribute("aria-invalid", "true");
+      return address.input.focus();
+    }
+    const args = { server: address.input.value, invite: token.input.value || null };
+    token.input.value = "";
+    token.field.inert = true;
+    addressBox.inert = true;
+    change.disabled = true;
+    action(submit, "turn_on_sync", args, `Connecting to ${safeHost(args.server)}…`);
+  }, "pri");
+  submit.classList.add("sync-action");
+  const check = () => {
+    submit.disabled = !sync.ready || (!sync.server && !token.input.value);
+    address.input.removeAttribute("aria-invalid");
+    token.input.removeAttribute("aria-invalid");
+    token.field.classList.remove("bad");
+  };
+  address.input.addEventListener("input", check);
+  token.input.addEventListener("input", check);
+  submit.disabled = !sync.ready || !sync.server;
+  wrap.append(
+    h("h3", { class: "t2", text: "Sync your vaults" }),
+    h("p", { text: "Keep your personal vaults in sync across your devices. Your accounts, setup keys and folder names are encrypted on this computer before they leave it." }),
+    h("dl", { class: "meta w" },
+      syncFact("End-to-end encrypted", "The sync server can’t read your account details, setup keys or folder names."),
+      syncFact("Password and Recovery Key", "Astra Sync doesn’t send your master password or Recovery Key to the server."),
+      syncFact("What the server sees", "Sync metadata, including account, device and vault IDs, public keys, vault and record counts, padded record sizes, when records change, sync timing and your IP address."),
+      syncFact("Sync server", h("code", { text: server }))),
+    !sync.server ? change : h("p", { class: "help", text: "Astra saved this server address. Finish setting up sync with the same server." }),
+    addressBox, token.label, token.field,
+    h("p", { class: "help", id: "sync-token-help", text: "Enter the one-time invite token from your server operator." }),
+    !sync.ready ? h("p", { class: "warnbox", text: syncErrorText(sync.blocked, host) }) : null,
+    status, error, submit,
+    h("p", { class: "help", text: "On the first compatible connection, Astra saves the server’s receipt-signing key." }),
+  );
+  return wrap;
 }
 
 function lockAfterLabel(seconds) {
@@ -2134,6 +2572,11 @@ function onKey(event) {
     return;
   }
   if (dialog) return;
+  if (pairing && event.key === "Escape") {
+    event.preventDefault();
+    cancelPairing();
+    return;
+  }
   const typing = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName);
   const unlocked = Boolean(state.library) && (main || state.view === "settings");
   if (event.key === "F6") {

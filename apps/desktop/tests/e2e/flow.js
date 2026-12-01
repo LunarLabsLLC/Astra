@@ -37,6 +37,34 @@
   try {
     await shot("welcome");
     await report("wait", "identity");
+    (await until(() => button("Pair with another device"), "pairing entry")).click();
+    await until(() => heading("Scan this QR code"), "pairing QR");
+    const qr = document.querySelector("canvas[aria-label^='Pairing QR code']");
+    const verification = document.querySelector(".pairing-code strong");
+    await report(qr && qr.width > 20 && /^\d{3} \d{3}$/.test(verification?.textContent) ? "ok" : "fail", "pairing displays a QR code and six-digit comparison code");
+    button("Change").click();
+    const server = await until(() => document.getElementById("pairing-server"), "pairing server address");
+    type(server, "http://sync.example/astra");
+    button("Show QR code").click();
+    await until(() => server.getAttribute("aria-invalid") === "true", "HTTPS pairing validation");
+    button("Reset to default").click();
+    await report(server.value === "https://sync.scala.gg/astra" ? "ok" : "fail", "pairing restores the default address");
+    type(server, "https://127.0.0.1:1/astra");
+    button("Show QR code").click();
+    await until(() => heading("Scan this QR code"), "new pairing QR");
+    button("The codes match").click();
+    await until(() => heading(config.mode === "password" ? "Set a master password" : "Add a master password?"), "pairing protection");
+    if (config.mode === "password") {
+      type(document.getElementById("create-password"), password);
+      type(document.getElementById("create-again"), password);
+      (await until(() => button("Save and continue"), "pairing password accepted")).click();
+    } else {
+      button("Skip").click();
+    }
+    await until(() => document.getElementById("pairing-network")?.hidden === false, "unreachable pairing server");
+    press("Escape");
+    await until(() => button("Create your vault"), "pairing cancelled");
+    await report(!(await invoke("status")).exists ? "ok" : "fail", "cancelling pairing leaves the destination free for vault creation");
     (await until(() => button("Create your vault"), "welcome")).click();
     if (config.mode !== "password") {
       await until(() => heading("Add a master password?"), "optional password step");
@@ -270,6 +298,20 @@
     press(",", { ctrlKey: true });
     await until(() => heading("Security"), "settings");
     await shot("settings-security");
+    button("Sync").click();
+    await until(() => heading("Sync"), "sync settings");
+    const syncSetup = document.querySelector(".sync-action");
+    await report(syncSetup?.disabled && syncSetup.textContent === "Turn on sync" ? "ok" : "fail", "sync setup starts with the invite action disabled");
+    button("Use another server").click();
+    await until(() => document.activeElement?.id === "sync-server", "custom server field focus");
+    type(document.getElementById("sync-server"), "https://127.0.0.1:1/astra");
+    type(document.getElementById("sync-token"), "test-invite");
+    syncSetup.click();
+    await until(() => document.getElementById("sync-error")?.textContent.includes("couldn't reach"), "offline sync setup");
+    const disconnected = await invoke("sync_status");
+    await report(disconnected.server === null && disconnected.registered === false ? "ok" : "fail", "unreachable setup leaves the account unregistered and unpinned");
+    button("Security").click();
+    await until(() => heading("Security"), "return to security");
     button("Change").click();
     await until(() => heading("Lock after"), "lock after");
     await shot("lock-after");

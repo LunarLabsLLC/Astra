@@ -1,0 +1,40 @@
+import Foundation
+
+enum SyncMessages {
+    static let defaultServer = "https://sync.scala.gg/astra"
+
+    static func addressError(_ address: String) -> String? {
+        if address.utf8.count > 2048 { return "That server address is too long." }
+        if !address.hasPrefix("https://") { return "The server address must start with https://." }
+        if address.utf8.contains(where: { !(0x21...0x7e).contains($0) }) ||
+            address.contains(where: { "@?#\\".contains($0) }) {
+            return "Enter only the server address, without a username, query or fragment."
+        }
+        if URL(string: address, encodingInvalidCharacters: false)?.host?.isEmpty != false {
+            return "Enter a valid HTTPS server address."
+        }
+        return nil
+    }
+
+    static func failure(_ error: AstraError, server: String) -> String {
+        switch error {
+        case .SyncTransport: "Astra couldn’t reach \(host(server)). Check your connection and try again."
+        case .SyncHttp(status: 429): "Too many requests. Wait a few minutes and try again."
+        case .SyncHttp(status: 413): "The server could not accept the amount of data Astra sent."
+        case .SyncHeadMoved: "The sync data changed while Astra was checking it. Try again."
+        case .Unsupported: "This server isn’t compatible with this version of Astra."
+        case .PairingIncomplete: "Astra couldn’t finish sending the pairing data. The new device may already have been added."
+        default: "Astra couldn’t complete the sync request."
+        }
+    }
+
+    static func host(_ server: String) -> String {
+        URL(string: server)?.host ?? server
+    }
+
+    static func receipt(_ milliseconds: UInt64?) -> String {
+        guard let milliseconds else { return "Not synced yet" }
+        let date = Date(timeIntervalSince1970: Double(milliseconds) / 1000)
+        return "Last synced " + date.formatted(date: .abbreviated, time: .shortened)
+    }
+}

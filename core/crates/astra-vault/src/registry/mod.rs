@@ -699,7 +699,7 @@ impl Registry {
             } => {
                 if self.devices.contains_key(device)
                     || (*via == Via::Recovery && !self.is_local())
-                    || (*via == Via::Pairing && self.receipt_key.is_some())
+                    || (*via == Via::Pairing && self.receipt_key.is_some() && encryption.is_none())
                 {
                     return Err(VaultError::InvalidField);
                 }
@@ -2729,7 +2729,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_registry_refuses_recovery_and_pairing_enrolment() {
+    fn a_pinned_registry_allows_signed_pairing_but_refuses_recovery() {
         let keys = keys();
         let mut registry = genesis_with_recovery(&keys, LOCAL_SERVER);
         registry
@@ -2767,10 +2767,7 @@ mod tests {
             enrol(&registry, Via::Recovery).err(),
             Some(VaultError::InvalidField)
         );
-        assert_eq!(
-            enrol(&registry, Via::Pairing).err(),
-            Some(VaultError::InvalidField)
-        );
+        assert!(enrol(&registry, Via::Pairing).is_ok());
         assert!(enrol(&registry, Via::PasswordCredential).is_ok());
         let named = genesis_with_recovery(&keys, "https://sync.scala.gg");
         assert!(enrol(&named, Via::Pairing).is_ok());

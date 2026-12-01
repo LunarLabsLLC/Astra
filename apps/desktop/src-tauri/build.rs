@@ -40,6 +40,12 @@ const COMMANDS: &[&str] = &[
     "delete_folder",
     "version",
     "end_replacement",
+    "pairing_start",
+    "pairing_cancel",
+    "pairing_receive",
+    "sync_status",
+    "sync_now",
+    "turn_on_sync",
     "e2e_report",
 ];
 

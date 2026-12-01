@@ -80,6 +80,39 @@ class EndToEndTest {
     }
 
     @Test
+    fun pairingUsesTheForeignTransportOnlyAfterCodeConfirmation() {
+        val offer = pairingOffer("https://sync.example/astra")
+        val code = offer.verificationCode()
+        val qr = offer.qr()
+        assertTrue(qr.isNotEmpty())
+        qr.fill(0)
+        var requests = 0
+        val transport = object : SyncTransport {
+            override fun send(request: SyncRequest): SyncResponse {
+                requests++
+                assertEquals(SyncMethod.GET, request.method)
+                assertTrue(request.url.startsWith("https://sync.example/astra/v1/mailboxes/"))
+                assertTrue(request.body.isEmpty())
+                assertEquals(null, request.proof)
+                request.mailboxReadSecret!!.fill(0)
+                return SyncResponse(404u, byteArrayOf())
+            }
+        }
+
+        val destination = AstraStore(directory.resolve("paired.sqlite").toString())
+        val protection = NewProtection.Device(DeviceKey.Wrapping(SoftwareDeviceKey()))
+        assertFailsWith<AstraException.SyncIntegrity> {
+            pairingAccept(offer, "", transport, destination, protection)
+        }
+        assertEquals(0, requests)
+        assertFailsWith<AstraException.SyncHttp> {
+            pairingAccept(offer, code, transport, destination, protection)
+        }
+        assertFalse(destination.exists())
+        assertEquals(1, requests)
+    }
+
+    @Test
     fun createAddCodeLockAndUnlockWithAKotlinDeviceKey() {
         val key = SoftwareDeviceKey()
         val store = AstraStore(directory.resolve("vault.sqlite").toString())

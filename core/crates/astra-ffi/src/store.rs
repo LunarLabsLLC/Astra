@@ -1,3 +1,10 @@
+mod sync;
+
+pub use sync::{
+    PairingOffer, PairingScan, SyncMethod, SyncRequest, SyncResponse, SyncStatus, SyncTransport,
+    SyncTransportError, VaultSyncStatus, pairing_accept, pairing_offer,
+};
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -363,7 +370,7 @@ impl AstraStore {
             let extra = platform
                 .as_ref()
                 .map(|platform| platform as &dyn DeviceWrappingKey);
-            let (set, _) = with_credential(credential, |unlock| {
+            let (set, _) = with_credential(credential, |unlock| -> Result<_, VaultError> {
                 let (device_key, typed) = match &unlock {
                     Unlock::Device(key) => (Some(*key), None),
                     Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
@@ -1117,15 +1124,21 @@ fn summary(report: &RestoreReport) -> RestoreSummary {
     }
 }
 
-fn with_credential<T>(
+fn with_credential<T, E>(
     credential: Credential,
-    run: impl FnOnce(Unlock<'_>) -> Result<T, VaultError>,
-) -> Result<(T, Option<ProtectionLevel>), AstraError> {
+    run: impl FnOnce(Unlock<'_>) -> Result<T, E>,
+) -> Result<(T, Option<ProtectionLevel>), AstraError>
+where
+    AstraError: From<E>,
+{
     match credential {
         Credential::Device { key } => {
             let platform = PlatformKey::new(&key);
             let value =
-                run(Unlock::Device(&platform)).map_err(|error| device_error(&platform, error))?;
+                run(Unlock::Device(&platform)).map_err(|error| match platform.failure() {
+                    Some(reason) => AstraError::DeviceKey { reason },
+                    None => AstraError::from(error),
+                })?;
             Ok((value, Some(platform.protection_level())))
         }
         Credential::RecoveryKey { recovery_key } => {

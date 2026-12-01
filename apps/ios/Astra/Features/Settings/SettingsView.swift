@@ -24,6 +24,13 @@ struct SettingsView: View {
                         }
                     }
                     Card {
+                        NavigationLink { SyncView() } label: {
+                            ListRow(systemImage: model.syncStopped ? "exclamationmark.triangle" : "arrow.triangle.2.circlepath",
+                                    title: "Sync", detail: model.syncSummary, tint: model.syncStopped ? Palette.danger : Palette.textPrimary)
+                        }
+                        .accessibilityIdentifier("settings-sync")
+                    }
+                    Card {
                         NavigationLink { AppSettingsView() } label: {
                             ListRow(systemImage: "slider.horizontal.3", title: "App settings", detail: "Appearance, language, about")
                         }

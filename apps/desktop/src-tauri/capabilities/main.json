@@ -44,6 +44,12 @@
     "allow-rename-folder",
     "allow-delete-folder",
     "allow-version",
-    "allow-end-replacement"
+    "allow-end-replacement",
+    "allow-pairing-start",
+    "allow-pairing-cancel",
+    "allow-pairing-receive",
+    "allow-sync-status",
+    "allow-sync-now",
+    "allow-turn-on-sync"
   ]
 }

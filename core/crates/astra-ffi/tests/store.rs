@@ -2465,3 +2465,636 @@ fn a_missing_anchor_is_recreated_and_reported_when_sync_is_off() {
     assert_eq!(store.anchor_warning().unwrap(), None);
     assert_eq!(anchor.stamps.lock().unwrap().len(), 1);
 }
+
+const SYNC_SERVER: &str = "https://sync.example/astra";
+
+struct SyncCallback<F>(F);
+
+impl<F> astra_ffi::SyncTransport for SyncCallback<F>
+where
+    F: Fn(astra_ffi::SyncRequest) -> Result<astra_ffi::SyncResponse, astra_ffi::SyncTransportError>
+        + Send
+        + Sync,
+{
+    fn send(
+        &self,
+        request: astra_ffi::SyncRequest,
+    ) -> Result<astra_ffi::SyncResponse, astra_ffi::SyncTransportError> {
+        (self.0)(request)
+    }
+}
+
+#[test]
+fn sync_pins_once_and_rejects_unsigned_registration() {
+    use astra_ffi::{SyncMethod, SyncRequest, SyncResponse, SyncTransport, SyncTransportError};
+    use astra_sync::{AccountCreateRequest, ServerInfo, ServerLimits, SignupMode};
+
+    let dir = TempDir::new();
+    let store = dir.store("sync.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Software));
+    create(&store, new_device(&key));
+    let status = store.sync_status().unwrap();
+    assert_eq!(status.server_url, None);
+    assert!(!status.registered);
+    assert_eq!(status.vaults[0].last_synced_ms, None);
+    let receipt_key = astra_crypto::SigningKey::generate()
+        .unwrap()
+        .verifying_key();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
+        assert!(request.proof.is_none());
+        assert!(request.mailbox_read_secret.is_none());
+        seen.lock().unwrap().push(request.url.clone());
+        match request.method {
+            SyncMethod::Get => {
+                assert_eq!(request.url, format!("{SYNC_SERVER}/v1/info"));
+                assert!(request.body.is_empty());
+                Ok(SyncResponse {
+                    status: 200,
+                    body: ServerInfo {
+                        versions: vec![1],
+                        signup_mode: SignupMode::Invite,
+                        connect_url: None,
+                        receipt_key,
+                        limits: ServerLimits::default(),
+                    }
+                    .to_cbor()
+                    .unwrap(),
+                })
+            }
+            SyncMethod::Post => {
+                assert_eq!(request.url, format!("{SYNC_SERVER}/v1/accounts"));
+                let account = AccountCreateRequest::from_cbor(&request.body).unwrap();
+                assert_eq!(account.invite, Some(vec![42]));
+                assert!(!account.entries.is_empty());
+                Ok::<_, SyncTransportError>(SyncResponse {
+                    status: 201,
+                    body: vec![0],
+                })
+            }
+        }
+    }));
+    for _ in 0..2 {
+        assert_eq!(
+            store.turn_on_sync(
+                SYNC_SERVER.to_owned(),
+                Some(vec![42].into()),
+                transport.clone()
+            ),
+            Err(AstraError::InvalidData)
+        );
+    }
+    let status = store.sync_status().unwrap();
+    assert_eq!(status.server_url, None);
+    assert!(!status.registered);
+    assert_eq!(status.vaults[0].last_synced_ms, None);
+    assert_eq!(
+        &*requests.lock().unwrap(),
+        &[
+            format!("{SYNC_SERVER}/v1/info"),
+            format!("{SYNC_SERVER}/v1/accounts"),
+            format!("{SYNC_SERVER}/v1/info"),
+            format!("{SYNC_SERVER}/v1/accounts"),
+        ]
+    );
+}
+
+#[test]
+fn sync_verification_failures_map_to_sync_integrity_and_keep_wrong_credential_distinct() {
+    use astra_crypto::{CryptoError, SigningKey, SymmetricKey, sha256};
+    use astra_ffi::{SyncMethod, SyncRequest, SyncResponse, SyncTransport, SyncTransportError};
+    use astra_sync::{
+        AccountCreateRequest, AccountCreateResponse, ServerInfo, ServerLimits, ServerReceipt,
+        SignupMode, SyncError, WIRE_VERSION,
+    };
+    use astra_vault::{EnvelopeError, Unlock, VaultError, VaultStore};
+
+    for error in [
+        SyncError::Vault(VaultError::Tampered),
+        SyncError::Vault(VaultError::UnknownSigner),
+        SyncError::Vault(VaultError::Downgrade),
+        SyncError::Vault(VaultError::RetirementBelowPin),
+        SyncError::Vault(VaultError::InvalidField),
+        SyncError::Vault(VaultError::Crypto(CryptoError::Decrypt)),
+        SyncError::Vault(VaultError::Crypto(CryptoError::Signature)),
+        SyncError::Vault(VaultError::Envelope(EnvelopeError::Crypto(
+            CryptoError::Decrypt,
+        ))),
+        SyncError::Crypto(CryptoError::Decrypt),
+        SyncError::Crypto(CryptoError::Signature),
+    ] {
+        assert_eq!(AstraError::from(error), AstraError::SyncIntegrity);
+    }
+    assert_eq!(
+        AstraError::from(SyncError::WrongCredential),
+        AstraError::WrongCredential
+    );
+    assert_eq!(
+        AstraError::from(SyncError::InvalidField),
+        AstraError::InvalidInput
+    );
+
+    let dir = TempDir::new();
+    let store = dir.store("forged-receipt.sqlite");
+    create(
+        &store,
+        NewProtection::Password {
+            password: SecretBytes::from(b"correct horse battery".to_vec()),
+            profile: PasswordProfile::Constrained,
+        },
+    );
+    let raw = VaultStore::unlock(
+        &dir.0.join("forged-receipt.sqlite"),
+        Unlock::Password(b"correct horse battery"),
+    )
+    .unwrap();
+    let local = raw.sync_state().unwrap();
+    let account_id = local.account();
+    let device_id = local.device();
+    drop(raw);
+
+    let advertised = SigningKey::from_seed(SymmetricKey::from_bytes([0x61; 32]));
+    let forged = SigningKey::from_seed(SymmetricKey::from_bytes([0x62; 32]));
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
+        match request.method {
+            SyncMethod::Get => Ok::<_, SyncTransportError>(SyncResponse {
+                status: 200,
+                body: ServerInfo {
+                    versions: vec![WIRE_VERSION],
+                    signup_mode: SignupMode::Invite,
+                    connect_url: None,
+                    receipt_key: advertised.verifying_key(),
+                    limits: ServerLimits::default(),
+                }
+                .to_cbor()
+                .unwrap(),
+            }),
+            SyncMethod::Post => {
+                let account = AccountCreateRequest::from_cbor(&request.body).unwrap();
+                let head = (
+                    (account.entries.len() - 1) as u64,
+                    sha256(account.entries.last().unwrap()),
+                );
+                let receipt = ServerReceipt::sign(
+                    &forged,
+                    SYNC_SERVER,
+                    account_id,
+                    device_id,
+                    [0x11; 16],
+                    1_700_000_000_000,
+                    head,
+                    Vec::new(),
+                )
+                .unwrap();
+                Ok(SyncResponse {
+                    status: 201,
+                    body: AccountCreateResponse {
+                        receipt: receipt.to_cbor(),
+                    }
+                    .to_cbor()
+                    .unwrap(),
+                })
+            }
+        }
+    }));
+    assert_eq!(
+        store.turn_on_sync(SYNC_SERVER.to_owned(), Some(vec![7].into()), transport),
+        Err(AstraError::SyncIntegrity)
+    );
+    let status = store.sync_status().unwrap();
+    assert_eq!(status.server_url, None);
+    assert!(!status.registered);
+}
+
+#[test]
+fn pairing_confirm_preserves_scan_after_wrong_credential() {
+    use astra_crypto::{SigningKey, SymmetricKey};
+    use astra_ffi::{
+        SyncMethod, SyncRequest, SyncResponse, SyncTransport, SyncTransportError, pairing_offer,
+    };
+    use astra_sync::{
+        AccountCreateRequest, AccountCreateResponse, CommitWriteResponse, HeadsResponse,
+        RequestProof, ServerInfo, ServerLimits, ServerReceipt, SignupMode, WIRE_VERSION,
+    };
+    use astra_vault::{Unlock, VaultStore};
+
+    let dir = TempDir::new();
+    let store = dir.store("pairing-retry.sqlite");
+    create(
+        &store,
+        NewProtection::Password {
+            password: SecretBytes::from(b"correct horse battery".to_vec()),
+            profile: PasswordProfile::Constrained,
+        },
+    );
+    let server_key = SigningKey::from_seed(SymmetricKey::from_bytes([0x63; 32]));
+    let raw = VaultStore::unlock(
+        &dir.0.join("pairing-retry.sqlite"),
+        Unlock::Password(b"correct horse battery"),
+    )
+    .unwrap();
+    let staged = raw
+        .prepare_server_pin(SYNC_SERVER, server_key.verifying_key())
+        .unwrap();
+    let account_id = staged.account();
+    let device_id = staged.device();
+    let head = staged.registry_head();
+    let vault_id = staged.vault_ids().next().unwrap();
+    let (vault_seq, vault_hash, vault_counter) = staged.vault_head(vault_id).unwrap();
+    drop(raw);
+
+    let pushed = Arc::new(Mutex::new(false));
+    let pushed_cb = pushed.clone();
+    let seen_registry_append = Arc::new(Mutex::new(0usize));
+    let seen_cb = seen_registry_append.clone();
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
+        if request.url.ends_with("/v1/info") {
+            return Ok::<_, SyncTransportError>(SyncResponse {
+                status: 200,
+                body: ServerInfo {
+                    versions: vec![WIRE_VERSION],
+                    signup_mode: SignupMode::Open,
+                    connect_url: None,
+                    receipt_key: server_key.verifying_key(),
+                    limits: ServerLimits::default(),
+                }
+                .to_cbor()
+                .unwrap(),
+            });
+        }
+        if request.url.ends_with("/v1/accounts") {
+            let account = AccountCreateRequest::from_cbor(&request.body).unwrap();
+            assert_eq!(account.entries.len() as u64, head.0 + 1);
+            let receipt = ServerReceipt::sign(
+                &server_key,
+                SYNC_SERVER,
+                account_id,
+                device_id,
+                [0x21; 16],
+                1_700_000_000_000,
+                head,
+                Vec::new(),
+            )
+            .unwrap();
+            return Ok(SyncResponse {
+                status: 201,
+                body: AccountCreateResponse {
+                    receipt: receipt.to_cbor(),
+                }
+                .to_cbor()
+                .unwrap(),
+            });
+        }
+        let proof = RequestProof::from_header(request.proof.as_deref().unwrap()).unwrap();
+        let current_vaults = || {
+            if *pushed_cb.lock().unwrap() {
+                vec![astra_vault::ReceiptVault {
+                    vault: vault_id,
+                    seq: vault_seq,
+                    hash: vault_hash,
+                    counter: vault_counter,
+                }]
+            } else {
+                Vec::new()
+            }
+        };
+        if request.url.ends_with("/v1/heads") {
+            let vaults = current_vaults();
+            let receipt = ServerReceipt::sign(
+                &server_key,
+                SYNC_SERVER,
+                account_id,
+                device_id,
+                *proof.jti(),
+                1_700_000_001_000,
+                head,
+                vaults.clone(),
+            )
+            .unwrap();
+            return Ok(SyncResponse {
+                status: 200,
+                body: HeadsResponse {
+                    registry: astra_sync::HeadRef {
+                        seq: head.0,
+                        hash: head.1,
+                    },
+                    vaults: vaults
+                        .into_iter()
+                        .map(|v| astra_sync::VaultHead {
+                            vault: v.vault,
+                            seq: v.seq,
+                            hash: v.hash,
+                            counter: v.counter,
+                        })
+                        .collect(),
+                    receipt: receipt.to_cbor(),
+                }
+                .to_cbor()
+                .unwrap(),
+            });
+        }
+        if request.url.contains("/v1/vaults/") && request.url.ends_with("/commits") {
+            *pushed_cb.lock().unwrap() = true;
+            let vaults = current_vaults();
+            let receipt = ServerReceipt::sign(
+                &server_key,
+                SYNC_SERVER,
+                account_id,
+                device_id,
+                *proof.jti(),
+                1_700_000_000_500,
+                head,
+                vaults,
+            )
+            .unwrap();
+            return Ok(SyncResponse {
+                status: 200,
+                body: CommitWriteResponse {
+                    receipt: receipt.to_cbor(),
+                }
+                .to_cbor()
+                .unwrap(),
+            });
+        }
+        if request.url.ends_with("/v1/registry") && matches!(request.method, SyncMethod::Post) {
+            *seen_cb.lock().unwrap() += 1;
+            return Err(SyncTransportError::Failed);
+        }
+        panic!("unexpected request: {}", request.url);
+    }));
+    store
+        .turn_on_sync(SYNC_SERVER.to_owned(), None, transport.clone())
+        .unwrap();
+    assert!(store.sync_status().unwrap().registered);
+
+    let offer = pairing_offer(SYNC_SERVER.to_owned()).unwrap();
+    let scan = store.pairing_scan(offer.qr().unwrap()).unwrap();
+    let code = scan.verification_code();
+    assert_eq!(
+        store.pairing_confirm(
+            scan.clone(),
+            code.clone(),
+            Credential::Password {
+                password: SecretBytes::from(b"wrong password guess!!".to_vec()),
+            },
+            transport.clone(),
+        ),
+        Err(AstraError::WrongCredential)
+    );
+    assert_eq!(*seen_registry_append.lock().unwrap(), 0);
+    assert_eq!(
+        store.pairing_confirm(
+            scan,
+            code,
+            Credential::Password {
+                password: SecretBytes::from(b"correct horse battery".to_vec()),
+            },
+            transport,
+        ),
+        Err(AstraError::PairingIncomplete)
+    );
+    assert_eq!(*seen_registry_append.lock().unwrap(), 1);
+}
+
+#[test]
+fn pairing_checks_confirmation_before_sending_the_mailbox_secret() {
+    use astra_ffi::{
+        SyncMethod, SyncRequest, SyncResponse, SyncTransport, pairing_accept, pairing_offer,
+    };
+
+    let offer = pairing_offer(SYNC_SERVER.to_owned()).unwrap();
+    let code = offer.verification_code().unwrap();
+    let calls = Arc::new(Mutex::new(0));
+    let seen = calls.clone();
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
+        let mut calls = seen.lock().unwrap();
+        *calls += 1;
+        assert!(matches!(request.method, SyncMethod::Get));
+        assert!(
+            request
+                .url
+                .starts_with(&format!("{SYNC_SERVER}/v1/mailboxes/"))
+        );
+        assert!(request.body.is_empty());
+        assert!(request.proof.is_none());
+        assert!(request.mailbox_read_secret.is_some());
+        if *calls < 3 {
+            Ok(SyncResponse {
+                status: 404,
+                body: Vec::new(),
+            })
+        } else {
+            Ok(SyncResponse {
+                status: 200,
+                body: vec![0],
+            })
+        }
+    }));
+    let directory = TempDir::new();
+    let destination = directory.store("paired.sqlite");
+    let accept = |offer, code, transport| {
+        pairing_accept(
+            offer,
+            code,
+            transport,
+            destination.clone(),
+            NewProtection::Password {
+                password: SecretBytes::from(b"correct horse battery".to_vec()),
+                profile: PasswordProfile::Constrained,
+            },
+        )
+    };
+    assert_eq!(
+        accept(offer.clone(), String::new(), transport.clone()),
+        Err(AstraError::SyncIntegrity)
+    );
+    assert_eq!(*calls.lock().unwrap(), 0);
+    for _ in 0..2 {
+        assert_eq!(
+            accept(offer.clone(), code.clone(), transport.clone()),
+            Err(AstraError::SyncHttp { status: 404 })
+        );
+    }
+    assert_eq!(*calls.lock().unwrap(), 2);
+    assert!(offer.qr().is_ok());
+    assert_eq!(
+        accept(offer.clone(), code.clone(), transport.clone()),
+        Err(AstraError::InvalidData)
+    );
+    assert!(matches!(offer.qr(), Err(AstraError::PairingUsed)));
+    assert_eq!(accept(offer, code, transport), Err(AstraError::PairingUsed));
+    assert_eq!(*calls.lock().unwrap(), 3);
+}
+
+#[test]
+#[ignore = "run through the Scala Cloud PostgreSQL integration suite"]
+fn pairs_edited_vault_through_scala_cloud() {
+    use astra_ffi::{
+        SyncMethod, SyncRequest, SyncResponse, SyncTransport, pairing_accept, pairing_offer,
+    };
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let endpoint = std::env::var("ASTRA_TEST_SYNC_ENDPOINT").unwrap();
+    let server = "https://sync.example.test/astra";
+    assert!(endpoint.starts_with("http://127.0.0.1:"));
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
+        let path = request.url.strip_prefix(server).unwrap();
+        let mut curl = Command::new("curl");
+        curl.args([
+            "--silent",
+            "--max-time",
+            "10",
+            "--write-out",
+            "%{http_code}",
+        ]);
+        if let Some(proof) = request.proof {
+            curl.args(["--header", &format!("Astra-Proof: {proof}")]);
+        }
+        if let Some(secret) = request.mailbox_read_secret {
+            let buffer = <SecretBytes as uniffi::Lower<astra_ffi::UniFfiTag>>::lower(secret);
+            let bytes = zeroize::Zeroizing::new(
+                <Vec<u8> as uniffi::Lift<astra_ffi::UniFfiTag>>::try_lift(buffer).unwrap(),
+            );
+            let secret = data_encoding::BASE64URL_NOPAD.encode(&bytes);
+            curl.args(["--header", &format!("Authorization: Bearer {secret}")]);
+        }
+        if matches!(request.method, SyncMethod::Post) {
+            curl.args([
+                "--header",
+                "Content-Type: application/cbor",
+                "--data-binary",
+                "@-",
+            ]);
+        }
+        let mut process = curl
+            .arg(format!("{endpoint}/astra{path}"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        process
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&request.body)
+            .unwrap();
+        let output = process.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let mut body = output.stdout;
+        let status = body.split_off(body.len() - 3);
+        let status = std::str::from_utf8(&status).unwrap().parse().unwrap();
+        Ok(SyncResponse { status, body })
+    }));
+
+    let directory = TempDir::new();
+    let sender = directory.store("sender.sqlite");
+    let receiver = directory.store("receiver.sqlite");
+    let protection = || NewProtection::Password {
+        password: SecretBytes::from(b"correct horse battery".to_vec()),
+        profile: PasswordProfile::Constrained,
+    };
+    let recovery = create(&sender, protection());
+    let vault = sender.vaults().unwrap()[0].id.clone();
+    let AddResult::Added { entry_id } = sender
+        .add_from_uri(
+            vault.clone(),
+            b"otpauth://hotp/Moved?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0"
+                .to_vec()
+                .into(),
+            false,
+        )
+        .unwrap()
+    else {
+        panic!("synthetic entry was not added");
+    };
+    sender
+        .rename_vault(vault.clone(), "Initially uploaded".to_owned())
+        .unwrap();
+    let new_password = || SecretBytes::from(b"replacement horse battery".to_vec());
+    sender
+        .set_master_password(
+            password_credential(),
+            new_password(),
+            PasswordProfile::Constrained,
+            true,
+            Some(recovery.grouped().into_bytes().into()),
+            None,
+        )
+        .unwrap();
+    let sender_credential = || Credential::Password {
+        password: new_password(),
+    };
+    sender
+        .turn_on_sync(server.to_owned(), None, transport.clone())
+        .unwrap();
+
+    let offer = pairing_offer(server.to_owned()).unwrap();
+    let scan = sender.pairing_scan(offer.qr().unwrap()).unwrap();
+    let code = scan.verification_code();
+    sender
+        .pairing_confirm(scan, code.clone(), sender_credential(), transport.clone())
+        .unwrap();
+    sender
+        .rename_vault(vault.clone(), "Advanced after pairing".to_owned())
+        .unwrap();
+    sender.sync_now(transport.clone()).unwrap();
+    let another = pairing_offer(server.to_owned()).unwrap();
+    let scan = sender.pairing_scan(another.qr().unwrap()).unwrap();
+    let another_code = scan.verification_code();
+    sender
+        .pairing_confirm(
+            scan,
+            another_code.clone(),
+            sender_credential(),
+            transport.clone(),
+        )
+        .unwrap();
+
+    pairing_accept(
+        offer,
+        code,
+        transport.clone(),
+        receiver.clone(),
+        protection(),
+    )
+    .unwrap();
+    receiver.lock();
+    receiver.unlock(password_credential()).unwrap();
+    assert_eq!(receiver.vaults().unwrap()[0].name, "Advanced after pairing");
+    assert_eq!(receiver.entries(vault.clone()).unwrap()[0].id, entry_id);
+    assert_eq!(
+        receiver.current_code(vault, entry_id).unwrap().code,
+        "755224"
+    );
+    assert!(receiver.sync_status().unwrap().registered);
+    receiver.sync_now(transport.clone()).unwrap();
+
+    struct UnwritableAnchor;
+
+    impl FreshnessAnchor for UnwritableAnchor {
+        fn anchor_read(&self, _: String) -> Result<Option<AnchorPoint>, AnchorError> {
+            Ok(None)
+        }
+
+        fn anchor_write(&self, _: String, _: u64, _: Vec<u8>) -> Result<(), AnchorError> {
+            Err(AnchorError::Failed)
+        }
+    }
+
+    let failed = directory.store("failed.sqlite");
+    failed.bind_anchor(Arc::new(UnwritableAnchor)).unwrap();
+    assert_eq!(
+        pairing_accept(
+            another,
+            another_code,
+            transport,
+            failed.clone(),
+            protection()
+        ),
+        Err(AstraError::Storage),
+    );
+    assert!(!failed.exists());
+    assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 2);
+}

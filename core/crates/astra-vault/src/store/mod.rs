@@ -5,6 +5,9 @@ mod device;
 mod identity;
 mod recovery;
 mod rotation;
+mod sync;
+
+pub use sync::{SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState};
 
 use anchor::AnchorHandle;
 pub use anchor::{AnchorStamp, AnchorWarning, FreshnessAnchor};
@@ -65,7 +68,8 @@ const PASSWORD_IDENTITY_SLOT: &str = "password-identity";
 const PENDING_EPOCH_SLOT: &str = "pending-epoch";
 const PENDING_REVOKE_SLOT: &str = "pending-revoke";
 const ROTATION_BLOBS_SLOT: &str = "rotation-blobs";
-const BOUND_SLOTS: [&str; 12] = [
+const SYNC_SLOT: &str = "sync-checkpoint";
+const BOUND_SLOTS: [&str; 13] = [
     DEVICE_SLOT,
     PASSWORD_SLOT,
     PASSWORD_IDENTITY_SLOT,
@@ -78,6 +82,7 @@ const BOUND_SLOTS: [&str; 12] = [
     PENDING_EPOCH_SLOT,
     PENDING_REVOKE_SLOT,
     ROTATION_BLOBS_SLOT,
+    SYNC_SLOT,
 ];
 const PERSONAL_NAME: &str = "Personal";
 const ENROLMENT_WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
@@ -128,6 +133,40 @@ pub(crate) struct VaultState {
     pub(crate) folders: BTreeMap<ItemId, Sealed<Folder>>,
     pub(crate) entries: BTreeMap<ItemId, Sealed<Entry>>,
     tombstones: BTreeMap<ItemId, u64>,
+}
+
+impl VaultState {
+    fn open_record(&mut self, row: &db::RecordRow) -> Result<(), VaultError> {
+        let (key, plaintext) = db::open_record(row, &self.key, self.head.header().min_suite)?;
+        let kid = *row.envelope.kid();
+        match record_kind(plaintext.as_bytes())? {
+            RecordKind::Entry => {
+                let value = Entry::from_cbor(plaintext.as_bytes())?;
+                self.entries.insert(
+                    row.item,
+                    Sealed {
+                        value,
+                        version: row.version,
+                        key,
+                        kid,
+                    },
+                );
+            }
+            RecordKind::Folder => {
+                let value = Folder::from_cbor(plaintext.as_bytes())?;
+                self.folders.insert(
+                    row.item,
+                    Sealed {
+                        value,
+                        version: row.version,
+                        key,
+                        kid,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(crate) enum Change {
@@ -850,35 +889,7 @@ impl VaultStore {
                 .vaults
                 .get_mut(&row.vault)
                 .ok_or(VaultError::NotFound)?;
-            let (key, plaintext) =
-                db::open_record(&row, &state.key, state.head.header().min_suite)?;
-            let kid = *row.envelope.kid();
-            match record_kind(plaintext.as_bytes())? {
-                RecordKind::Entry => {
-                    let value = Entry::from_cbor(plaintext.as_bytes())?;
-                    state.entries.insert(
-                        row.item,
-                        Sealed {
-                            value,
-                            version: row.version,
-                            key,
-                            kid,
-                        },
-                    );
-                }
-                RecordKind::Folder => {
-                    let value = Folder::from_cbor(plaintext.as_bytes())?;
-                    state.folders.insert(
-                        row.item,
-                        Sealed {
-                            value,
-                            version: row.version,
-                            key,
-                            kid,
-                        },
-                    );
-                }
-            }
+            state.open_record(&row)?;
         }
         for (vault, item, version) in db::tombstones(&self.connection)? {
             self.vaults
@@ -4058,7 +4069,7 @@ mod tests {
         VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
     }
 
-    fn paired_device(store: &mut VaultStore) -> (DeviceId, SigningKey) {
+    pub(super) fn paired_device(store: &mut VaultStore) -> (DeviceId, SigningKey) {
         let device = DeviceId(crate::envelope::random_id().unwrap());
         let key = SigningKey::generate().unwrap();
         let mut registry = store.registry.clone();
