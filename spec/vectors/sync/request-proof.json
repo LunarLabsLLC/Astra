@@ -1,0 +1,282 @@
+{
+  "cases": [
+    {
+      "account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "ath_hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "body_cbor_hex": "a8617601636174685820e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8556368746d6347455463687475782f68747470733a2f2f73796e632e7363616c612e67672f61737472612f76312f72656769737472793f61667465723d35636961741a6553f100636a74695051515151515151515151515151515151666465766963655044444444444444444444444444444444676163636f756e74500a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "device_hex": "44444444444444444444444444444444",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.ZBU7HBNz-a5dipi6Hj5FTjDyD0ceQHr1gRwM1fCq8WeLPFAbigGdfQIm3ImTVkswydwj0o9FPcXUfO3AfnPUBg",
+      "htm": "GET",
+      "htu": "https://sync.scala.gg/astra/v1/registry?after=5",
+      "iat": 1700000000,
+      "jti_hex": "51515151515151515151515151515151",
+      "name": "GET registry with query string",
+      "now": 1700000000,
+      "request_body_hex": "",
+      "signature_hex": "64153b1c1373f9ae5d8a98ba1e3e454e30f20f471e407af5811c0cd5f0aaf1678b3c501b8a019d7d0226dc8993564b30c9dc23d28f453dc5d47cedc07e73d406",
+      "v": 1
+    },
+    {
+      "account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "ath_hex": "1a192210cda38666a0d04cb15e6afd2b27bc097c1bc872240329e11bbfb4c1cb",
+      "body_cbor_hex": "a86176016361746858201a192210cda38666a0d04cb15e6afd2b27bc097c1bc872240329e11bbfb4c1cb6368746d64504f535463687475784e68747470733a2f2f73796e632e7363616c612e67672f61737472612f76312f7661756c74732f61306130613061306130613061306130613061306130613061306130613061302f636f6d6d697473636961741a6553f100636a74695052525252525252525252525252525252666465766963655044444444444444444444444444444444676163636f756e74500a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "device_hex": "44444444444444444444444444444444",
+      "header": "qGF2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXhOaHR0cHM6Ly9zeW5jLnNjYWxhLmdnL2FzdHJhL3YxL3ZhdWx0cy9hMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMC9jb21taXRzY2lhdBplU_EAY2p0aVBSUlJSUlJSUlJSUlJSUlJSZmRldmljZVBEREREREREREREREREREREZ2FjY291bnRQCgoKCgoKCgoKCgoKCgoKCg.3Jx-IFOP_H3h11X_a7PgSUcLR_6TXiO51LFl0dPVrm9arN8w8E8VZB_tsezxDB0mYP31bxfaIl7vfkPll8BVCw",
+      "htm": "POST",
+      "htu": "https://sync.scala.gg/astra/v1/vaults/a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0/commits",
+      "iat": 1700000000,
+      "jti_hex": "52525252525252525252525252525252",
+      "name": "POST commit with CBOR body at +60s window edge",
+      "now": 1700000060,
+      "request_body_hex": "a1617601",
+      "signature_hex": "dc9c7e20538ffc7de1d755ff6bb3e049470b47fe935e23b9d4b165d1d3d5ae6f5aacdf30f04f15641fedb1ecf10c1d2660fdf56f17da225eef7e43e597c0550b",
+      "v": 1
+    },
+    {
+      "account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "ath_hex": "5f78c33274e43fa9de5659265c1d917e25c03722dcb0b8d27db8d5feaa813953",
+      "body_cbor_hex": "a86176016361746858205f78c33274e43fa9de5659265c1d917e25c03722dcb0b8d27db8d5feaa8139536368746d6350555463687475787668747470733a2f2f5b323030313a6462383a3a315d3a383434332f61737472612f76312f7661756c74732f61306130613061306130613061306130613061306130613061306130613061302f75706c6f6164732f31323132313231323132313231323132313231323132313231323132313231322f30636961741a6553f164636a74695053535353535353535353535353535353666465766963655044444444444444444444444444444444676163636f756e74500a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "device_hex": "44444444444444444444444444444444",
+      "header": "qGF2AWNhdGhYIF94wzJ05D-p3lZZJlwdkX4lwDci3LC40n241f6qgTlTY2h0bWNQVVRjaHR1eHZodHRwczovL1syMDAxOmRiODo6MV06ODQ0My9hc3RyYS92MS92YXVsdHMvYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTAvdXBsb2Fkcy8xMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMi8wY2lhdBplU_FkY2p0aVBTU1NTU1NTU1NTU1NTU1NTZmRldmljZVBEREREREREREREREREREREZ2FjY291bnRQCgoKCgoKCgoKCgoKCgoKCg.4PxNVESMpCZU4s2gpEWiNK5y9VxlmRaMnXoxUZQeV9wL-R8JaqunfaGfnzirmpQb6C0vhv3x4Wb2dipOFrV0BA",
+      "htm": "PUT",
+      "htu": "https://[2001:db8::1]:8443/astra/v1/vaults/a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0/uploads/12121212121212121212121212121212/0",
+      "iat": 1700000100,
+      "jti_hex": "53535353535353535353535353535353",
+      "name": "PUT staged chunk to IPv6 host at -60s window edge",
+      "now": 1700000040,
+      "request_body_hex": "deadbeef",
+      "signature_hex": "e0fc4d54448ca42654e2cda0a445a234ae72f55c6599168c9d7a3151941e57dc0bf91f096aaba77da19f9f38ab9a941be82d2f86fdf1e166f6762a4e16b57404",
+      "v": 1
+    },
+    {
+      "account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "ath_hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "body_cbor_hex": "a8617601636174685820e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8556368746d6644454c45544563687475782668747470733a2f2f73796e632e7363616c612e67672f61737472612f76312f6163636f756e74636961741a6553f1c8636a74695054545454545454545454545454545454666465766963655044444444444444444444444444444444676163636f756e74500a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "device_hex": "44444444444444444444444444444444",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWZERUxFVEVjaHR1eCZodHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvYWNjb3VudGNpYXQaZVPxyGNqdGlQVFRUVFRUVFRUVFRUVFRUVGZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.mwLtnzACHJ9aY4SOEsj0c_ryMFnPxLam8oaq-7OPk4LjOPTgc8X7PBsYZNC05Ix3Qi-0s_Zs8MgfuT7_O8UPDg",
+      "htm": "DELETE",
+      "htu": "https://sync.scala.gg/astra/v1/account",
+      "iat": 1700000200,
+      "jti_hex": "54545454545454545454545454545454",
+      "name": "DELETE account with empty body",
+      "now": 1700000200,
+      "request_body_hex": "",
+      "signature_hex": "9b02ed9f30021c9f5a63848e12c8f473faf23059cfc4b6a6f286aafbb38f9382e338f4e073c5fb3c1b1864d0b4e48c77422fb4b3f66cf0c81fb93eff3bc50f0e",
+      "v": 1
+    }
+  ],
+  "clock_window_secs": 60,
+  "confirmed_by": "Generated by astra-sync and independently checked by spec/tools/check_vectors.py and spec/tools/check_signatures.py",
+  "description": "Astra-Proof device request proof vectors (ADR 0003 A507-A515, Scala-Cloud ADR 0003 section 5): GET/POST/PUT/DELETE headers with query strings and body hashes, +/-60s clock window edges, and negative cases.",
+  "failures": [
+    {
+      "error": "malformed",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo",
+      "name": "missing dot separator",
+      "stage": "parse"
+    },
+    {
+      "error": "malformed",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.ZBU7HBNz-a5dipi6Hj5FTjDyD0ceQHr1gRwM1fCq8WeLPFAbigGdfQIm3ImTVkswydwj0o9FPcXUfO3AfnPUBg.extra",
+      "name": "extra dot separator",
+      "stage": "parse"
+    },
+    {
+      "error": "malformed",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.ZBU7HBNz-a5dipi6Hj5FTjDyD0ceQHr1gRwM1fCq8WeLPFAbigGdfQIm3ImTVkswydwj0o9FPcXUfO3AfnPUBg==",
+      "name": "padded base64url signature",
+      "stage": "parse"
+    },
+    {
+      "error": "malformed",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.ZBU7HBNz-a5dipi6Hj5FTjDyD0ceQHr1gRwM1fCq8WeLPFAbigGdfQIm3ImTVkswydwj0o9FPcXUfO3AfnPUBh",
+      "name": "non-canonical trailing base64url bits",
+      "stage": "parse"
+    },
+    {
+      "error": "malformed",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.ZBU7HBNz-a5dipi6Hj5FTjDyD0ceQHr1gRwM1fCq8WeLPFAbigGdfQIm3ImTVkswydwj0o9FPcXUfO3AfnPU",
+      "name": "truncated signature (63 bytes)",
+      "stage": "parse"
+    },
+    {
+      "error": "non_canonical",
+      "header": "qGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgpmZGV2aWNlUERERERERERERERERERERERhdgFjYXRoWCDjsMRCmPwcFJr79MiZb7kkJ65B5GSbk0yklZkbeFK4VWNodG1jR0VUY2h0dXgvaHR0cHM6Ly9zeW5jLnNjYWxhLmdnL2FzdHJhL3YxL3JlZ2lzdHJ5P2FmdGVyPTVjaWF0GmVT8QBjanRpUFFRUVFRUVFRUVFRUVFRUVE.FEr3cZrZDqiIgqzZYf0KJGW3KBfP3uwkYNn3oKSfK6rOoDhxaNdShvhGfHiH3REtinQRLbWAFBqYipADj_QTDA",
+      "name": "non-canonical CBOR body (unsorted map keys)",
+      "stage": "parse"
+    },
+    {
+      "error": "non_canonical",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgoA.QKhg9VCVX2seXRiVHIzyyjKS5cFYY-QMLiis6FSr65lvimZ_ftFs_-Frd4Fs_DlWTCYI238SjTNfK9J6bAOWAQ",
+      "name": "non-canonical CBOR body (trailing byte)",
+      "stage": "parse"
+    },
+    {
+      "error": "unsupported_version",
+      "header": "qGF2AmNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.NdaYSA1FHDw1CFIs4XQD9itRAwNavhc7ZmsjCn66vNeRyxravtK9O18X3BtSEjix8WUHPyo1HBb3R_VWpPPSBg",
+      "name": "unsupported proof version (v = 2)",
+      "stage": "parse"
+    },
+    {
+      "error": "invalid_field",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWVQQVRDSGNodHV4L2h0dHBzOi8vc3luYy5zY2FsYS5nZy9hc3RyYS92MS9yZWdpc3RyeT9hZnRlcj01Y2lhdBplU_EAY2p0aVBRUVFRUVFRUVFRUVFRUVFRZmRldmljZVBEREREREREREREREREREREZ2FjY291bnRQCgoKCgoKCgoKCgoKCgoKCg.xl3j-Owq03Gd5jD9PhOjKITYj8DSyDe8kkbmWNceZ5FgWp_A5WMvhGwdKiFhY3qFQr6h5o1zb42U2vQ1yUM6AA",
+      "name": "unsupported HTTP method (PATCH)",
+      "stage": "parse"
+    },
+    {
+      "error": "invalid_field",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eCZodHRwOi8vc3luYy5zY2FsYS5nZy9hc3RyYS92MS9yZWdpc3RyeWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.d3wAEjzQwQAZH8t6qblJG91eCiOVGtv8RXL6-EtkJiwW9t8p52b3qaFbIEZAmxVHIqjxpL2wzQD0V2xI24PnAg",
+      "name": "insecure http scheme in htu",
+      "stage": "parse"
+    },
+    {
+      "error": "invalid_field",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eCxodHRwczovL3VzZXJAc3luYy5zY2FsYS5nZy9hc3RyYS92MS9yZWdpc3RyeWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.0ng379_UeRF_ZsnwfaZqlAOld5tY_XoInmI-dIsQwfiNSVO7veNtWTfpLl_iJneILpWx4EaMOHtflrDpRAVlAQ",
+      "name": "userinfo in htu",
+      "stage": "parse"
+    },
+    {
+      "error": "invalid_field",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eCxodHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnkjZnJhZ2NpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.3C8ENm_A39xwAKJDJNaTNhBV13qR184k5DjS8HdOY79x4h9IwJGWDCXOHYr3KSUbUG83QSVV_7BQj9tPEReCAQ",
+      "name": "fragment in htu",
+      "stage": "parse"
+    },
+    {
+      "error": "invalid_field",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eChodHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnIGlzdHJ5Y2lhdBplU_EAY2p0aVBRUVFRUVFRUVFRUVFRUVFRZmRldmljZVBEREREREREREREREREREREZ2FjY291bnRQCgoKCgoKCgoKCgoKCgoKCg.s4-zL8MQb8j_3KhZUsIKiY59kqnlWLtd7bPsU1-dtN-JoOPkNvVxmhNvxT7MXK7UZ6CHP9q4ndn0ZN8xK9cUBA",
+      "name": "whitespace in htu",
+      "stage": "parse"
+    },
+    {
+      "error": "tampered",
+      "expected_account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "expected_body_hex": "",
+      "expected_device_hex": "44444444444444444444444444444444",
+      "expected_htm": "GET",
+      "expected_htu": "https://sync.scala.gg/astra/v1/registry?after=5",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.R_aQu0A1__PFae1qERtcDITZlBrPnBcIZIROjPoI2CHiwxIwSAHV9e5QIYdqo8rVyc-czFYFtJAPf7NEgsQOCA",
+      "name": "signed by another key",
+      "now": 1700000000,
+      "stage": "verify"
+    },
+    {
+      "error": "tampered",
+      "expected_account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "expected_body_hex": "",
+      "expected_device_hex": "44444444444444444444444444444444",
+      "expected_htm": "GET",
+      "expected_htu": "https://sync.scala.gg/astra/v1/registry?after=5",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.4Lepzha9vYu-arOw840o65uieCpJ8RgKwfOBFtVDsqgfj1u03WqWObgKei9CrAeNrlh_j1EvqYIM5gXPWsdMBA",
+      "name": "signed with recovery-proof label",
+      "now": 1700000000,
+      "stage": "verify"
+    },
+    {
+      "error": "tampered",
+      "expected_account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "expected_body_hex": "",
+      "expected_device_hex": "44444444444444444444444444444444",
+      "expected_htm": "GET",
+      "expected_htu": "https://sync.scala.gg/astra/v1/registry?after=5",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.ZRU7HBNz-a5dipi6Hj5FTjDyD0ceQHr1gRwM1fCq8WeLPFAbigGdfQIm3ImTVkswydwj0o9FPcXUfO3AfnPUBg",
+      "name": "flipped signature bit",
+      "now": 1700000000,
+      "stage": "verify"
+    },
+    {
+      "error": "invalid_field",
+      "expected_account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "expected_body_hex": "",
+      "expected_device_hex": "44444444444444444444444444444444",
+      "expected_htm": "POST",
+      "expected_htu": "https://sync.scala.gg/astra/v1/registry?after=5",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.ZBU7HBNz-a5dipi6Hj5FTjDyD0ceQHr1gRwM1fCq8WeLPFAbigGdfQIm3ImTVkswydwj0o9FPcXUfO3AfnPUBg",
+      "name": "wrong HTTP method at verification",
+      "now": 1700000000,
+      "stage": "verify"
+    },
+    {
+      "error": "invalid_field",
+      "expected_account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "expected_body_hex": "",
+      "expected_device_hex": "44444444444444444444444444444444",
+      "expected_htm": "GET",
+      "expected_htu": "https://sync.scala.gg/astra/v1/registry?after=6",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.ZBU7HBNz-a5dipi6Hj5FTjDyD0ceQHr1gRwM1fCq8WeLPFAbigGdfQIm3ImTVkswydwj0o9FPcXUfO3AfnPUBg",
+      "name": "wrong htu query parameter at verification",
+      "now": 1700000000,
+      "stage": "verify"
+    },
+    {
+      "error": "invalid_field",
+      "expected_account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "expected_body_hex": "74616d7065726564",
+      "expected_device_hex": "44444444444444444444444444444444",
+      "expected_htm": "GET",
+      "expected_htu": "https://sync.scala.gg/astra/v1/registry?after=5",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.ZBU7HBNz-a5dipi6Hj5FTjDyD0ceQHr1gRwM1fCq8WeLPFAbigGdfQIm3ImTVkswydwj0o9FPcXUfO3AfnPUBg",
+      "name": "wrong request body hash (ath mismatch)",
+      "now": 1700000000,
+      "stage": "verify"
+    },
+    {
+      "error": "invalid_field",
+      "expected_account_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "expected_body_hex": "",
+      "expected_device_hex": "44444444444444444444444444444444",
+      "expected_htm": "GET",
+      "expected_htu": "https://sync.scala.gg/astra/v1/registry?after=5",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.ZBU7HBNz-a5dipi6Hj5FTjDyD0ceQHr1gRwM1fCq8WeLPFAbigGdfQIm3ImTVkswydwj0o9FPcXUfO3AfnPUBg",
+      "name": "wrong account id at verification",
+      "now": 1700000000,
+      "stage": "verify"
+    },
+    {
+      "error": "invalid_field",
+      "expected_account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "expected_body_hex": "",
+      "expected_device_hex": "45454545454545454545454545454545",
+      "expected_htm": "GET",
+      "expected_htu": "https://sync.scala.gg/astra/v1/registry?after=5",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.ZBU7HBNz-a5dipi6Hj5FTjDyD0ceQHr1gRwM1fCq8WeLPFAbigGdfQIm3ImTVkswydwj0o9FPcXUfO3AfnPUBg",
+      "name": "wrong device id at verification",
+      "now": 1700000000,
+      "stage": "verify"
+    },
+    {
+      "error": "expired",
+      "expected_account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "expected_body_hex": "",
+      "expected_device_hex": "44444444444444444444444444444444",
+      "expected_htm": "GET",
+      "expected_htu": "https://sync.scala.gg/astra/v1/registry?after=5",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.ZBU7HBNz-a5dipi6Hj5FTjDyD0ceQHr1gRwM1fCq8WeLPFAbigGdfQIm3ImTVkswydwj0o9FPcXUfO3AfnPUBg",
+      "name": "expired proof (now = iat + 61)",
+      "now": 1700000061,
+      "stage": "verify"
+    },
+    {
+      "error": "expired",
+      "expected_account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "expected_body_hex": "",
+      "expected_device_hex": "44444444444444444444444444444444",
+      "expected_htm": "GET",
+      "expected_htu": "https://sync.scala.gg/astra/v1/registry?after=5",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eC9odHRwczovL3N5bmMuc2NhbGEuZ2cvYXN0cmEvdjEvcmVnaXN0cnk_YWZ0ZXI9NWNpYXQaZVPxAGNqdGlQUVFRUVFRUVFRUVFRUVFRUWZkZXZpY2VQRERERERERERERERERERERGdhY2NvdW50UAoKCgoKCgoKCgoKCgoKCgo.ZBU7HBNz-a5dipi6Hj5FTjDyD0ceQHr1gRwM1fCq8WeLPFAbigGdfQIm3ImTVkswydwj0o9FPcXUfO3AfnPUBg",
+      "name": "future-dated proof (now = iat - 61)",
+      "now": 1699999939,
+      "stage": "verify"
+    }
+  ],
+  "keys": {
+    "device": {
+      "public_hex": "884b8857f4eaa1613c61504db34d4beaf346517a0e31de3cddd4d9b4201d9d0b",
+      "seed_hex": "2121212121212121212121212121212121212121212121212121212121212121"
+    },
+    "other": {
+      "public_hex": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+      "seed_hex": "2222222222222222222222222222222222222222222222222222222222222222"
+    }
+  },
+  "label": "astra/v1/request-proof"
+}

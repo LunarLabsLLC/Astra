@@ -28,6 +28,11 @@ pub use model::{
     Entry, EntryEdit, Folder, MAX_LIST_LEN, MAX_RECORD_LEN, MAX_VAULT_ENTRIES, Match, Vault,
     VaultKind, classify,
 };
+pub use receipt::{
+    CounterDrift, JTI_LEN, MAX_RECEIPT_LEN, RECEIPT_LABEL, Receipt, Receipt as ServerReceipt,
+    ReceiptVault, counter_drift,
+};
+pub use registry::{Hash, MAX_ACTIVE_DEVICES, MAX_ENTRY_LEN, MAX_VAULTS};
 pub use store::{
     AddOutcome, AnchorStamp, AnchorWarning, Existing, FreshnessAnchor, Protection, Rotation,
     RotationPassword, RotationRecovery, Unlock, UnlockMethods, VaultStore,

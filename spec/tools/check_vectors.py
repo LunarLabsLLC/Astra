@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import json
@@ -6,6 +7,7 @@ from pathlib import Path
 
 SPEC = Path(__file__).resolve().parents[1] / "vectors"
 VECTORS = SPEC / "vault"
+SYNC_VECTORS = SPEC / "sync"
 
 
 def head(major, value):
@@ -528,6 +530,361 @@ def check_receipts():
         canonical(f"receipt failure: {failure['name']}", unhex(failure["receipt_hex"]))
 
 
+def load_sync(name):
+    return json.loads((SYNC_VECTORS / name).read_text())
+
+
+def b64url_nopad(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def decode_b64url_nopad(text):
+    if not text or "=" in text:
+        return None
+    if not all(
+        ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        for ch in text
+    ):
+        return None
+    padded = text + ("=" * ((4 - len(text) % 4) % 4))
+    try:
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+    except ValueError:
+        return None
+    if b64url_nopad(raw) != text:
+        return None
+    return raw
+
+
+def parse_proof_header(header):
+    parts = header.split(".")
+    if len(parts) != 2:
+        return None
+    body = decode_b64url_nopad(parts[0])
+    sig = decode_b64url_nopad(parts[1])
+    if body is None or sig is None or len(sig) != 64:
+        return None
+    return body, sig
+
+
+def is_canonical(data):
+    try:
+        return encode(decode(data)) == data
+    except (ValueError, TypeError, UnicodeDecodeError, IndexError):
+        return False
+
+
+def check_sync_request_proof():
+    vectors = load_sync("request-proof.json")
+    expect("sync request-proof: label", vectors["label"], "astra/v1/request-proof")
+    for case in vectors["cases"]:
+        name = f"sync request-proof: {case['name']}"
+        req_body = unhex(case["request_body_hex"])
+        ath = sha256(req_body)
+        expect(f"{name}: ath", ath, unhex(case["ath_hex"]))
+        body = encode({
+            "v": case["v"],
+            "ath": ath,
+            "htm": case["htm"],
+            "htu": case["htu"],
+            "iat": case["iat"],
+            "jti": unhex(case["jti_hex"]),
+            "device": unhex(case["device_hex"]),
+            "account": unhex(case["account_hex"]),
+        })
+        expect(f"{name}: body", body, unhex(case["body_cbor_hex"]))
+        canonical(f"{name}: canonical", body)
+        header = f"{b64url_nopad(body)}.{b64url_nopad(unhex(case['signature_hex']))}"
+        expect(f"{name}: header", header, case["header"])
+    for failure in vectors["failures"]:
+        name = f"sync request-proof failure: {failure['name']}"
+        parsed = parse_proof_header(failure["header"])
+        if failure["stage"] == "parse" and failure["error"] == "malformed":
+            expect(f"{name}: malformed header", parsed is None, True)
+            continue
+        expect(f"{name}: valid header parts", parsed is not None, True)
+        body, _ = parsed
+        if failure["stage"] == "parse" and failure["error"] == "non_canonical":
+            expect(f"{name}: non-canonical", is_canonical(body), False)
+            continue
+        canonical(f"{name}: canonical", body)
+        if failure["stage"] == "verify":
+            fields = decode(body)
+            if failure["error"] == "expired":
+                expect(
+                    f"{name}: outside window",
+                    abs(fields["iat"] - failure["now"]) > vectors["clock_window_secs"],
+                    True,
+                )
+            elif failure["error"] == "invalid_field":
+                mismatch = (
+                    fields["htm"] != failure["expected_htm"]
+                    or fields["htu"] != failure["expected_htu"]
+                    or fields["ath"] != sha256(unhex(failure["expected_body_hex"]))
+                    or fields["account"] != unhex(failure["expected_account_hex"])
+                    or fields["device"] != unhex(failure["expected_device_hex"])
+                )
+                expect(f"{name}: bound field mismatch", mismatch, True)
+
+
+def check_sync_recovery_proof():
+    vectors = load_sync("recovery-proof.json")
+    expect("sync recovery-proof: label", vectors["label"], "astra/v1/recovery-proof")
+    recovery_id = subkey(unhex(vectors["recovery_key_hex"]), "astra/v1/recovery-id")
+    expect("sync recovery-proof: recovery_id", recovery_id, unhex(vectors["recovery_id_hex"]))
+    for case in vectors["cases"]:
+        name = f"sync recovery-proof: {case['name']}"
+        req_body = unhex(case["request_body_hex"])
+        ath = sha256(req_body)
+        expect(f"{name}: ath", ath, unhex(case["ath_hex"]))
+        body = encode({
+            "v": case["v"],
+            "ath": ath,
+            "htm": case["htm"],
+            "htu": case["htu"],
+            "iat": case["iat"],
+            "jti": unhex(case["jti_hex"]),
+            "recovery_id": unhex(case["recovery_id_hex"]),
+        })
+        expect(f"{name}: body", body, unhex(case["body_cbor_hex"]))
+        canonical(f"{name}: canonical", body)
+        header = f"{b64url_nopad(body)}.{b64url_nopad(unhex(case['signature_hex']))}"
+        expect(f"{name}: header", header, case["header"])
+    for failure in vectors["failures"]:
+        name = f"sync recovery-proof failure: {failure['name']}"
+        parsed = parse_proof_header(failure["header"])
+        if failure["stage"] == "parse" and failure["error"] == "malformed":
+            expect(f"{name}: malformed header", parsed is None, True)
+            continue
+        expect(f"{name}: valid header parts", parsed is not None, True)
+        body, _ = parsed
+        if failure["stage"] == "parse" and failure["error"] == "non_canonical":
+            expect(f"{name}: non-canonical", is_canonical(body), False)
+            continue
+        canonical(f"{name}: canonical", body)
+        if failure["stage"] == "verify":
+            fields = decode(body)
+            if failure["error"] == "expired":
+                expect(
+                    f"{name}: outside window",
+                    abs(fields["iat"] - failure["now"]) > vectors["clock_window_secs"],
+                    True,
+                )
+            elif failure["error"] == "invalid_field":
+                mismatch = (
+                    fields["htm"] != failure["expected_htm"]
+                    or fields["htu"] != failure["expected_htu"]
+                    or fields["ath"] != sha256(unhex(failure["expected_body_hex"]))
+                    or fields["recovery_id"] != unhex(failure["expected_recovery_id_hex"])
+                )
+                expect(f"{name}: bound field mismatch", mismatch, True)
+
+
+def check_sync_pairing():
+    vectors = load_sync("pairing.json")
+    expect("sync pairing: transcript_label", vectors["transcript_label"], "astra/v1/pairing-transcript")
+    expect("sync pairing: info", vectors["info"], "astra/v1/pairing-blob")
+    for slot_name in ("qr", "offline_qr"):
+        qr = vectors[slot_name]
+        label = f"sync pairing: {slot_name}"
+        read_secret = unhex(qr["read_secret_hex"])
+        expect(f"{label}: read_secret_hash", sha256(read_secret), unhex(qr["read_secret_hash_hex"]))
+        qr_cbor = encode({
+            "v": qr["v"],
+            "expiry": qr["expiry"],
+            "server": qr["server"],
+            "dek_pub": unhex(qr["dek_pub_hex"]),
+            "dsk_pub": unhex(qr["dsk_pub_hex"]),
+            "pairing_id": unhex(qr["pairing_id_hex"]),
+            "read_secret": read_secret,
+        })
+        expect(f"{label}: cbor", qr_cbor, unhex(qr["cbor_hex"]))
+        canonical(f"{label}: canonical", qr_cbor)
+        transcript = sha256(b"astra/v1/pairing-transcript" + qr_cbor)
+        expect(f"{label}: transcript", transcript, unhex(qr["transcript_hash_hex"]))
+        code = int.from_bytes(transcript[:4], "big") % 1_000_000
+        expect(f"{label}: code u32", code, qr["verification_code_u32"])
+        expect(f"{label}: code formatted", f"{code // 1000:03d} {code % 1000:03d}", qr["verification_code"])
+        aad = encode({
+            "v": qr["v"],
+            "server": qr["server"],
+            "dek_pub": unhex(qr["dek_pub_hex"]),
+            "dsk_pub": unhex(qr["dsk_pub_hex"]),
+            "pairing_id": unhex(qr["pairing_id_hex"]),
+            "transcript": transcript,
+        })
+        expect(f"{label}: aad", aad, unhex(qr["aad_hex"]))
+    payload = vectors["payload"]
+    payload_cbor = encode({
+        "v": payload["v"],
+        "epoch": payload["epoch"],
+        "vaults": [
+            {"seq": vault["seq"], "hash": unhex(vault["hash_hex"]), "vault": unhex(vault["vault_hex"])}
+            for vault in payload["vaults"]
+        ],
+        "account": unhex(payload["account_hex"]),
+        "receipts": [unhex(item) for item in payload["receipts_hex"]],
+        "registry": {"seq": payload["registry"]["seq"], "hash": unhex(payload["registry"]["hash_hex"])},
+        "user_key": unhex(payload["user_key_hex"]),
+    })
+    expect("sync pairing: payload cbor", payload_cbor, unhex(payload["cbor_hex"]))
+    canonical("sync pairing: payload canonical", payload_cbor)
+    sealed = unhex(vectors["sealed_hex"])
+    canonical("sync pairing: sealed canonical", sealed)
+    fields = decode(sealed)
+    expect("sync pairing: sealed fields", sorted(fields), ["ct", "enc", "pairing_id", "suite", "v"])
+    expect("sync pairing: sealed header", (fields["v"], fields["suite"], fields["pairing_id"]),
+           (1, 1, unhex(vectors["qr"]["pairing_id_hex"])))
+    expect("sync pairing: sealed lengths", (len(fields["enc"]), len(fields["ct"])), (32, len(payload_cbor) + 16))
+    for failure in vectors["failures"]:
+        name = f"sync pairing failure: {failure['name']}"
+        if failure["stage"] == "open":
+            canonical(f"{name}: qr canonical", unhex(failure["qr_cbor_hex"]))
+            canonical(f"{name}: sealed canonical", unhex(failure["sealed_hex"]))
+        else:
+            raw = unhex(failure["cbor_hex"])
+            if "non-canonical cbor" in failure["name"]:
+                expect(f"{name}: non-canonical", is_canonical(raw), False)
+            else:
+                canonical(f"{name}: canonical", raw)
+                if failure["name"] == "payload with receipt for another account":
+                    decoded = decode(raw)
+                    receipt_body = decode(decode(decoded["receipts"][0])["body"])
+                    expect(f"{name}: account mismatch", receipt_body["account"] != decoded["account"], True)
+
+
+def rebuild_wire_records(records):
+    out = []
+    for record in records:
+        item = {"item": unhex(record["item_hex"]), "live": record["live"], "version": record["version"]}
+        if "envelope_hex" in record:
+            item["envelope"] = unhex(record["envelope_hex"])
+        if "wrapped_key_hex" in record:
+            item["wrapped_key"] = unhex(record["wrapped_key_hex"])
+        out.append(item)
+    return out
+
+
+def rebuild_api_message(kind, fields):
+    if kind == "server_info":
+        obj = {
+            "v": fields["v"],
+            "limits": dict(fields["limits"]),
+            "versions": list(fields["versions"]),
+            "receipt_key": unhex(fields["receipt_key_hex"]),
+            "signup_mode": fields["signup_mode"],
+        }
+        if "connect_url" in fields:
+            obj["connect_url"] = fields["connect_url"]
+        return encode(obj)
+    if kind == "account_create_request":
+        obj = {"v": fields["v"], "entries": [unhex(item) for item in fields["entries_hex"]]}
+        if "invite_hex" in fields:
+            obj["invite"] = unhex(fields["invite_hex"])
+        return encode(obj)
+    if kind in ("account_create_response", "registry_append_response", "commit_write_response"):
+        return encode({"v": fields["v"], "receipt": unhex(fields["receipt_hex"])})
+    if kind == "registry_response":
+        obj = {"v": fields["v"], "entries": [unhex(item) for item in fields["entries_hex"]]}
+        if "receipt_hex" in fields:
+            obj["receipt"] = unhex(fields["receipt_hex"])
+        return encode(obj)
+    if kind == "registry_append_request":
+        return encode({"v": fields["v"], "entries": [unhex(item) for item in fields["entries_hex"]]})
+    if kind == "heads_response":
+        return encode({
+            "v": fields["v"],
+            "vaults": [
+                {
+                    "seq": vault["seq"],
+                    "hash": unhex(vault["hash_hex"]),
+                    "vault": unhex(vault["vault_hex"]),
+                    "counter": vault["counter"],
+                }
+                for vault in fields["vaults"]
+            ],
+            "receipt": unhex(fields["receipt_hex"]),
+            "registry": {"seq": fields["registry"]["seq"], "hash": unhex(fields["registry"]["hash_hex"])},
+        })
+    if kind == "commits_read_response":
+        obj = {
+            "v": fields["v"],
+            "commits": [unhex(item) for item in fields["commits_hex"]],
+            "records": rebuild_wire_records(fields["records"]),
+        }
+        if "receipt_hex" in fields:
+            obj["receipt"] = unhex(fields["receipt_hex"])
+        return encode(obj)
+    if kind == "commit_write_request":
+        obj = {
+            "v": fields["v"],
+            "commit": unhex(fields["commit_hex"]),
+            "records": rebuild_wire_records(fields["records"]),
+        }
+        if "upload_hex" in fields:
+            obj["upload"] = unhex(fields["upload_hex"])
+        return encode(obj)
+    if kind == "snapshot_page_response":
+        obj = {
+            "v": fields["v"],
+            "commit": unhex(fields["commit_hex"]),
+            "receipt": unhex(fields["receipt_hex"]),
+            "records": rebuild_wire_records(fields["records"]),
+        }
+        if "next_page" in fields:
+            obj["next_page"] = fields["next_page"]
+        return encode(obj)
+    if kind == "mailbox_create_request":
+        obj = {"v": fields["v"], "blob": unhex(fields["blob_hex"]), "kind": fields["kind"]}
+        if "id_hex" in fields:
+            obj["id"] = unhex(fields["id_hex"])
+        if "device_hex" in fields:
+            obj["device"] = unhex(fields["device_hex"])
+        if "read_secret_hash_hex" in fields:
+            obj["read_secret_hash"] = unhex(fields["read_secret_hash_hex"])
+        return encode(obj)
+    if kind == "mailbox_create_response":
+        obj = {"v": fields["v"], "id": unhex(fields["id_hex"])}
+        if "expires_at" in fields:
+            obj["expires_at"] = fields["expires_at"]
+        return encode(obj)
+    if kind == "mailbox_read_response":
+        return encode({"v": fields["v"], "blob": unhex(fields["blob_hex"])})
+    if kind == "sync_error_body":
+        obj = {"v": fields["v"], "error": fields["error"]}
+        if "head" in fields:
+            obj["head"] = {"seq": fields["head"]["seq"], "hash": unhex(fields["head"]["hash_hex"])}
+        if "retry_after" in fields:
+            obj["retry_after"] = fields["retry_after"]
+        return encode(obj)
+    raise ValueError(f"unknown api message type: {kind}")
+
+
+def check_sync_api():
+    vectors = load_sync("api.json")
+    canonical("sync api: sample_receipt", unhex(vectors["sample_receipt_hex"]))
+    for message in vectors["messages"]:
+        name = f"sync api: {message['name']}"
+        built = rebuild_api_message(message["type"], message["fields"])
+        stored = unhex(message["cbor_hex"])
+        expect(name, built, stored)
+        canonical(f"{name}: canonical", stored)
+    for failure in vectors["failures"]:
+        raw = unhex(failure["cbor_hex"])
+        if "unsorted map keys" in failure["name"]:
+            expect(f"sync api failure: {failure['name']}: non-canonical", is_canonical(raw), False)
+        else:
+            canonical(f"sync api failure: {failure['name']}: canonical", raw)
+
+
+def check_sync_non_canonical_cbor():
+    vectors = load_sync("non-canonical-cbor.json")
+    for item in vectors["valid"]:
+        expect(f"sync non-canonical valid: {item['name']}", is_canonical(unhex(item["cbor_hex"])), True)
+    for item in vectors["failures"]:
+        expect(f"sync non-canonical failure: {item['name']}", is_canonical(unhex(item["cbor_hex"])), False)
+
+
 def main():
     check_registry()
     check_receipts()
@@ -541,11 +898,16 @@ def main():
     check_restored_ids()
     check_recovery_blob()
     check_plans()
+    check_sync_request_proof()
+    check_sync_recovery_proof()
+    check_sync_pairing()
+    check_sync_api()
+    check_sync_non_canonical_cbor()
     for failure in failures:
         print(f"mismatch: {failure}", file=sys.stderr)
     if failures:
         sys.exit(1)
-    print("registry, receipt, device-slot, password-identity, commit, key-wrap, subkey, backup, restored-id, recovery-blob, rotation-blob and pending-epoch vectors match the independent checks")
+    print("vault and sync vectors match the independent checks")
 
 
 if __name__ == "__main__":

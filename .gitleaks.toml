@@ -11,7 +11,7 @@ condition = "AND"
 
 [[allowlists]]
 description = "hex keys in published test vectors, derived from fixed public test inputs and never used outside tests; owner engineering, no ticket, review by 2027-05-28"
-paths = ['''^spec/vectors/(crypto|vault)/[a-z0-9-]+\.json$''']
+paths = ['''^spec/vectors/(crypto|vault|sync)/[a-z0-9-]+\.json$''']
 regexes = ['''^[0-9a-f]{32,128}$''']
 condition = "AND"
 

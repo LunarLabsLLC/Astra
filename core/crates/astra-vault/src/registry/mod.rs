@@ -12,12 +12,12 @@ use crate::{AccountId, DeviceId, ID_LEN, VaultError, VaultId, VaultKind};
 
 pub(crate) const ENTRY_SIGNATURE_LABEL: &[u8] = b"astra/v1/registry-entry";
 pub(crate) const REGISTRY_VERSION: u64 = 3;
-pub(crate) const MAX_ENTRY_LEN: usize = 16 * 1024;
-pub(crate) const MAX_ACTIVE_DEVICES: usize = 50;
-pub(crate) const MAX_VAULTS: usize = 100;
+pub const MAX_ENTRY_LEN: usize = 16 * 1024;
+pub const MAX_ACTIVE_DEVICES: usize = 50;
+pub const MAX_VAULTS: usize = 100;
 pub(crate) const LOCAL_SERVER: &str = "local";
 
-pub(crate) type Hash = [u8; KEY_LEN];
+pub type Hash = [u8; KEY_LEN];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Via {
