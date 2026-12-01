@@ -8,7 +8,7 @@ mod store;
 
 pub use anchor::{AnchorError, AnchorPoint, AnchorWarning, FreshnessAnchor};
 pub use device::{AgreementKey, DeviceKey, DeviceKeyError, ProtectionLevel, WrappingKey};
-pub use error::AstraError;
+pub use error::{AstraError, ImportFailure};
 pub use model::{
     AddResult, BackupCredential, BackupInfo, BackupProtection, Credential, CurrentCode,
     EntryChange, EntryKind, EntryRef, EntryView, ExistingEntry, FolderView, ManualEntry,
@@ -17,8 +17,9 @@ pub use model::{
     VaultView,
 };
 pub use store::{
-    AccountLinkResult, AstraStore, PairingOffer, PairingScan, SyncMethod, SyncRequest,
-    SyncResponse, SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError,
-    VaultSyncStatus, inspect_backup, pairing_accept, pairing_offer, password_strength,
-    sync_server_info,
+    AccountLinkResult, AstraStore, ImportCandidate, ImportFormat, ImportMatch, ImportPreview,
+    ImportSkipReason, ImportSkipped, ImportSummary, ImportWarning, PairingOffer, PairingScan,
+    SyncMethod, SyncRequest, SyncResponse, SyncServerInfo, SyncSignupMode, SyncStatus,
+    SyncTransport, SyncTransportError, VaultSyncStatus, inspect_backup, pairing_accept,
+    pairing_offer, password_strength, sync_server_info,
 };

@@ -1,5 +1,10 @@
+mod import;
 mod sync;
 
+pub use import::{
+    ImportCandidate, ImportFormat, ImportMatch, ImportPreview, ImportSkipReason, ImportSkipped,
+    ImportSummary, ImportWarning,
+};
 pub use sync::{
     AccountLinkResult, PairingOffer, PairingScan, SyncMethod, SyncRequest, SyncResponse,
     SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError, VaultSyncStatus,
@@ -37,6 +42,7 @@ struct Session {
     new_recovery_key: Option<RecoveryKey>,
     pending_recovery_key: Option<RecoveryKey>,
     pending_restore: Option<(String, astra_vault::RestorePreview)>,
+    pending_import: Option<import::PendingImport>,
 }
 
 impl Session {
@@ -47,6 +53,7 @@ impl Session {
             new_recovery_key: None,
             pending_recovery_key: None,
             pending_restore: None,
+            pending_import: None,
         }
     }
 }
