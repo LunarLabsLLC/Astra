@@ -379,6 +379,7 @@ fn parse_header_parts(header: &str) -> Result<(Vec<u8>, Signature), SyncError> {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireRequestProof {
     v: u64,
     ath: ByteArray<KEY_LEN>,
@@ -391,6 +392,7 @@ struct WireRequestProof {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireRecoveryProof {
     v: u64,
     ath: ByteArray<KEY_LEN>,

@@ -1,7 +1,7 @@
 use astra_crypto::{RecoveryId, RecoveryKey, SealingKey, SigningKey, SymmetricKey, sha256};
 use astra_sync::{
     AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, CounterDrift, HeadMovedError, HeadRef, HeadsResponse, HttpMethod, JTI_LEN,
+    CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, JTI_LEN,
     MAX_ENVELOPE_WIRE_LEN, MAX_INVITE_LEN, MAX_MAILBOX_BLOB_LEN, MAX_URL_LEN, MailboxCreateRequest,
     MailboxCreateResponse, MailboxKind, MailboxReadResponse, PAIRING_OFFLINE_SERVER,
     PROOF_CLOCK_WINDOW_SECS, PairingPayload, PairingQr, ReceiptVault, RecoveryProof,
@@ -12,8 +12,11 @@ use astra_sync::{
     validate_htu, validate_server_url,
 };
 use astra_vault::{AccountId, DeviceId, ID_LEN, ItemId, VaultId};
+use serde::{Deserialize, Serialize};
+use serde_bytes::{ByteArray, ByteBuf};
+use zeroize::Zeroizing;
 
-static_assertions::assert_not_impl_any!(PairingQr: std::fmt::Debug, std::fmt::Display);
+static_assertions::assert_not_impl_any!(PairingQr: std::fmt::Debug, std::fmt::Display, Clone);
 static_assertions::assert_not_impl_any!(PairingPayload: std::fmt::Debug, std::fmt::Display, Clone);
 static_assertions::assert_not_impl_any!(RecoveryProof: std::fmt::Debug, std::fmt::Display);
 
@@ -66,6 +69,7 @@ fn server_url_and_htu_validation_rules() {
         "https://sync.scala.gg",
         "https://sync.scala.gg/astra",
         "https://sync.scala.gg:8443/astra",
+        "https://[::1]/astra",
         "https://[2001:db8::1]/astra",
         "https://[2001:db8::1]:8443/astra",
     ] {
@@ -103,13 +107,23 @@ fn server_url_and_htu_validation_rules() {
         "https://sync.scala.gg/a\x00b",
         "https://sync.scala.gg:/astra",
         "https://sync.scala.gg:0/astra",
+        "https://sync.scala.gg:080/astra",
+        "https://sync.scala.gg:00443/astra",
         "https://sync.scala.gg:70000/astra",
         "https://sync.scala.gg:abc/astra",
         "https://:443/astra",
         "https://[2001:db8::1/astra",
         "https://[]/astra",
+        "https://[not-ipv6!]/astra",
+        "https://[2001:db8::1%eth0]/astra",
         "https://[2001:db8::1]bad/astra",
         "https://host]/astra",
+        "https://evil.com\\sync.scala.gg/astra",
+        "https://sync.scala.gg\\foo/bar@baz",
+        "https://sync.scala.gg/astra\\path",
+        "https://sync.scala.gg/astra\u{202e}x",
+        "https://sync.scala.gg/astra\u{00a0}x",
+        "https://../astra",
         oversized.as_str(),
     ] {
         assert_eq!(
@@ -556,11 +570,14 @@ fn api_messages_round_trip_and_enforce_caps() {
         commit_write_resp
     );
 
-    let moved = HeadMovedError {
+    let err_moved = SyncErrorBody::head_moved(HeadRef {
         seq: 9,
         hash: [0x55; 32],
-    };
-    assert_eq!(HeadMovedError::from_cbor(&moved.to_cbor()).unwrap(), moved);
+    });
+    assert_eq!(
+        SyncErrorBody::from_cbor(&err_moved.to_cbor().unwrap()).unwrap(),
+        err_moved
+    );
 
     let snap = SnapshotPageResponse {
         commit: vec![0x01, 0x02],
@@ -645,7 +662,7 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
     let receipt_key = signing_key(0x71);
     let qr = PairingQr::new(
         [0x88; ID_LEN],
-        [0x99; 32],
+        Zeroizing::new([0x99; 32]),
         dek.public_key(),
         dsk.verifying_key(),
         SERVER.to_owned(),
@@ -654,8 +671,16 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
     .unwrap();
     let encoded_qr = qr.to_cbor().unwrap();
     let decoded_qr = PairingQr::from_cbor(encoded_qr.as_slice()).unwrap();
-    assert!(decoded_qr == qr);
+    assert_eq!(decoded_qr.pairing_id(), qr.pairing_id());
     assert_eq!(decoded_qr.read_secret_hash(), sha256(&[0x99; 32]));
+    assert_eq!(decoded_qr.dek_pub(), qr.dek_pub());
+    assert_eq!(decoded_qr.dsk_pub(), qr.dsk_pub());
+    assert_eq!(decoded_qr.server(), qr.server());
+    assert_eq!(decoded_qr.expiry(), qr.expiry());
+    assert_eq!(
+        decoded_qr.to_cbor().unwrap().as_slice(),
+        encoded_qr.as_slice()
+    );
 
     let code = pairing_verification_code(&qr).unwrap();
     assert!(code.as_u32() < 1_000_000);
@@ -664,7 +689,7 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
 
     let offline = PairingQr::new(
         [0x88; ID_LEN],
-        [0x99; 32],
+        Zeroizing::new([0x99; 32]),
         dek.public_key(),
         dsk.verifying_key(),
         PAIRING_OFFLINE_SERVER.to_owned(),
@@ -677,7 +702,7 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
     );
 
     let payload = PairingPayload::new(
-        [0x55; 32],
+        Zeroizing::new([0x55; 32]),
         2,
         ACCOUNT,
         HeadRef {
@@ -696,7 +721,10 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
     let raw_sealed = sealed.to_cbor();
     let parsed_sealed = SealedPairingPayload::from_cbor(&raw_sealed).unwrap();
     let opened = parsed_sealed.open(&dek, &qr).unwrap();
-    assert_eq!(opened.user_key_bytes(), &[0x55; 32]);
+    assert_eq!(
+        opened.user_key().user_key_id(),
+        SymmetricKey::from_bytes([0x55; 32]).user_key_id()
+    );
     assert_eq!(opened.epoch(), 2);
     assert_eq!(opened.account(), ACCOUNT);
     assert_eq!(opened.vaults().len(), 1);
@@ -716,7 +744,7 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
 
     let different_id_qr = PairingQr::new(
         [0x89; ID_LEN],
-        [0x99; 32],
+        Zeroizing::new([0x99; 32]),
         dek.public_key(),
         dsk.verifying_key(),
         SERVER.to_owned(),
@@ -731,5 +759,229 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
     assert_eq!(
         cbor::validate_canonical(&[0xa1, 0x61, 0x61, 0x01], 64),
         Ok(())
+    );
+}
+
+#[derive(Serialize)]
+struct ProbeHeadRef {
+    seq: u64,
+    hash: ByteArray<32>,
+}
+
+#[derive(Serialize)]
+struct ProbeVaultHead {
+    seq: u64,
+    hash: ByteArray<32>,
+    vault: ByteArray<ID_LEN>,
+    counter: u64,
+}
+
+#[derive(Serialize)]
+struct ProbeHeadsResponse {
+    v: u64,
+    vaults: Vec<ProbeVaultHead>,
+    receipt: ByteBuf,
+    registry: ProbeHeadRef,
+}
+
+#[derive(Serialize)]
+struct ProbeVaultPin {
+    seq: u64,
+    hash: ByteArray<32>,
+    vault: ByteArray<ID_LEN>,
+}
+
+#[derive(Serialize)]
+struct ProbePairingPayload {
+    v: u64,
+    epoch: u64,
+    vaults: Vec<ProbeVaultPin>,
+    account: ByteArray<ID_LEN>,
+    receipts: Vec<ByteBuf>,
+    registry: ProbeHeadRef,
+    user_key: ByteArray<32>,
+}
+
+#[test]
+fn heads_response_rejects_receipt_mismatch() {
+    let receipt_key = signing_key(0x71);
+    let receipt_bytes = sample_receipt(&receipt_key).to_cbor();
+
+    let mismatched_registry = HeadsResponse {
+        registry: HeadRef {
+            seq: 1,
+            hash: [0x00; 32],
+        },
+        vaults: vec![VaultHead {
+            vault: VAULT_A,
+            seq: 4,
+            hash: [0x91; 32],
+            counter: 2,
+        }],
+        receipt: receipt_bytes.clone(),
+    };
+    assert_eq!(
+        mismatched_registry.to_cbor().err(),
+        Some(SyncError::InvalidField)
+    );
+
+    let raw_split_view = cbor::encode(&ProbeHeadsResponse {
+        v: 1,
+        vaults: vec![ProbeVaultHead {
+            seq: 4,
+            hash: ByteArray::new([0x91; 32]),
+            vault: ByteArray::new(VAULT_A.0),
+            counter: 2,
+        }],
+        receipt: ByteBuf::from(receipt_bytes.clone()),
+        registry: ProbeHeadRef {
+            seq: 1,
+            hash: ByteArray::new([0x00; 32]),
+        },
+    });
+    assert_eq!(
+        HeadsResponse::from_cbor(&raw_split_view).err(),
+        Some(SyncError::InvalidField)
+    );
+
+    let raw_missing_vault = cbor::encode(&ProbeHeadsResponse {
+        v: 1,
+        vaults: vec![ProbeVaultHead {
+            seq: 4,
+            hash: ByteArray::new([0x91; 32]),
+            vault: ByteArray::new(VAULT_A.0),
+            counter: 2,
+        }],
+        receipt: ByteBuf::from(receipt_bytes.clone()),
+        registry: ProbeHeadRef {
+            seq: 13,
+            hash: ByteArray::new([0x93; 32]),
+        },
+    });
+    assert_eq!(
+        HeadsResponse::from_cbor(&raw_missing_vault).err(),
+        Some(SyncError::InvalidField)
+    );
+
+    let raw_wrong_counter = cbor::encode(&ProbeHeadsResponse {
+        v: 1,
+        vaults: vec![
+            ProbeVaultHead {
+                seq: 4,
+                hash: ByteArray::new([0x91; 32]),
+                vault: ByteArray::new(VAULT_A.0),
+                counter: 99,
+            },
+            ProbeVaultHead {
+                seq: 1,
+                hash: ByteArray::new([0x92; 32]),
+                vault: ByteArray::new(VAULT_B.0),
+                counter: 7,
+            },
+        ],
+        receipt: ByteBuf::from(receipt_bytes),
+        registry: ProbeHeadRef {
+            seq: 13,
+            hash: ByteArray::new([0x93; 32]),
+        },
+    });
+    assert_eq!(
+        HeadsResponse::from_cbor(&raw_wrong_counter).err(),
+        Some(SyncError::InvalidField)
+    );
+}
+
+#[test]
+fn pairing_payload_rejects_cross_account_receipt() {
+    let receipt_key = signing_key(0x71);
+    let other_account = AccountId([0x0b; ID_LEN]);
+    let other_receipt = ServerReceipt::sign(
+        &receipt_key,
+        SERVER,
+        other_account,
+        DEVICE,
+        [0x7c; JTI_LEN],
+        1_700_000_000_000,
+        (13, [0x93; 32]),
+        vec![],
+    )
+    .unwrap()
+    .to_cbor();
+
+    let created = PairingPayload::new(
+        Zeroizing::new([0x55; 32]),
+        2,
+        ACCOUNT,
+        HeadRef {
+            seq: 13,
+            hash: [0x93; 32],
+        },
+        vec![VaultPin {
+            vault: VAULT_A,
+            seq: 4,
+            hash: [0x91; 32],
+        }],
+        vec![other_receipt.clone()],
+    );
+    assert_eq!(created.err(), Some(SyncError::InvalidField));
+
+    let raw = cbor::encode(&ProbePairingPayload {
+        v: 1,
+        epoch: 2,
+        vaults: vec![ProbeVaultPin {
+            seq: 4,
+            hash: ByteArray::new([0x91; 32]),
+            vault: ByteArray::new(VAULT_A.0),
+        }],
+        account: ByteArray::new(ACCOUNT.0),
+        receipts: vec![ByteBuf::from(other_receipt)],
+        registry: ProbeHeadRef {
+            seq: 13,
+            hash: ByteArray::new([0x93; 32]),
+        },
+        user_key: ByteArray::new([0x55; 32]),
+    });
+    assert_eq!(
+        PairingPayload::from_cbor(&raw).err(),
+        Some(SyncError::InvalidField)
+    );
+}
+
+#[derive(Serialize)]
+struct WireErrorWithExtra {
+    v: u64,
+    error: String,
+    extra: u64,
+}
+
+#[derive(Serialize)]
+struct MinimalWithExtra {
+    v: u64,
+    extra: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct PermissiveMinimal {
+    v: u64,
+}
+
+#[test]
+fn canonical_cbor_rejects_unknown_fields_in_canonical_order() {
+    let smuggled_error = cbor::encode(&WireErrorWithExtra {
+        v: 1,
+        error: "proof".to_owned(),
+        extra: 1,
+    });
+    cbor::validate_canonical(&smuggled_error, 256).unwrap();
+    assert_eq!(
+        SyncErrorBody::from_cbor(&smuggled_error).err(),
+        Some(SyncError::Malformed)
+    );
+
+    let smuggled_minimal = cbor::encode(&MinimalWithExtra { v: 1, extra: 2 });
+    cbor::validate_canonical(&smuggled_minimal, 256).unwrap();
+    assert_eq!(
+        cbor::decode_canonical::<PermissiveMinimal>(&smuggled_minimal, 256).err(),
+        Some(SyncError::NonCanonical)
     );
 }

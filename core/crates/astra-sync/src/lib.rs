@@ -7,14 +7,14 @@ pub mod url;
 
 pub use api::{
     AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, DEFAULT_STORAGE_QUOTA_BYTES, HeadMovedError, HeadRef, HeadsResponse,
-    MAX_COMMIT_BATCH, MAX_COMMIT_REQUEST_LEN, MAX_DEVICES_PER_ACCOUNT, MAX_ENVELOPE_WIRE_LEN,
-    MAX_INVITE_LEN, MAX_MAILBOX_BLOB_LEN, MAX_PAGE_TOKEN_LEN, MAX_RECORDS_PER_VAULT,
-    MAX_REGISTRY_BATCH_ENTRIES, MAX_VAULTS_PER_ACCOUNT, MAX_VERSIONS_LEN, MAX_WRAPPED_KEY_WIRE_LEN,
-    MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
-    RegistryAppendRequest, RegistryAppendResponse, RegistryResponse, ServerInfo, ServerLimits,
-    SignupMode, SnapshotPageResponse, SyncErrorBody, SyncErrorCode, VaultHead, VaultPin,
-    WIRE_VERSION, WireRecord, WireRecordState,
+    CommitsReadResponse, DEFAULT_STORAGE_QUOTA_BYTES, HeadRef, HeadsResponse, MAX_COMMIT_BATCH,
+    MAX_COMMIT_REQUEST_LEN, MAX_DEVICES_PER_ACCOUNT, MAX_ENVELOPE_WIRE_LEN, MAX_INVITE_LEN,
+    MAX_MAILBOX_BLOB_LEN, MAX_PAGE_TOKEN_LEN, MAX_RECORDS_PER_VAULT, MAX_REGISTRY_BATCH_ENTRIES,
+    MAX_VAULTS_PER_ACCOUNT, MAX_VERSIONS_LEN, MAX_WRAPPED_KEY_WIRE_LEN, MailboxCreateRequest,
+    MailboxCreateResponse, MailboxKind, MailboxReadResponse, RegistryAppendRequest,
+    RegistryAppendResponse, RegistryResponse, ServerInfo, ServerLimits, SignupMode,
+    SnapshotPageResponse, SyncErrorBody, SyncErrorCode, VaultHead, VaultPin, WIRE_VERSION,
+    WireRecord, WireRecordState,
 };
 pub use astra_vault::{
     CounterDrift, JTI_LEN, MAX_RECEIPT_LEN, RECEIPT_LABEL, Receipt, ReceiptVault, ServerReceipt,

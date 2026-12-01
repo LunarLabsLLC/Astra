@@ -6,14 +6,14 @@ use astra_crypto::{
 };
 use astra_vault::{AccountId, Hash, ID_LEN, ServerReceipt};
 use serde::{Deserialize, Serialize};
-use serde_bytes::{ByteArray, ByteBuf};
+use serde_bytes::{ByteArray, ByteBuf, Bytes};
 use zeroize::Zeroizing;
 
 use crate::SyncError;
 use crate::api::{
     HeadRef, MAX_MAILBOX_BLOB_LEN, MAX_VAULTS_PER_ACCOUNT, VaultPin, WireHeadRef, WireVaultPin,
 };
-use crate::cbor::{SecretArray, decode_canonical, encode, encode_secret};
+use crate::cbor::{SecretArray, SecretSlice, decode_canonical, encode, encode_secret};
 use crate::url::validate_server_url;
 
 pub const PAIRING_VERSION: u64 = 1;
@@ -54,23 +54,10 @@ pub struct PairingQr {
     expiry: u64,
 }
 
-impl PartialEq for PairingQr {
-    fn eq(&self, other: &Self) -> bool {
-        self.pairing_id == other.pairing_id
-            && self.read_secret.as_slice() == other.read_secret.as_slice()
-            && self.dek_pub == other.dek_pub
-            && self.dsk_pub == other.dsk_pub
-            && self.server == other.server
-            && self.expiry == other.expiry
-    }
-}
-
-impl Eq for PairingQr {}
-
 impl PairingQr {
     pub fn new(
         pairing_id: [u8; PAIRING_ID_LEN],
-        read_secret: [u8; READ_SECRET_LEN],
+        read_secret: Zeroizing<[u8; READ_SECRET_LEN]>,
         dek_pub: SealingPublicKey,
         dsk_pub: VerifyingKey,
         server: String,
@@ -79,7 +66,7 @@ impl PairingQr {
         validate_pairing_server(&server)?;
         Ok(Self {
             pairing_id,
-            read_secret: Zeroizing::new(read_secret),
+            read_secret,
             dek_pub,
             dsk_pub,
             server,
@@ -90,14 +77,14 @@ impl PairingQr {
     pub fn to_cbor(&self) -> Result<Zeroizing<Vec<u8>>, SyncError> {
         validate_pairing_server(&self.server)?;
         let bytes = encode_secret(
-            &WirePairingQr {
+            &WirePairingQrRef {
                 v: PAIRING_VERSION,
                 expiry: self.expiry,
-                server: self.server.clone(),
+                server: &self.server,
                 dek_pub: ByteArray::new(self.dek_pub.to_bytes()),
                 dsk_pub: ByteArray::new(self.dsk_pub.to_bytes()),
                 pairing_id: ByteArray::new(self.pairing_id),
-                read_secret: SecretArray(Zeroizing::new(*self.read_secret)),
+                read_secret: SecretSlice(self.read_secret.as_slice()),
             },
             256,
         );
@@ -191,7 +178,7 @@ pub struct PairingPayload {
 
 impl PairingPayload {
     pub fn new(
-        user_key: [u8; KEY_LEN],
+        user_key: Zeroizing<[u8; KEY_LEN]>,
         epoch: u64,
         account: AccountId,
         registry: HeadRef,
@@ -199,7 +186,7 @@ impl PairingPayload {
         receipts: Vec<Vec<u8>>,
     ) -> Result<Self, SyncError> {
         let payload = Self {
-            user_key: Zeroizing::new(user_key),
+            user_key,
             epoch,
             account,
             registry,
@@ -234,7 +221,7 @@ impl PairingPayload {
     pub fn to_cbor(&self) -> Result<Zeroizing<Vec<u8>>, SyncError> {
         self.validate()?;
         let bytes = encode_secret(
-            &WirePairingPayload {
+            &WirePairingPayloadRef {
                 v: PAIRING_VERSION,
                 epoch: self.epoch,
                 vaults: self
@@ -244,9 +231,13 @@ impl PairingPayload {
                     .map(WireVaultPin::from_pin)
                     .collect(),
                 account: ByteArray::new(self.account.0),
-                receipts: self.receipts.iter().cloned().map(ByteBuf::from).collect(),
+                receipts: self
+                    .receipts
+                    .iter()
+                    .map(|receipt| Bytes::new(receipt))
+                    .collect(),
                 registry: WireHeadRef::from_ref(self.registry),
-                user_key: SecretArray(Zeroizing::new(*self.user_key)),
+                user_key: SecretSlice(self.user_key.as_slice()),
             },
             512,
         );
@@ -257,11 +248,9 @@ impl PairingPayload {
     }
 
     pub fn user_key(&self) -> SymmetricKey {
-        SymmetricKey::from_bytes(*self.user_key)
-    }
-
-    pub fn user_key_bytes(&self) -> &[u8; KEY_LEN] {
-        &self.user_key
+        let mut copy = Zeroizing::new([0u8; KEY_LEN]);
+        copy.copy_from_slice(self.user_key.as_slice());
+        SymmetricKey::from_zeroizing(copy)
     }
 
     pub const fn epoch(&self) -> u64 {
@@ -299,7 +288,10 @@ impl PairingPayload {
             return Err(SyncError::TooLarge);
         }
         for receipt in &self.receipts {
-            ServerReceipt::from_cbor(receipt)?;
+            let parsed = ServerReceipt::from_cbor(receipt)?;
+            if parsed.account != self.account {
+                return Err(SyncError::InvalidField);
+            }
         }
         Ok(())
     }
@@ -381,7 +373,19 @@ fn validate_pairing_server(server: &str) -> Result<(), SyncError> {
     validate_server_url(server)
 }
 
+#[derive(Serialize)]
+struct WirePairingQrRef<'a> {
+    v: u64,
+    expiry: u64,
+    server: &'a str,
+    dek_pub: ByteArray<SEALING_PUBLIC_KEY_LEN>,
+    dsk_pub: ByteArray<PUBLIC_KEY_LEN>,
+    pairing_id: ByteArray<PAIRING_ID_LEN>,
+    read_secret: SecretSlice<'a>,
+}
+
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WirePairingQr {
     v: u64,
     expiry: u64,
@@ -393,6 +397,7 @@ struct WirePairingQr {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WirePairingAad {
     v: u64,
     server: String,
@@ -402,7 +407,19 @@ struct WirePairingAad {
     transcript: ByteArray<KEY_LEN>,
 }
 
+#[derive(Serialize)]
+struct WirePairingPayloadRef<'a> {
+    v: u64,
+    epoch: u64,
+    vaults: Vec<WireVaultPin>,
+    account: ByteArray<ID_LEN>,
+    receipts: Vec<&'a Bytes>,
+    registry: WireHeadRef,
+    user_key: SecretSlice<'a>,
+}
+
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WirePairingPayload {
     v: u64,
     epoch: u64,
@@ -414,6 +431,7 @@ struct WirePairingPayload {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireSealedPairingPayload {
     v: u64,
     ct: ByteBuf,

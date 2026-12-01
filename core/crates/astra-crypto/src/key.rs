@@ -100,6 +100,10 @@ impl SymmetricKey {
         Self(Zeroizing::new(bytes))
     }
 
+    pub fn from_zeroizing(bytes: Zeroizing<[u8; KEY_LEN]>) -> Self {
+        Self(bytes)
+    }
+
     pub(crate) fn zeroed() -> Self {
         Self::from_bytes([0u8; KEY_LEN])
     }

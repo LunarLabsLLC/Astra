@@ -526,6 +526,35 @@ def b64url_nopad(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
+def decode_b64url_nopad(text):
+    if not text or "=" in text:
+        return None
+    if not all(
+        ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        for ch in text
+    ):
+        return None
+    padded = text + ("=" * ((4 - len(text) % 4) % 4))
+    try:
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+    except ValueError:
+        return None
+    if b64url_nopad(raw) != text:
+        return None
+    return raw
+
+
+def parse_proof_header(header):
+    parts = header.split(".")
+    if len(parts) != 2:
+        return None
+    body = decode_b64url_nopad(parts[0])
+    sig = decode_b64url_nopad(parts[1])
+    if body is None or sig is None or len(sig) != 64:
+        return None
+    return body, sig
+
+
 def is_canonical(data):
     try:
         return encode(decode(data)) == data
@@ -555,6 +584,35 @@ def check_sync_request_proof():
         canonical(f"{name}: canonical", body)
         header = f"{b64url_nopad(body)}.{b64url_nopad(unhex(case['signature_hex']))}"
         expect(f"{name}: header", header, case["header"])
+    for failure in vectors["failures"]:
+        name = f"sync request-proof failure: {failure['name']}"
+        parsed = parse_proof_header(failure["header"])
+        if failure["stage"] == "parse" and failure["error"] == "malformed":
+            expect(f"{name}: malformed header", parsed is None, True)
+            continue
+        expect(f"{name}: valid header parts", parsed is not None, True)
+        body, _ = parsed
+        if failure["stage"] == "parse" and failure["error"] == "non_canonical":
+            expect(f"{name}: non-canonical", is_canonical(body), False)
+            continue
+        canonical(f"{name}: canonical", body)
+        if failure["stage"] == "verify":
+            fields = decode(body)
+            if failure["error"] == "expired":
+                expect(
+                    f"{name}: outside window",
+                    abs(fields["iat"] - failure["now"]) > vectors["clock_window_secs"],
+                    True,
+                )
+            elif failure["error"] == "invalid_field":
+                mismatch = (
+                    fields["htm"] != failure["expected_htm"]
+                    or fields["htu"] != failure["expected_htu"]
+                    or fields["ath"] != sha256(unhex(failure["expected_body_hex"]))
+                    or fields["account"] != unhex(failure["expected_account_hex"])
+                    or fields["device"] != unhex(failure["expected_device_hex"])
+                )
+                expect(f"{name}: bound field mismatch", mismatch, True)
 
 
 def check_sync_recovery_proof():
@@ -580,6 +638,34 @@ def check_sync_recovery_proof():
         canonical(f"{name}: canonical", body)
         header = f"{b64url_nopad(body)}.{b64url_nopad(unhex(case['signature_hex']))}"
         expect(f"{name}: header", header, case["header"])
+    for failure in vectors["failures"]:
+        name = f"sync recovery-proof failure: {failure['name']}"
+        parsed = parse_proof_header(failure["header"])
+        if failure["stage"] == "parse" and failure["error"] == "malformed":
+            expect(f"{name}: malformed header", parsed is None, True)
+            continue
+        expect(f"{name}: valid header parts", parsed is not None, True)
+        body, _ = parsed
+        if failure["stage"] == "parse" and failure["error"] == "non_canonical":
+            expect(f"{name}: non-canonical", is_canonical(body), False)
+            continue
+        canonical(f"{name}: canonical", body)
+        if failure["stage"] == "verify":
+            fields = decode(body)
+            if failure["error"] == "expired":
+                expect(
+                    f"{name}: outside window",
+                    abs(fields["iat"] - failure["now"]) > vectors["clock_window_secs"],
+                    True,
+                )
+            elif failure["error"] == "invalid_field":
+                mismatch = (
+                    fields["htm"] != failure["expected_htm"]
+                    or fields["htu"] != failure["expected_htu"]
+                    or fields["ath"] != sha256(unhex(failure["expected_body_hex"]))
+                    or fields["recovery_id"] != unhex(failure["expected_recovery_id_hex"])
+                )
+                expect(f"{name}: bound field mismatch", mismatch, True)
 
 
 def check_sync_pairing():
@@ -638,6 +724,21 @@ def check_sync_pairing():
     expect("sync pairing: sealed header", (fields["v"], fields["suite"], fields["pairing_id"]),
            (1, 1, unhex(vectors["qr"]["pairing_id_hex"])))
     expect("sync pairing: sealed lengths", (len(fields["enc"]), len(fields["ct"])), (32, len(payload_cbor) + 16))
+    for failure in vectors["failures"]:
+        name = f"sync pairing failure: {failure['name']}"
+        if failure["stage"] == "open":
+            canonical(f"{name}: qr canonical", unhex(failure["qr_cbor_hex"]))
+            canonical(f"{name}: sealed canonical", unhex(failure["sealed_hex"]))
+        else:
+            raw = unhex(failure["cbor_hex"])
+            if "non-canonical cbor" in failure["name"]:
+                expect(f"{name}: non-canonical", is_canonical(raw), False)
+            else:
+                canonical(f"{name}: canonical", raw)
+                if failure["name"] == "payload with receipt for another account":
+                    decoded = decode(raw)
+                    receipt_body = decode(decode(decoded["receipts"][0])["body"])
+                    expect(f"{name}: account mismatch", receipt_body["account"] != decoded["account"], True)
 
 
 def rebuild_wire_records(records):
@@ -711,8 +812,6 @@ def rebuild_api_message(kind, fields):
         if "upload_hex" in fields:
             obj["upload"] = unhex(fields["upload_hex"])
         return encode(obj)
-    if kind == "head_moved_error":
-        return encode({"v": fields["v"], "seq": fields["seq"], "hash": unhex(fields["hash_hex"]), "error": fields["error"]})
     if kind == "snapshot_page_response":
         obj = {
             "v": fields["v"],

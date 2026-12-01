@@ -329,6 +329,26 @@ def check_ed25519_edge_cases():
     expect("ed25519 edge cases: all 8 small-order public keys covered", len(small_order_keys) == 8)
 
 
+def check_sync_api():
+    vectors = json.loads((SYNC_VECTORS / "api.json").read_text())
+    receipt_key = vectors["receipt_key"]
+    pub = raw(
+        Ed25519PrivateKey.from_private_bytes(bytes.fromhex(receipt_key["seed_hex"])).public_key()
+    )
+    expect("sync api: receipt public key", pub.hex() == receipt_key["public_hex"])
+    receipt_raw = decode(bytes.fromhex(vectors["sample_receipt_hex"]))
+    expect(
+        "sync api: sample receipt verifies",
+        verifies(pub, receipt_raw["sig"], b"astra/v1/server-receipt" + receipt_raw["body"]),
+    )
+    for message in vectors["messages"]:
+        if message["type"] == "server_info":
+            expect(
+                f"sync api: {message['name']}: receipt_key matches",
+                message["fields"]["receipt_key_hex"] == pub.hex(),
+            )
+
+
 check_registry()
 check_receipts()
 check_commits()
@@ -337,6 +357,7 @@ check_rotation_blob()
 check_sync_request_proof()
 check_sync_recovery_proof()
 check_sync_pairing()
+check_sync_api()
 check_ed25519_edge_cases()
 for failure in failures:
     print(f"mismatch: {failure}", file=sys.stderr)

@@ -169,6 +169,14 @@ fn read_argument(bytes: &[u8], offset: &mut usize, info: u8) -> Result<u64, Sync
 
 pub(crate) struct SecretArray<const N: usize>(pub(crate) Zeroizing<[u8; N]>);
 
+pub(crate) struct SecretSlice<'a>(pub(crate) &'a [u8]);
+
+impl Serialize for SecretSlice<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(self.0)
+    }
+}
+
 impl<const N: usize> Serialize for SecretArray<N> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_bytes(self.0.as_slice())

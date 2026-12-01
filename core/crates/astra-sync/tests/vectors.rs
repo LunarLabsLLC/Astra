@@ -6,8 +6,8 @@ use astra_crypto::{
 };
 use astra_sync::{
     AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, HeadMovedError, HeadRef, HeadsResponse, HttpMethod, JTI_LEN,
-    MAX_INVITE_LEN, MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
+    CommitsReadResponse, HeadRef, HeadsResponse, HttpMethod, JTI_LEN, MAX_INVITE_LEN,
+    MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
     PAIRING_BLOB_INFO, PAIRING_OFFLINE_SERVER, PAIRING_TRANSCRIPT_LABEL, PROOF_CLOCK_WINDOW_SECS,
     PairingPayload, PairingQr, RECOVERY_PROOF_LABEL, REQUEST_PROOF_LABEL, ReceiptVault,
     RecoveryProof, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse, RequestProof,
@@ -21,6 +21,7 @@ use data_encoding::BASE64URL_NOPAD;
 use serde::Serialize;
 use serde_bytes::{ByteArray, ByteBuf};
 use serde_json::{Map, Value, json};
+use zeroize::Zeroizing;
 
 const SERVER: &str = "https://sync.scala.gg/astra";
 const ACCOUNT: AccountId = AccountId([0x0a; ID_LEN]);
@@ -874,7 +875,7 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
 
     let qr = PairingQr::new(
         [0x88; ID_LEN],
-        [0x99; 32],
+        Zeroizing::new([0x99; 32]),
         dek.public_key(),
         dsk.verifying_key(),
         SERVER.to_owned(),
@@ -883,7 +884,7 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
     .unwrap();
     let offline_qr = PairingQr::new(
         [0x88; ID_LEN],
-        [0x99; 32],
+        Zeroizing::new([0x99; 32]),
         dek.public_key(),
         dsk.verifying_key(),
         PAIRING_OFFLINE_SERVER.to_owned(),
@@ -892,7 +893,7 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
     .unwrap();
 
     let payload = PairingPayload::new(
-        [0x55; 32],
+        Zeroizing::new([0x55; 32]),
         2,
         ACCOUNT,
         HeadRef {
@@ -975,6 +976,41 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         },
         user_key: ByteArray::new([0x55; 32]),
     });
+    let other_account_receipt = ServerReceipt::sign(
+        &receipt_key,
+        SERVER,
+        OTHER_ACCOUNT,
+        DEVICE,
+        [0x7c; JTI_LEN],
+        1_700_000_000_000,
+        (13, [0x93; 32]),
+        vec![],
+    )
+    .unwrap()
+    .to_cbor();
+    let cross_account_payload = cbor::encode(&RawPairingPayload {
+        v: 1,
+        epoch: 2,
+        vaults: vec![
+            RawVaultPin {
+                seq: 4,
+                hash: ByteArray::new([0x91; 32]),
+                vault: ByteArray::new(VAULT_A.0),
+            },
+            RawVaultPin {
+                seq: 1,
+                hash: ByteArray::new([0x92; 32]),
+                vault: ByteArray::new(VAULT_B.0),
+            },
+        ],
+        account: ByteArray::new(ACCOUNT.0),
+        receipts: vec![ByteBuf::from(other_account_receipt)],
+        registry: RawHeadRef {
+            seq: 13,
+            hash: ByteArray::new([0x93; 32]),
+        },
+        user_key: ByteArray::new([0x55; 32]),
+    });
     let bad_suite_sealed = cbor::encode(&RawSealedPairing {
         v: 1,
         ct: ByteBuf::from(sealed.ciphertext.clone()),
@@ -998,7 +1034,7 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
     });
     let different_id_qr = PairingQr::new(
         [0x89; ID_LEN],
-        [0x99; 32],
+        Zeroizing::new([0x99; 32]),
         dek.public_key(),
         dsk.verifying_key(),
         SERVER.to_owned(),
@@ -1081,6 +1117,12 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
                 "stage": "payload_parse",
                 "cbor_hex": hex::encode(&unsorted_payload),
                 "error": "non_canonical",
+            },
+            {
+                "name": "payload with receipt for another account",
+                "stage": "payload_parse",
+                "cbor_hex": hex::encode(&cross_account_payload),
+                "error": "invalid_field",
             },
             {
                 "name": "sealed with unsupported suite",
@@ -1238,14 +1280,6 @@ struct RawCommitWrite {
 }
 
 #[derive(Serialize)]
-struct RawHeadMoved {
-    v: u64,
-    seq: u64,
-    hash: ByteArray<32>,
-    error: String,
-}
-
-#[derive(Serialize)]
 struct RawSnapshotPage {
     v: u64,
     commit: ByteBuf,
@@ -1282,6 +1316,13 @@ struct RawSyncError {
     error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_after: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct RawSyncErrorWithExtra {
+    v: u64,
+    error: String,
+    extra: u64,
 }
 
 #[derive(Serialize)]
@@ -1401,10 +1442,6 @@ fn render_api() -> Value {
     let commit_write_resp = CommitWriteResponse {
         receipt: receipt_bytes.clone(),
     };
-    let head_moved = HeadMovedError {
-        seq: 9,
-        hash: [0x55; 32],
-    };
     let snapshot_page = SnapshotPageResponse {
         commit: commit_bytes.clone(),
         records,
@@ -1450,14 +1487,10 @@ fn render_api() -> Value {
         head: None,
         retry_after: Some(30),
     };
-    let err_head_moved = SyncErrorBody {
-        error: SyncErrorCode::HeadMoved,
-        head: Some(HeadRef {
-            seq: 9,
-            hash: [0x55; 32],
-        }),
-        retry_after: None,
-    };
+    let err_head_moved = SyncErrorBody::head_moved(HeadRef {
+        seq: 9,
+        hash: [0x55; 32],
+    });
 
     let messages = vec![
         json!({
@@ -1617,17 +1650,6 @@ fn render_api() -> Value {
                 "receipt_hex": &receipt_hex,
             },
             "cbor_hex": hex::encode(commit_write_resp.to_cbor().unwrap()),
-        }),
-        json!({
-            "name": "head moved error (409)",
-            "type": "head_moved_error",
-            "fields": {
-                "v": 1,
-                "error": "head-moved",
-                "seq": 9,
-                "hash_hex": hex::encode([0x55u8; 32]),
-            },
-            "cbor_hex": hex::encode(head_moved.to_cbor()),
         }),
         json!({
             "name": "snapshot page response (with next_page)",
@@ -1887,6 +1909,52 @@ fn render_api() -> Value {
             "non_canonical",
         ),
         fail(
+            "heads_response: registry mismatch with embedded receipt",
+            "heads_response",
+            cbor::encode(&RawHeadsResponse {
+                v: 1,
+                vaults: vec![
+                    RawVaultHead {
+                        seq: 4,
+                        hash: ByteArray::new([0x91; 32]),
+                        vault: ByteArray::new(VAULT_A.0),
+                        counter: 2,
+                    },
+                    RawVaultHead {
+                        seq: 1,
+                        hash: ByteArray::new([0x92; 32]),
+                        vault: ByteArray::new(VAULT_B.0),
+                        counter: 7,
+                    },
+                ],
+                receipt: ByteBuf::from(receipt_bytes.clone()),
+                registry: RawHeadRef {
+                    seq: 1,
+                    hash: ByteArray::new([0x00; 32]),
+                },
+            }),
+            "invalid_field",
+        ),
+        fail(
+            "heads_response: vaults mismatch with embedded receipt",
+            "heads_response",
+            cbor::encode(&RawHeadsResponse {
+                v: 1,
+                vaults: vec![RawVaultHead {
+                    seq: 4,
+                    hash: ByteArray::new([0x91; 32]),
+                    vault: ByteArray::new(VAULT_A.0),
+                    counter: 2,
+                }],
+                receipt: ByteBuf::from(receipt_bytes.clone()),
+                registry: RawHeadRef {
+                    seq: 13,
+                    hash: ByteArray::new([0x93; 32]),
+                },
+            }),
+            "invalid_field",
+        ),
+        fail(
             "commit_write_request: upload combined with inline records",
             "commit_write_request",
             cbor::encode(&RawCommitWrite {
@@ -1964,17 +2032,6 @@ fn render_api() -> Value {
             "non_canonical",
         ),
         fail(
-            "head_moved_error: wrong error code",
-            "head_moved_error",
-            cbor::encode(&RawHeadMoved {
-                v: 1,
-                seq: 9,
-                hash: ByteArray::new([0x55; 32]),
-                error: "conflict".to_owned(),
-            }),
-            "invalid_field",
-        ),
-        fail(
             "snapshot_page_response: whitespace in next_page",
             "snapshot_page_response",
             cbor::encode(&RawSnapshotPage {
@@ -2046,6 +2103,16 @@ fn render_api() -> Value {
             "invalid_field",
         ),
         fail(
+            "sync_error_body: unknown field in canonical order",
+            "sync_error_body",
+            cbor::encode(&RawSyncErrorWithExtra {
+                v: 1,
+                error: "proof".to_owned(),
+                extra: 1,
+            }),
+            "malformed",
+        ),
+        fail(
             "registry_append_request: non-canonical unsorted map keys",
             "registry_append_request",
             cbor::encode(&UnsortedRegistryAppend {
@@ -2082,7 +2149,6 @@ fn decode_api_message(kind: &str, bytes: &[u8]) -> Result<Vec<u8>, SyncError> {
         "commits_read_response" => CommitsReadResponse::from_cbor(bytes)?.to_cbor(),
         "commit_write_request" => CommitWriteRequest::from_cbor(bytes)?.to_cbor(),
         "commit_write_response" => CommitWriteResponse::from_cbor(bytes)?.to_cbor(),
-        "head_moved_error" => Ok(HeadMovedError::from_cbor(bytes)?.to_cbor()),
         "snapshot_page_response" => SnapshotPageResponse::from_cbor(bytes)?.to_cbor(),
         "mailbox_create_request" => MailboxCreateRequest::from_cbor(bytes)?.to_cbor(),
         "mailbox_create_response" => Ok(MailboxCreateResponse::from_cbor(bytes)?.to_cbor()),
@@ -2101,9 +2167,16 @@ fn write_json(name: &str, value: &Value) {
 #[test]
 #[ignore]
 fn write_vectors() {
+    let existing_pairing: Option<Value> =
+        fs::read_to_string(sync_vectors_dir().join("pairing.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok());
+    let existing_sealed = existing_pairing
+        .as_ref()
+        .and_then(|value| value["sealed_hex"].as_str());
     write_json("request-proof.json", &render_request_proof());
     write_json("recovery-proof.json", &render_recovery_proof());
-    write_json("pairing.json", &render_pairing(None));
+    write_json("pairing.json", &render_pairing(existing_sealed));
     write_json("api.json", &render_api());
 }
 

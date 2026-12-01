@@ -401,7 +401,18 @@ impl HeadsResponse {
         {
             return Err(SyncError::NonCanonical);
         }
-        ServerReceipt::from_cbor(&self.receipt)?;
+        let receipt = ServerReceipt::from_cbor(&self.receipt)?;
+        if receipt.registry != (self.registry.seq, self.registry.hash)
+            || receipt.vaults.len() != self.vaults.len()
+            || !receipt.vaults.iter().zip(&self.vaults).all(|(rv, vh)| {
+                rv.vault == vh.vault
+                    && rv.seq == vh.seq
+                    && rv.hash == vh.hash
+                    && rv.counter == vh.counter
+            })
+        {
+            return Err(SyncError::InvalidField);
+        }
         Ok(())
     }
 }
@@ -618,37 +629,6 @@ impl CommitWriteResponse {
 
     pub fn parsed_receipt(&self) -> Result<ServerReceipt, SyncError> {
         Ok(ServerReceipt::from_cbor(&self.receipt)?)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HeadMovedError {
-    pub seq: u64,
-    pub hash: Hash,
-}
-
-impl HeadMovedError {
-    pub fn to_cbor(self) -> Vec<u8> {
-        encode(&WireHeadMovedError {
-            v: WIRE_VERSION,
-            seq: self.seq,
-            hash: ByteArray::new(self.hash),
-            error: "head-moved".to_owned(),
-        })
-    }
-
-    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
-        let wire: WireHeadMovedError = decode_canonical(bytes, MAX_ERROR_BODY_LEN)?;
-        if wire.v != WIRE_VERSION {
-            return Err(SyncError::UnsupportedVersion);
-        }
-        if wire.error != "head-moved" {
-            return Err(SyncError::InvalidField);
-        }
-        Ok(Self {
-            seq: wire.seq,
-            hash: wire.hash.into_array(),
-        })
     }
 }
 
@@ -926,6 +906,14 @@ pub struct SyncErrorBody {
 }
 
 impl SyncErrorBody {
+    pub const fn head_moved(head: HeadRef) -> Self {
+        Self {
+            error: SyncErrorCode::HeadMoved,
+            head: Some(head),
+            retry_after: None,
+        }
+    }
+
     pub fn to_cbor(&self) -> Result<Vec<u8>, SyncError> {
         SyncErrorCode::parse(self.error.as_str())?;
         Ok(encode(&WireSyncErrorBody {
@@ -1009,6 +997,7 @@ fn decode_receipt_response(bytes: &[u8]) -> Result<Vec<u8>, SyncError> {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct WireHeadRef {
     pub(crate) seq: u64,
     pub(crate) hash: ByteArray<KEY_LEN>,
@@ -1031,6 +1020,7 @@ impl WireHeadRef {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireVaultHead {
     seq: u64,
     hash: ByteArray<KEY_LEN>,
@@ -1059,6 +1049,7 @@ impl WireVaultHead {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct WireVaultPin {
     pub(crate) seq: u64,
     pub(crate) hash: ByteArray<KEY_LEN>,
@@ -1084,6 +1075,7 @@ impl WireVaultPin {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireServerLimits {
     max_vaults: u64,
     max_devices: u64,
@@ -1121,6 +1113,7 @@ impl WireServerLimits {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireServerInfo {
     v: u64,
     limits: WireServerLimits,
@@ -1132,6 +1125,7 @@ struct WireServerInfo {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireAccountCreateRequest {
     v: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1140,12 +1134,14 @@ struct WireAccountCreateRequest {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireReceiptResponse {
     v: u64,
     receipt: ByteBuf,
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireRegistryResponse {
     v: u64,
     entries: Vec<ByteBuf>,
@@ -1154,12 +1150,14 @@ struct WireRegistryResponse {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireRegistryAppendRequest {
     v: u64,
     entries: Vec<ByteBuf>,
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireHeadsResponse {
     v: u64,
     vaults: Vec<WireVaultHead>,
@@ -1168,6 +1166,7 @@ struct WireHeadsResponse {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireRecordItem {
     item: ByteArray<ID_LEN>,
     live: bool,
@@ -1179,6 +1178,7 @@ struct WireRecordItem {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireCommitsReadResponse {
     v: u64,
     commits: Vec<ByteBuf>,
@@ -1188,6 +1188,7 @@ struct WireCommitsReadResponse {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireCommitWriteRequest {
     v: u64,
     commit: ByteBuf,
@@ -1197,14 +1198,7 @@ struct WireCommitWriteRequest {
 }
 
 #[derive(Serialize, Deserialize)]
-struct WireHeadMovedError {
-    v: u64,
-    seq: u64,
-    hash: ByteArray<KEY_LEN>,
-    error: String,
-}
-
-#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireSnapshotPageResponse {
     v: u64,
     commit: ByteBuf,
@@ -1215,6 +1209,7 @@ struct WireSnapshotPageResponse {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireMailboxCreateRequest {
     v: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1228,6 +1223,7 @@ struct WireMailboxCreateRequest {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireMailboxCreateResponse {
     v: u64,
     id: ByteArray<ID_LEN>,
@@ -1236,12 +1232,14 @@ struct WireMailboxCreateResponse {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireMailboxReadResponse {
     v: u64,
     blob: ByteBuf,
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireSyncErrorBody {
     v: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
