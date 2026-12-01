@@ -8,15 +8,19 @@ struct WelcomeView: View {
         Scaffold {
             EmptyView()
         } content: {
-            VStack(alignment: .leading, spacing: Space.s4) {
-                Spacer(minLength: Space.s8)
-                WelcomeConstellation().frame(maxWidth: .infinity)
-                Spacer(minLength: Space.s8)
-                Text("Your identity.\nWithout boundaries.").textStyle(.display).foregroundStyle(Palette.textPrimary)
-                    .accessibilityAddTraits(.isHeader)
-                Text("Sign-in codes in one vault that stays on this iPhone. No account needed.")
-                    .textStyle(.body)
-                    .foregroundStyle(Palette.textSecondary)
+            VStack(alignment: .leading, spacing: 0) {
+                Spacer(minLength: Space.s3)
+                WelcomeConstellation()
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, Space.s6)
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    Text("Your identity.\nWithout boundaries.").textStyle(.display).foregroundStyle(Palette.textPrimary)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Sign-in codes in one vault that stays on this iPhone. No account needed.")
+                        .textStyle(.body)
+                        .foregroundStyle(Palette.textSecondary)
+                }
+                Spacer(minLength: Space.s3)
             }
         } bottom: {
             Button("Create your vault") { model.beginCreating() }
@@ -27,6 +31,11 @@ struct WelcomeView: View {
 }
 
 struct WelcomeConstellation: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var revealed = false
+
+    private var settled: Bool { reduceMotion || revealed }
+
     var body: some View {
         ZStack {
             Path { path in
@@ -39,14 +48,31 @@ struct WelcomeConstellation: View {
                 path.addLine(to: CGPoint(x: 262, y: 84))
                 path.addLine(to: CGPoint(x: 226, y: 154))
             }
+            .trim(from: 0, to: settled ? 1 : 0)
             .stroke(Palette.borderControl, lineWidth: 1)
+            .opacity(settled ? 1 : 0)
+            .animation(reduceMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: Motion.slow).delay(0.06), value: settled)
             ForEach([CGPoint(x: 20, y: 10), CGPoint(x: 78, y: 92), CGPoint(x: 14, y: 160), CGPoint(x: 262, y: 84), CGPoint(x: 226, y: 154)], id: \.x) { point in
-                Circle().fill(Palette.borderControl).frame(width: 7, height: 7).position(point)
+                Circle()
+                    .fill(Palette.borderControl)
+                    .frame(width: 7, height: 7)
+                    .scaleEffect(settled ? 1 : 0.6)
+                    .opacity(settled ? 1 : 0)
+                    .position(point)
+                    .animation(reduceMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: Motion.base), value: settled)
             }
-            Mark(size: 64).position(x: 172, y: 44)
+            Mark(size: 64)
+                .scaleEffect(settled ? 1 : 0.92)
+                .opacity(settled ? 1 : 0)
+                .position(x: 172, y: 44)
+                .animation(reduceMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: Motion.slow).delay(Motion.fast), value: settled)
         }
         .frame(width: 280, height: 170)
         .accessibilityHidden(true)
+        .onAppear {
+            guard !reduceMotion, !revealed else { return }
+            revealed = true
+        }
     }
 }
 
