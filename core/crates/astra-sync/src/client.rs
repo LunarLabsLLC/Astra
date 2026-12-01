@@ -3,10 +3,11 @@ use std::collections::BTreeMap;
 use astra_vault::{SyncScope, SyncSigner, SyncState, VaultId, VaultStore};
 
 use crate::{
-    AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, HeadRef, HeadsResponse, HttpMethod, JTI_LEN, RegistryResponse,
-    RequestProof, ServerReceipt, SyncError, SyncErrorBody, SyncErrorCode, counter_drift,
-    validate_server_url,
+    AccountCreateRequest, AccountCreateResponse, AccountLinkOutcome, AccountLinkRequest,
+    AccountLinkResponse, AccountLinkStatusResponse, CommitWriteRequest, CommitWriteResponse,
+    CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, JTI_LEN,
+    RegistryResponse, RequestProof, ServerReceipt, SyncError, SyncErrorBody, SyncErrorCode,
+    counter_drift, validate_server_url,
 };
 
 pub struct Client {
@@ -26,6 +27,8 @@ pub(crate) enum Operation {
     PairingAppend,
     PairingMailbox,
     Register,
+    AccountLinkStatus,
+    AccountLink,
     Heads,
     Registry(HeadRef),
     ReadVault(VaultId, Option<HeadRef>),
@@ -155,6 +158,72 @@ impl Client {
         }
         store.persist_sync(&mut self.state, &receipt.to_cbor(), SyncScope::Registration)?;
         Ok(())
+    }
+
+    pub fn account_link_status(
+        &self,
+        signer: &SyncSigner<'_>,
+        stamp: RequestStamp,
+    ) -> Result<ClientRequest, SyncError> {
+        if self.state.registry_receipt().is_none() {
+            return Err(SyncError::InvalidField);
+        }
+        self.request(
+            Some(signer),
+            Operation::AccountLinkStatus,
+            "/account/link",
+            stamp,
+            Vec::new(),
+        )
+    }
+
+    pub fn accept_account_link_status(
+        &self,
+        request: &ClientRequest,
+        bytes: &[u8],
+    ) -> Result<bool, SyncError> {
+        if self.state.registry_receipt().is_none()
+            || request.operation != Operation::AccountLinkStatus
+        {
+            return Err(SyncError::InvalidField);
+        }
+        let response = AccountLinkStatusResponse::from_cbor(bytes)?;
+        let receipt = response.parsed_receipt()?;
+        self.verify_link_receipt(request, &receipt)?;
+        Ok(response.linked)
+    }
+
+    pub fn link_account(
+        &self,
+        signer: &SyncSigner<'_>,
+        token: Vec<u8>,
+        stamp: RequestStamp,
+    ) -> Result<ClientRequest, SyncError> {
+        if self.state.registry_receipt().is_none() {
+            return Err(SyncError::InvalidField);
+        }
+        let body = AccountLinkRequest { token }.to_cbor()?;
+        self.request(
+            Some(signer),
+            Operation::AccountLink,
+            "/account/link",
+            stamp,
+            body,
+        )
+    }
+
+    pub fn accept_account_link(
+        &self,
+        request: &ClientRequest,
+        bytes: &[u8],
+    ) -> Result<AccountLinkOutcome, SyncError> {
+        if self.state.registry_receipt().is_none() || request.operation != Operation::AccountLink {
+            return Err(SyncError::InvalidField);
+        }
+        let response = AccountLinkResponse::from_cbor(bytes)?;
+        let receipt = response.parsed_receipt()?;
+        self.verify_link_receipt(request, &receipt)?;
+        Ok(response.status)
     }
 
     pub fn push_vault(
@@ -362,6 +431,7 @@ impl Client {
         let url = format!("{}/v1{path}", server.trim_end_matches('/'));
         let method = match operation {
             Operation::Register
+            | Operation::AccountLink
             | Operation::WriteVault(_)
             | Operation::PairingAppend
             | Operation::PairingMailbox => HttpMethod::Post,
@@ -405,6 +475,40 @@ impl Client {
             || (request.proof.is_some() && receipt.jti != request.stamp.jti)
         {
             return Err(SyncError::Tampered);
+        }
+        Ok(())
+    }
+
+    fn verify_link_receipt(
+        &self,
+        request: &ClientRequest,
+        receipt: &ServerReceipt,
+    ) -> Result<(), SyncError> {
+        self.verify_receipt(request, receipt)?;
+        check_pin(self.state.registry_head(), receipt.registry)?;
+        if self
+            .state
+            .registry_receipt()
+            .is_some_and(|previous| receipt.time < previous.time)
+        {
+            return Err(SyncError::StaleResponse);
+        }
+        for head in &receipt.vaults {
+            if let Some((seq, hash, counter)) = self.state.vault_head(head.vault) {
+                check_pin((seq, hash), (head.seq, head.hash))?;
+                if head.counter < counter {
+                    return Err(SyncError::Counter(CounterDrift::RolledBack));
+                }
+            }
+        }
+        if self.state.registry_head() == receipt.registry {
+            for vault in self.state.vault_ids() {
+                if self.state.receipt(vault).is_some()
+                    && !receipt.vaults.iter().any(|head| head.vault == vault)
+                {
+                    return Err(SyncError::MissingVault);
+                }
+            }
         }
         Ok(())
     }

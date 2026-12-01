@@ -1,6 +1,7 @@
 use astra_crypto::{RecoveryId, RecoveryKey, SealingKey, SigningKey, SymmetricKey, sha256};
 use astra_sync::{
-    AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
+    AccountCreateRequest, AccountCreateResponse, AccountLinkOutcome, AccountLinkRequest,
+    AccountLinkResponse, AccountLinkStatusResponse, CommitWriteRequest, CommitWriteResponse,
     CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, JTI_LEN,
     MAX_ENVELOPE_WIRE_LEN, MAX_INVITE_LEN, MAX_MAILBOX_BLOB_LEN, MAX_URL_LEN, MailboxCreateRequest,
     MailboxCreateResponse, MailboxKind, MailboxReadResponse, PAIRING_OFFLINE_SERVER,
@@ -988,4 +989,107 @@ fn canonical_cbor_rejects_unknown_fields_in_canonical_order() {
         cbor::decode_canonical::<PermissiveMinimal>(&smuggled_minimal, 256).err(),
         Some(SyncError::NonCanonical)
     );
+}
+
+#[test]
+fn account_link_messages_round_trip_and_validate_strictly() {
+    let key = signing_key(0x71);
+    let receipt = ServerReceipt::sign(
+        &key,
+        "https://sync.scala.gg/astra",
+        ACCOUNT,
+        DEVICE,
+        [0x11; 16],
+        1_700_000_000_000,
+        (2, [0x22; 32]),
+        vec![],
+    )
+    .unwrap()
+    .to_cbor();
+
+    let status = AccountLinkStatusResponse {
+        linked: false,
+        receipt: receipt.clone(),
+    };
+    assert_eq!(
+        AccountLinkStatusResponse::from_cbor(&status.to_cbor().unwrap()).unwrap(),
+        status
+    );
+
+    let linked_status = AccountLinkStatusResponse {
+        linked: true,
+        receipt: receipt.clone(),
+    };
+    assert_eq!(
+        AccountLinkStatusResponse::from_cbor(&linked_status.to_cbor().unwrap()).unwrap(),
+        linked_status
+    );
+
+    let request = AccountLinkRequest {
+        token: b"eyJ2IjoxfQ.sig-value_123".to_vec(),
+    };
+    assert_eq!(
+        AccountLinkRequest::from_cbor(&request.to_cbor().unwrap()).unwrap(),
+        request
+    );
+    assert_eq!(
+        AccountLinkRequest { token: Vec::new() }.to_cbor().err(),
+        Some(SyncError::InvalidField)
+    );
+    assert_eq!(
+        AccountLinkRequest {
+            token: vec![b'a'; 513],
+        }
+        .to_cbor()
+        .err(),
+        Some(SyncError::TooLarge)
+    );
+    assert_eq!(
+        AccountLinkRequest {
+            token: b"bad token".to_vec(),
+        }
+        .to_cbor()
+        .err(),
+        Some(SyncError::InvalidField)
+    );
+
+    for outcome in [
+        AccountLinkOutcome::Linked,
+        AccountLinkOutcome::AlreadyLinked,
+    ] {
+        let response = AccountLinkResponse {
+            linked: true,
+            status: outcome,
+            receipt: receipt.clone(),
+        };
+        assert_eq!(
+            AccountLinkResponse::from_cbor(&response.to_cbor().unwrap()).unwrap(),
+            response
+        );
+    }
+    assert_eq!(
+        AccountLinkResponse {
+            linked: false,
+            status: AccountLinkOutcome::Linked,
+            receipt: receipt.clone(),
+        }
+        .to_cbor()
+        .err(),
+        Some(SyncError::InvalidField)
+    );
+
+    for code in [
+        SyncErrorCode::LinkTokenInvalid,
+        SyncErrorCode::AlreadyLinked,
+    ] {
+        let body = SyncErrorBody {
+            error: code.clone(),
+            head: None,
+            retry_after: None,
+        };
+        assert_eq!(
+            SyncErrorBody::from_cbor(&body.to_cbor().unwrap()).unwrap(),
+            body
+        );
+    }
 }

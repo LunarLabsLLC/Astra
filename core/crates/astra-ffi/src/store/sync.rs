@@ -2,10 +2,11 @@ use std::collections::BTreeSet;
 
 use super::*;
 use astra_sync::{
-    Client, ClientRequest, CommitsReadResponse, HttpMethod, MAX_COMMIT_REQUEST_LEN, MAX_INVITE_LEN,
-    MAX_RECORDS_PER_VAULT, PairingBootstrap, PendingPairing, PushOutcome, RegistryResponse,
-    RequestProof, RequestStamp, ServerInfo, SnapshotPageResponse, SyncErrorBody, SyncErrorCode,
-    VerifiedPairing, WIRE_VERSION, validate_server_url,
+    AccountLinkOutcome, Client, ClientRequest, CommitsReadResponse, HttpMethod,
+    MAX_COMMIT_REQUEST_LEN, MAX_INVITE_LEN, MAX_RECORDS_PER_VAULT, PairingBootstrap,
+    PendingPairing, PushOutcome, RegistryResponse, RequestProof, RequestStamp, ServerInfo,
+    SignupMode, SnapshotPageResponse, SyncErrorBody, SyncErrorCode, VerifiedPairing, WIRE_VERSION,
+    validate_server_url,
 };
 
 #[derive(uniffi::Enum)]
@@ -88,8 +89,28 @@ pub trait SyncTransport: Send + Sync {
     fn send(&self, request: SyncRequest) -> Result<SyncResponse, SyncTransportError>;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SyncSignupMode {
+    Invite,
+    Open,
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SyncServerInfo {
+    pub signup_mode: SyncSignupMode,
+    pub connect_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AccountLinkResult {
+    Linked,
+    AlreadyLinked,
+}
+
 #[derive(uniffi::Record)]
 pub struct SyncStatus {
+    pub account_id: String,
     pub server_url: Option<String>,
     pub registered: bool,
     pub vaults: Vec<VaultSyncStatus>,
@@ -146,6 +167,23 @@ impl PairingScan {
     pub fn verification_code(&self) -> String {
         self.code.clone()
     }
+}
+
+#[uniffi::export]
+pub fn sync_server_info(
+    server_url: String,
+    transport: Arc<dyn SyncTransport>,
+) -> Result<SyncServerInfo, AstraError> {
+    validate_server_url(&server_url)?;
+    let info = fetch_server_info(&server_url, |request| send(transport.as_ref(), request))?;
+    Ok(SyncServerInfo {
+        signup_mode: match info.signup_mode {
+            SignupMode::Invite => SyncSignupMode::Invite,
+            SignupMode::Open => SyncSignupMode::Open,
+            SignupMode::Closed => SyncSignupMode::Closed,
+        },
+        connect_url: info.connect_url,
+    })
 }
 
 #[uniffi::export]
@@ -368,6 +406,7 @@ impl AstraStore {
         self.with(|session| {
             let state = session.store.sync_checkpoint()?;
             Ok(SyncStatus {
+                account_id: hex(&state.account().0),
                 server_url: state.server_pin().map(|(server, _)| server.to_owned()),
                 registered: state.registry_receipt().is_some(),
                 vaults: state
@@ -377,6 +416,63 @@ impl AstraStore {
                         last_synced_ms: state.receipt(vault).map(|receipt| receipt.time),
                     })
                     .collect(),
+            })
+        })
+    }
+
+    pub fn account_link_status(
+        &self,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<bool, AstraError> {
+        self.with_released(|session| {
+            let client = Client::open(&session.store)?;
+            if client.state().registry_receipt().is_none() {
+                return Err(AstraError::NotAllowed);
+            }
+            let request = client.account_link_status(&session.store.sync_signer()?, stamp()?)?;
+            let response = self.send_sync(transport.as_ref(), (&request).into())?;
+            let body = link_response_body(&response)?;
+            Ok(client.accept_account_link_status(&request, body)?)
+        })
+    }
+
+    pub fn link_account(
+        &self,
+        expected_server_url: String,
+        expected_account_id: String,
+        token: SecretBytes,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<AccountLinkResult, AstraError> {
+        validate_server_url(&expected_server_url)?;
+        if !is_hex_account_id(&expected_account_id)
+            || token.bytes().is_empty()
+            || token.bytes().len() > MAX_INVITE_LEN
+            || !token
+                .bytes()
+                .iter()
+                .all(|byte| (0x21..=0x7e).contains(byte))
+        {
+            return Err(AstraError::InvalidInput);
+        }
+        self.with_released(|session| {
+            let client = Client::open(&session.store)?;
+            if client.state().registry_receipt().is_none()
+                || client.state().server_pin().map(|(server, _)| server)
+                    != Some(expected_server_url.as_str())
+                || hex(&client.state().account().0) != expected_account_id
+            {
+                return Err(AstraError::NotAllowed);
+            }
+            let request = client.link_account(
+                &session.store.sync_signer()?,
+                token.bytes().to_vec(),
+                stamp()?,
+            )?;
+            let response = self.send_sync(transport.as_ref(), (&request).into())?;
+            let body = link_response_body(&response)?;
+            Ok(match client.accept_account_link(&request, body)? {
+                AccountLinkOutcome::Linked => AccountLinkResult::Linked,
+                AccountLinkOutcome::AlreadyLinked => AccountLinkResult::AlreadyLinked,
             })
         })
     }
@@ -399,20 +495,9 @@ impl AstraStore {
                 Some((server, _)) if server == server_url => Client::open(store)?,
                 Some(_) => return Err(AstraError::NotAllowed),
                 None => {
-                    let response = self.send_sync(
-                        transport.as_ref(),
-                        SyncRequest {
-                            method: SyncMethod::Get,
-                            url: format!("{}/v1/info", server_url.trim_end_matches('/')),
-                            body: Vec::new(),
-                            proof: None,
-                            mailbox_read_secret: None,
-                        },
-                    )?;
-                    let info = ServerInfo::from_cbor(response.body_for(&[200])?)?;
-                    if !info.versions.contains(&WIRE_VERSION) {
-                        return Err(AstraError::Unsupported);
-                    }
+                    let info = fetch_server_info(&server_url, |request| {
+                        self.send_sync(transport.as_ref(), request)
+                    })?;
                     Client::turn_on_sync(store, &server_url, info.receipt_key)?
                 }
             };
@@ -657,6 +742,48 @@ fn transient_sync(error: AstraError) -> bool {
                 status: 408 | 429 | 500..=599
             }
     )
+}
+
+fn fetch_server_info(
+    server_url: &str,
+    send_request: impl FnOnce(SyncRequest) -> Result<SyncResponse, AstraError>,
+) -> Result<ServerInfo, AstraError> {
+    let response = send_request(SyncRequest {
+        method: SyncMethod::Get,
+        url: format!("{}/v1/info", server_url.trim_end_matches('/')),
+        body: Vec::new(),
+        proof: None,
+        mailbox_read_secret: None,
+    })?;
+    let info = ServerInfo::from_cbor(response.body_for(&[200])?)?;
+    if !info.versions.contains(&WIRE_VERSION) {
+        return Err(AstraError::Unsupported);
+    }
+    Ok(info)
+}
+
+fn link_response_body(response: &SyncResponse) -> Result<&[u8], AstraError> {
+    if response.status == 200 {
+        return response.body_for(&[200]);
+    }
+    if response.body.len() <= MAX_COMMIT_REQUEST_LEN
+        && let Ok(error) = SyncErrorBody::from_cbor(&response.body)
+    {
+        match (response.status, error.error) {
+            (403, SyncErrorCode::Unsupported) => return Err(AstraError::Unsupported),
+            (403, SyncErrorCode::LinkTokenInvalid) => return Err(AstraError::LinkTokenInvalid),
+            (409, SyncErrorCode::AlreadyLinked) => return Err(AstraError::AccountAlreadyLinked),
+            _ => {}
+        }
+    }
+    response.body_for(&[200])
+}
+
+fn is_hex_account_id(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn send(transport: &dyn SyncTransport, request: SyncRequest) -> Result<SyncResponse, AstraError> {

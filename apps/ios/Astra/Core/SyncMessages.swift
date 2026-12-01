@@ -28,6 +28,37 @@ enum SyncMessages {
         }
     }
 
+    static func scalaCloudFailure(_ error: Error, server: String) -> String? {
+        switch error {
+        case ScalaCloudConnectError.cancelled:
+            return nil
+        case ScalaCloudConnectError.invalidGrant:
+            return "The Scala Cloud sign-in expired. Try again."
+        case ScalaCloudConnectError.accountDeleting:
+            return "This Scala Cloud account is being deleted."
+        case ScalaCloudConnectError.syncDisabled:
+            return "Astra Sync isn’t turned on for this Scala Cloud account."
+        case ScalaCloudConnectError.syncAccountLimit:
+            return "This Scala Cloud account already has a sync account. Pair this iPhone from a device that uses it instead."
+        case ScalaCloudConnectError.rateLimited:
+            return "Too many requests. Wait a few minutes and try again."
+        case ScalaCloudConnectError.unsupportedServer:
+            return "This server doesn’t support signing in with Scala Cloud."
+        case ScalaCloudConnectError.transportFailed:
+            return "Astra couldn’t reach Scala Cloud. Check your connection and try again."
+        case AstraError.AccountAlreadyLinked:
+            return "This sync account is already linked to a different Scala Cloud account."
+        case AstraError.LinkTokenInvalid:
+            return "Scala Cloud didn’t accept the link. Try again."
+        case AstraError.SyncHttp(status: 403):
+            return "The server refused the Scala Cloud sign-in. Try again."
+        case let astra as AstraError:
+            return Self.failure(astra, server: server)
+        default:
+            return "Astra couldn’t connect to Scala Cloud. Try again."
+        }
+    }
+
     static func host(_ server: String) -> String {
         URL(string: server)?.host ?? server
     }

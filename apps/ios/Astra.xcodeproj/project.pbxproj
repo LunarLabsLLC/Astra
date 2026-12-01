@@ -117,6 +117,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
+				Astra.entitlements,
 			);
 			target = A50000000000000000000005;
 		};
@@ -341,6 +342,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				CODE_SIGN_ENTITLEMENTS = Astra/Astra.entitlements;
 				INFOPLIST_FILE = Astra/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Astra;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
@@ -368,6 +370,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				CODE_SIGN_ENTITLEMENTS = Astra/Astra.entitlements;
 				INFOPLIST_FILE = Astra/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Astra;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";

@@ -40,6 +40,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var syncOffline = false
     @Published private(set) var syncError: String?
     @Published private(set) var syncStopped = false
+    @Published private(set) var scalaCloudLinked: Bool?
     @Published var setNewPasswordAfterRecovery = false
     @Published var lockDelay: Int {
         didSet { UserDefaults.standard.set(lockDelay, forKey: "lockDelay") }
@@ -484,6 +485,7 @@ final class AppModel: ObservableObject {
         syncStatus = nil
         syncReady = false
         syncError = nil
+        scalaCloudLinked = nil
         shownCounterCodes = [:]
         recoveryCredential = nil
         setNewPasswordAfterRecovery = false
@@ -594,6 +596,80 @@ final class AppModel: ObservableObject {
     func enableSync(server: String, invite: Data?) async throws {
         try await performSync(server: server) { store, transport in
             try store.turnOnSync(serverUrl: server, invite: invite, transport: transport)
+        }
+    }
+
+    func refreshScalaCloudLink(config: ScalaCloudConfig = .production) async {
+        guard phase == .open, !syncBusy, !syncOffline, !syncStopped,
+              syncStatus?.registered == true, syncStatus?.serverUrl == config.syncURL else { return }
+        let session = syncSession
+        let store = store
+        let server = config.syncURL
+        let linked = try? await Task.detached {
+            try store.accountLinkStatus(transport: SyncSessionTransport(server: server))
+        }.value
+        guard phase == .open, session == syncSession else { return }
+        scalaCloudLinked = linked
+    }
+
+    func connectScalaCloud(
+        config: ScalaCloudConfig = .production,
+        authorizer: ScalaCloudBrowserAuthorizer? = nil,
+        gateway: ScalaCloudGatewayTransport = URLSessionGatewayTransport()
+    ) async throws {
+        guard phase == .open, !syncBusy, !syncStopped, !syncOffline, syncReady else {
+            throw AstraError.NotAllowed
+        }
+        let server = config.syncURL
+        if let pinned = syncStatus?.serverUrl, pinned != server {
+            throw ScalaCloudConnectError.unsupportedServer
+        }
+        let flow: ScalaCloudFlow
+        if syncStatus?.registered == true, let accountId = syncStatus?.accountId {
+            flow = .linkExisting(accountId: accountId)
+        } else {
+            flow = .enroll
+        }
+        guard let callbackHost = config.returnHost, let callbackPath = config.returnPath else {
+            throw ScalaCloudConnectError.unsupportedServer
+        }
+        let session = syncSession
+        let info = try await Task.detached {
+            try syncServerInfo(serverUrl: server, transport: SyncSessionTransport(server: server))
+        }.value
+        let pkce = try PKCEPair.generate()
+        let url = try ScalaCloudConnect.authorizationURL(
+            config: config, advertisedConnectURL: info.connectUrl, flow: flow, challenge: pkce.challenge
+        )
+        let callback: URL
+        do {
+            systemPromptOpen = true
+            defer { systemPromptOpen = false }
+            callback = try await (authorizer ?? SystemBrowserAuthorizer())
+                .authorize(url: url, callbackHost: callbackHost, callbackPath: callbackPath)
+        }
+        guard phase == .open, session == syncSession else { throw AstraError.Locked }
+        let code = try ScalaCloudConnect.parseCallback(callback, expectedReturnURL: config.returnURL)
+        switch flow {
+        case .enroll:
+            let grant = try await ScalaCloudConnect.exchangeEnrollCode(
+                config: config, code: code, verifier: pkce.verifier, expectedServer: server, transport: gateway
+            )
+            guard phase == .open, session == syncSession else { throw AstraError.Locked }
+            try await enableSync(server: server, invite: grant.token)
+            scalaCloudLinked = true
+        case .linkExisting(let accountId):
+            let grant = try await ScalaCloudConnect.exchangeLinkCode(
+                config: config, code: code, verifier: pkce.verifier, expectedAccountId: accountId,
+                expectedServer: server, transport: gateway
+            )
+            guard phase == .open, session == syncSession else { throw AstraError.Locked }
+            try await performSync(server: server) { store, transport in
+                _ = try store.linkAccount(
+                    expectedServerUrl: server, expectedAccountId: accountId, token: grant.token, transport: transport
+                )
+            }
+            scalaCloudLinked = true
         }
     }
 

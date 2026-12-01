@@ -94,12 +94,22 @@ final class AstraUITests: XCTestCase {
         createVault()
         app.tabBars.buttons["Settings"].tap()
         app.buttons["settings-sync"].tap()
+        let disclosure = app.buttons["sync-privacy-disclosure"]
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["What the server sees"].exists)
+        disclosure.tap()
+        XCTAssertTrue(app.staticTexts["What the server sees"].waitForExistence(timeout: 5))
+        disclosure.tap()
         let turnOn = app.buttons["Turn on sync"]
+        if !turnOn.isHittable {
+            app.scrollViews.firstMatch.swipeUp()
+        }
         XCTAssertTrue(turnOn.waitForExistence(timeout: 5))
-        XCTAssertFalse(turnOn.isEnabled)
+        XCTAssertTrue(app.staticTexts["On the first compatible connection to sync.scala.gg, Astra saves the server’s receipt-signing key."].exists)
+        XCTAssertTrue(turnOn.isEnabled)
         let custom = app.buttons["Use another server"]
         if !custom.isHittable {
-            app.scrollViews.firstMatch.swipeUp()
+            app.scrollViews.firstMatch.swipeDown()
         }
         custom.tap()
         let address = app.textFields["Server address"]
