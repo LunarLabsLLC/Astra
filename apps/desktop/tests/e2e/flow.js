@@ -301,10 +301,12 @@
     button("Sync").click();
     await until(() => heading("Sync"), "sync settings");
     const syncSetup = document.querySelector(".sync-action");
-    await report(syncSetup?.disabled && syncSetup.textContent === "Turn on sync" ? "ok" : "fail", "sync setup starts with the invite action disabled");
+    await report(syncSetup && !syncSetup.disabled && syncSetup.textContent === "Turn on sync" ? "ok" : "fail", "sync setup starts ready to turn on without an invite token");
     button("Use another server").click();
     await until(() => document.activeElement?.id === "sync-server", "custom server field focus");
     type(document.getElementById("sync-server"), "https://127.0.0.1:1/astra");
+    button("Have an invite token?").click();
+    await until(() => document.activeElement?.id === "sync-token", "optional invite field focus");
     type(document.getElementById("sync-token"), "test-invite");
     syncSetup.click();
     await until(() => document.getElementById("sync-error")?.textContent.includes("couldn't reach"), "offline sync setup");
