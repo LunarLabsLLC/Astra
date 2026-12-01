@@ -173,6 +173,11 @@ async function start() {
 async function route() {
   const status = await refreshStatus();
   if (!status.exists) return welcome();
+  if (status.unsupported) {
+    state.sync = null;
+    state.syncError = null;
+    return unsupportedVaultScreen();
+  }
   if (!status.unlocked) {
     state.sync = null;
     state.syncError = null;
@@ -182,6 +187,40 @@ async function route() {
   await refreshSync();
   if (status.recoveryPending) return recoveryStep();
   return codes();
+}
+
+function unsupportedVaultScreen() {
+  const err = errorLine("unsupported-vault-error");
+  const erase = h("button", {
+    class: "btn danger d",
+    type: "button",
+    onclick: () => confirmDialog(
+      "Erase this vault?",
+      ["This permanently deletes the vault and device key on this computer so you can create a new vault. This can't be undone."],
+      {
+        label: "Erase vault",
+        danger: true,
+        run: async (close) => {
+          close();
+          try {
+            await invoke("reset_unsupported_vault");
+            await route();
+          } catch {
+            say(err, "Astra couldn't erase the vault. Try again.");
+          }
+        },
+      },
+    ),
+  }, "Erase vault and start over");
+  show(column(
+    mark(48),
+    h("h1", { class: "t1", text: "This vault uses an unsupported format" }),
+    h("p", { text: "This vault was created with a different version of Astra and can't be opened by this build. Your vault file hasn't been changed." }),
+    h("p", { class: "sub", text: "If this vault holds accounts you need, install the version of Astra that created it first. If it only has test accounts, you can erase it and start fresh." }),
+    err,
+    erase,
+  ));
+  erase.focus();
 }
 
 function locked() {

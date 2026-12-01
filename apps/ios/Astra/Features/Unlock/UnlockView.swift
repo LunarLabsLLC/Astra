@@ -166,6 +166,39 @@ struct KeyMissingView: View {
     }
 }
 
+struct UnsupportedVaultView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var confirmingErase = false
+
+    var body: some View {
+        Scaffold {
+            EmptyView()
+        } content: {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                Text("This vault uses an unsupported format").textStyle(.title1).foregroundStyle(Palette.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.top, Space.s12)
+                Text("This vault was created with a different version of Astra and can't be opened by this build. Your vault file hasn't been changed.")
+                    .textStyle(.body).foregroundStyle(Palette.textSecondary)
+                Text("If this vault holds accounts you need, install the version of Astra that created it first. If it only has test accounts, you can erase it and start fresh.")
+                    .textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
+            }
+        } bottom: {
+            Button("Erase vault and start over") { confirmingErase = true }
+                .astraButton(.danger)
+                .accessibilityIdentifier("erase-unsupported-vault")
+        }
+        .alert("Erase this vault?", isPresented: $confirmingErase) {
+            Button("Cancel", role: .cancel) {}
+            Button("Erase vault", role: .destructive) {
+                _ = model.resetUnsupportedVault()
+            }
+        } message: {
+            Text("This permanently deletes the vault and device key on this iPhone so you can create a new vault. This can't be undone.")
+        }
+    }
+}
+
 struct PasswordSheet: View {
     @EnvironmentObject private var model: AppModel
     @State private var password = ""

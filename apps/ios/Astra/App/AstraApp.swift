@@ -32,6 +32,7 @@ struct RootView: View {
             case .locked: UnlockView()
             case .unlockFailed: UnlockFailedView()
             case .keyMissing: KeyMissingView()
+            case .unsupportedVault: UnsupportedVaultView()
             case .open: MainTabs()
             }
             if scenePhase != .active {

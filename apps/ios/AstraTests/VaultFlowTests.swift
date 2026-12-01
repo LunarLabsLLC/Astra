@@ -1,4 +1,5 @@
 import CryptoKit
+import SQLite3
 import XCTest
 @testable import Astra
 
@@ -170,5 +171,30 @@ final class VaultFlowTests: XCTestCase {
         #else
         throw XCTSkip("simulator only")
         #endif
+    }
+
+    @MainActor
+    func testAnUnsupportedVaultShowsTheUnsupportedPhaseAndCanBeReset() async throws {
+        let initial = AppModel(directory: directory)
+        try await initial.createVault(method: .biometry)
+        initial.store.lock()
+
+        let compatible = AppModel(directory: directory)
+        XCTAssertEqual(compatible.phase, .locked)
+        XCTAssertFalse(compatible.resetUnsupportedVault())
+        XCTAssertTrue(compatible.store.exists())
+
+        let vaultPath = directory.appendingPathComponent("vault.sqlite").path
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(vaultPath, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, "PRAGMA user_version = 2;", nil, nil, nil), SQLITE_OK)
+
+        let unsupported = AppModel(directory: directory)
+        XCTAssertEqual(unsupported.phase, .unsupportedVault)
+        XCTAssertTrue(unsupported.resetUnsupportedVault())
+        XCTAssertEqual(unsupported.phase, .welcome)
+        XCTAssertFalse(unsupported.store.exists())
+        XCTAssertNil(unsupported.keys.record)
     }
 }
