@@ -1,0 +1,744 @@
+use std::io::Read;
+use std::path::Path;
+use std::sync::OnceLock;
+
+use astra_ffi::{
+    AnchorError, AnchorPoint, AstraError, AstraStore, DeviceKeyError, NewProtection, PairingOffer,
+    PasswordProfile, ProtectionLevel, SecretBytes, SyncMethod, SyncRequest, SyncResponse,
+    SyncTransport, SyncTransportError, WrappingKey, pairing_accept, pairing_offer,
+};
+use astra_sync::{
+    Client, MAX_COMMIT_REQUEST_LEN, MAX_INVITE_LEN, PairingQr, PushOutcome, RequestStamp,
+    ServerInfo, SyncError, SyncErrorBody, SyncErrorCode, WIRE_VERSION, validate_htu,
+    validate_server_url,
+};
+use data_encoding::BASE64URL_NOPAD;
+use qrcode::{Color, EcLevel, QrCode};
+use serde::Serialize;
+
+use super::*;
+
+struct Transport<'a> {
+    client: reqwest::blocking::Client,
+    valid: Box<dyn Fn() -> bool + Send + Sync + 'a>,
+    received: Box<dyn Fn() + Send + Sync + 'a>,
+}
+
+impl<'a> Transport<'a> {
+    fn new(
+        valid: impl Fn() -> bool + Send + Sync + 'a,
+        received: impl Fn() + Send + Sync + 'a,
+    ) -> Outcome<Self> {
+        let client = reqwest::blocking::Client::builder()
+            .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|_| UiError::SyncOffline)?;
+        Ok(Self {
+            client,
+            valid: Box::new(valid),
+            received: Box::new(received),
+        })
+    }
+
+    fn request(&self, request: SyncRequest) -> Outcome<SyncResponse> {
+        if !(self.valid)() {
+            return Err(UiError::Locked);
+        }
+        let response = self.send(request).map_err(|_| UiError::SyncOffline)?;
+        if !(self.valid)() {
+            return Err(UiError::Locked);
+        }
+        Ok(response)
+    }
+}
+
+impl SyncTransport for Transport<'_> {
+    fn send(&self, request: SyncRequest) -> Result<SyncResponse, SyncTransportError> {
+        let failed = SyncTransportError::Failed;
+        if !(self.valid)() {
+            return Err(failed);
+        }
+        validate_htu(&request.url).map_err(|_| failed)?;
+        let url = reqwest::Url::parse(&request.url).map_err(|_| failed)?;
+        let path = request.url[8..]
+            .split_once('/')
+            .map(|(_, rest)| rest)
+            .ok_or(failed)?;
+        if url.path().strip_prefix('/') != Some(path.split('?').next().ok_or(failed)?)
+            || url.query() != path.split_once('?').map(|(_, query)| query)
+        {
+            return Err(failed);
+        }
+        let mut builder = match request.method {
+            SyncMethod::Get => self.client.get(url),
+            SyncMethod::Post => self
+                .client
+                .post(url)
+                .header("Content-Type", "application/cbor")
+                .body(request.body),
+        };
+        builder = builder.header("Accept", "application/cbor");
+        if let Some(proof) = request.proof {
+            let mut value = reqwest::header::HeaderValue::from_str(&proof).map_err(|_| failed)?;
+            value.set_sensitive(true);
+            builder = builder.header("Astra-Proof", value);
+        }
+        let mailbox = request.mailbox_read_secret.is_some();
+        if let Some(secret) = request.mailbox_read_secret {
+            let secret = lower_secret(secret);
+            let mut authorization = Zeroizing::new(String::from("Bearer "));
+            authorization.push_str(&Zeroizing::new(BASE64URL_NOPAD.encode(&secret)));
+            let mut value =
+                reqwest::header::HeaderValue::from_str(&authorization).map_err(|_| failed)?;
+            value.set_sensitive(true);
+            builder = builder.header(reqwest::header::AUTHORIZATION, value);
+        }
+        let response = builder.send().map_err(|_| failed)?;
+        let status = response.status().as_u16();
+        if mailbox && status == 200 && (self.valid)() {
+            (self.received)();
+        }
+        let mut body = Vec::new();
+        response
+            .take((MAX_COMMIT_REQUEST_LEN + 1) as u64)
+            .read_to_end(&mut body)
+            .map_err(|_| failed)?;
+        if body.len() > MAX_COMMIT_REQUEST_LEN || !(self.valid)() {
+            return Err(failed);
+        }
+        Ok(SyncResponse { status, body })
+    }
+}
+
+fn lower_secret(secret: SecretBytes) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(<SecretBytes as uniffi::CustomType<astra_ffi::UniFfiTag>>::lower(secret))
+}
+
+pub(super) struct Pairing {
+    id: u64,
+    offer: Arc<PairingOffer>,
+    destination: OnceLock<Arc<AstraStore>>,
+    cancelled: AtomicBool,
+    expires: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingView {
+    id: u64,
+    code: String,
+    width: usize,
+    modules: Vec<bool>,
+    expires_ms: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncView {
+    server: Option<String>,
+    pub registered: bool,
+    ready: bool,
+    blocked: Option<UiError>,
+    pub stopped: bool,
+    vaults: Vec<SyncVault>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncVault {
+    name: String,
+    last_synced_ms: Option<u64>,
+}
+
+impl Desktop {
+    pub fn pairing_start(&self, server: String) -> Outcome<PairingView> {
+        validate_server_url(&server).map_err(|_| UiError::SyncAddress)?;
+        let mut active = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
+        if self.vault_path.exists() {
+            return Err(UiError::Exists);
+        }
+        if active.is_some() {
+            return Err(UiError::SyncBusy);
+        }
+        let offer = pairing_offer(server).map_err(sync_error)?;
+        let bytes = lower_secret(offer.qr().map_err(sync_error)?);
+        let expires = PairingQr::from_cbor(&bytes)
+            .map_err(|_| UiError::Internal)?
+            .expiry();
+        let payload = Zeroizing::new(BASE64URL_NOPAD.encode(&bytes));
+        let qr = QrCode::with_error_correction_level(payload.as_bytes(), EcLevel::M)
+            .map_err(|_| UiError::SyncAddress)?;
+        let id = self.pairing_ids.fetch_add(1, Ordering::SeqCst);
+        let view = PairingView {
+            id,
+            code: offer.verification_code().map_err(sync_error)?,
+            width: qr.width(),
+            modules: qr
+                .into_colors()
+                .into_iter()
+                .map(|color| color == Color::Dark)
+                .collect(),
+            expires_ms: expires,
+        };
+        *active = Some(Arc::new(Pairing {
+            id,
+            offer,
+            destination: OnceLock::new(),
+            cancelled: AtomicBool::new(false),
+            expires,
+        }));
+        Ok(view)
+    }
+
+    pub fn pairing_cancel(&self, id: Option<u64>) {
+        let mut active = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
+        if active
+            .as_ref()
+            .is_some_and(|pairing| id.is_none_or(|id| id == pairing.id))
+            && let Some(pairing) = active.take()
+        {
+            pairing.cancelled.store(true, Ordering::SeqCst);
+            if let Some(destination) = pairing.destination.get() {
+                destination.lock();
+            }
+        }
+    }
+
+    pub fn pairing_receive(
+        &self,
+        id: u64,
+        code: String,
+        password: Option<Zeroizing<String>>,
+        progress: impl Fn(&'static str) + Send + Sync + Clone + 'static,
+    ) -> Outcome<Protection> {
+        let _creating = self.creating.try_lock().map_err(|_| UiError::SyncBusy)?;
+        let pairing = self
+            .pairing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|pairing| pairing.id == id)
+            .cloned()
+            .ok_or(UiError::PairingExpired)?;
+        let epoch = self.locks.load(Ordering::SeqCst);
+        if self.vault_path.exists() {
+            return Err(UiError::Exists);
+        }
+        if password
+            .as_ref()
+            .is_some_and(|password| Self::password_strength(password) == PasswordStrength::Weak)
+        {
+            return Err(UiError::WeakPassword);
+        }
+        let anchor = self.anchor()?;
+        if anchor.is_none() && password.is_none() {
+            return Err(UiError::PasswordRequired);
+        }
+        let parent = self.vault_path.parent().ok_or(UiError::Storage)?;
+        create_private_dir(parent)?;
+        let stage = tempfile::Builder::new()
+            .prefix(".astra-pairing-")
+            .tempdir_in(parent)
+            .map_err(|_| UiError::Storage)?;
+        let staged_path = stage.path().join("vault.sqlite");
+        let destination = AstraStore::new(staged_path.to_str().ok_or(UiError::Storage)?.to_owned());
+        if anchor.is_some() {
+            destination
+                .bind_anchor(Arc::new(KeystoreAnchor(self.keystore.clone())))
+                .map_err(sync_error)?;
+        }
+        pairing
+            .destination
+            .set(destination.clone())
+            .map_err(|_| UiError::SyncBusy)?;
+        let received = Arc::new(AtomicBool::new(false));
+        let transport = Arc::new(Transport::new(
+            {
+                let pairing = pairing.clone();
+                move || !pairing.cancelled.load(Ordering::SeqCst)
+            },
+            {
+                let received = received.clone();
+                let progress = progress.clone();
+                move || {
+                    received.store(true, Ordering::SeqCst);
+                    progress("receiving");
+                }
+            },
+        )?);
+        let binding = if anchor.is_some() {
+            Some(new_binding()?)
+        } else {
+            None
+        };
+        let key = binding.as_ref().map(|binding| {
+            Arc::new(PairingKey {
+                keystore: self.keystore.clone(),
+                binding: binding.clone(),
+                key: Mutex::new(None),
+            })
+        });
+        let result = (|| {
+            let mut head_retries = 0u8;
+            loop {
+                if pairing.cancelled.load(Ordering::SeqCst) {
+                    return Err(UiError::Locked);
+                }
+                if unix_now().saturating_mul(1000) >= pairing.expires {
+                    return Err(UiError::PairingExpired);
+                }
+                let protection = match (&key, &password) {
+                    (Some(key), _) => NewProtection::Device {
+                        key: astra_ffi::DeviceKey::Wrapping { key: key.clone() },
+                    },
+                    (None, Some(password)) => NewProtection::Password {
+                        password: password.as_bytes().to_vec().into(),
+                        profile: PasswordProfile::Standard,
+                    },
+                    _ => return Err(UiError::PasswordRequired),
+                };
+                match pairing_accept(
+                    pairing.offer.clone(),
+                    code.clone(),
+                    transport.clone(),
+                    destination.clone(),
+                    protection,
+                ) {
+                    Ok(()) => break,
+                    Err(AstraError::SyncHttp { status: 404 })
+                        if !received.load(Ordering::SeqCst) =>
+                    {
+                        progress("waiting")
+                    }
+                    Err(AstraError::SyncHeadMoved) if head_retries < 5 => {
+                        head_retries += 1;
+                        progress("waiting");
+                    }
+                    Err(
+                        AstraError::SyncTransport
+                        | AstraError::SyncHttp {
+                            status: 408 | 500..=599,
+                        },
+                    ) => progress("offline"),
+                    Err(error) => return Err(sync_error(error)),
+                }
+                for _ in 0..24 {
+                    if pairing.cancelled.load(Ordering::SeqCst) {
+                        return Err(UiError::Locked);
+                    }
+                    std::thread::sleep(Duration::from_millis(125));
+                }
+            }
+            destination.lock();
+            let device = key
+                .as_ref()
+                .map(|key| key.key.lock().map_err(|_| UiError::Keyring))
+                .transpose()?;
+            let device = device.as_ref().and_then(|key| key.as_ref());
+            let unlock = || match (device, &password) {
+                (Some(key), _) => Ok((Unlock::Device(key), Protection::DesktopKeyring)),
+                (None, Some(password)) => Ok((
+                    Unlock::Password(password.as_bytes()),
+                    Protection::PasswordOnly,
+                )),
+                _ => Err(UiError::Keyring),
+            };
+            let open = |path: &Path| {
+                let (credential, protection) = unlock()?;
+                let store = match &anchor {
+                    Some(anchor) => VaultStore::unlock_anchored(path, credential, anchor.clone()),
+                    None => VaultStore::unlock(path, credential),
+                }?;
+                Ok::<_, UiError>((store, protection))
+            };
+            if device.is_some()
+                && let Some(password) = &password
+            {
+                let (mut store, _) = open(&staged_path)?;
+                store.set_master_password(password.as_bytes(), PROFILE, None)?;
+            }
+            if pairing.cancelled.load(Ordering::SeqCst) {
+                return Err(UiError::Locked);
+            }
+            if let Some(binding) = &binding {
+                self.write_binding(binding)?;
+            }
+            std::fs::hard_link(&staged_path, &self.vault_path).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    UiError::Exists
+                } else {
+                    UiError::Storage
+                }
+            })?;
+            let published = open(&self.vault_path).and_then(|(store, protection)| {
+                let active = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
+                if active
+                    .as_ref()
+                    .is_none_or(|current| !Arc::ptr_eq(current, &pairing))
+                {
+                    return Err(UiError::Locked);
+                }
+                self.install(store, protection, epoch, false)
+            });
+            if published.is_err() {
+                let _ = std::fs::remove_file(&self.vault_path);
+            }
+            published
+        })();
+        if result.is_err()
+            && let Some(binding) = &binding
+        {
+            if key
+                .as_ref()
+                .is_some_and(|key| key.key.lock().is_ok_and(|key| key.is_some()))
+            {
+                self.keystore.remove(binding);
+            }
+            if self.binding().as_ref() == Some(binding) {
+                let _ = std::fs::remove_file(&self.binding_path);
+            }
+        }
+        self.pairing_cancel(Some(id));
+        result
+    }
+
+    pub fn sync_status(&self) -> Outcome<SyncView> {
+        self.with(|session| {
+            let state = match session.store.sync_checkpoint() {
+                Ok(state) => state,
+                Err(
+                    error @ (VaultError::RotationRequired | VaultError::RecoveryKeyUnconfirmed),
+                ) => {
+                    return Ok(SyncView {
+                        server: None,
+                        registered: false,
+                        ready: false,
+                        blocked: Some(if error == VaultError::RecoveryKeyUnconfirmed {
+                            UiError::SyncRecovery
+                        } else {
+                            UiError::SyncNotReady
+                        }),
+                        stopped: self.sync_stopped.load(Ordering::SeqCst),
+                        vaults: Vec::new(),
+                    });
+                }
+                Err(error) => return Err(error.into()),
+            };
+            Ok(SyncView {
+                server: state.server_pin().map(|(server, _)| server.to_owned()),
+                registered: state.registry_receipt().is_some(),
+                ready: true,
+                blocked: None,
+                stopped: self.sync_stopped.load(Ordering::SeqCst),
+                vaults: state
+                    .vault_ids()
+                    .map(|vault| SyncVault {
+                        name: vault_name(&session.store, vault),
+                        last_synced_ms: state.receipt(vault).map(|receipt| receipt.time),
+                    })
+                    .collect(),
+            })
+        })
+    }
+
+    pub fn sync(&self, setup: Option<(String, Option<Zeroizing<String>>)>) -> Outcome<()> {
+        let (mut session, epoch) = {
+            let mut guard = self.session();
+            let session = guard.as_mut().ok_or(UiError::Locked)?;
+            let state = session.store.sync_checkpoint()?;
+            session.recovered = None;
+            if setup.is_none() && state.registry_receipt().is_none() {
+                return Ok(());
+            }
+            if self.sync_stopped.load(Ordering::SeqCst) {
+                return Err(UiError::SyncIntegrity);
+            }
+            let epoch = self.locks.load(Ordering::SeqCst);
+            self.sync_epoch.store(epoch, Ordering::SeqCst);
+            self.syncing.store(true, Ordering::SeqCst);
+            (guard.take().ok_or(UiError::Locked)?, epoch)
+        };
+        let valid = || self.locks.load(Ordering::SeqCst) == epoch;
+        let result = Transport::new(valid, || {})
+            .and_then(|transport| run_sync(&mut session.store, setup, &transport));
+        let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        if result == Err(UiError::SyncIntegrity) {
+            self.sync_stopped.store(true, Ordering::SeqCst);
+        }
+        if valid() && result != Err(UiError::Stale) {
+            *guard = Some(session);
+        }
+        self.syncing.store(false, Ordering::SeqCst);
+        self.sync_done.notify_all();
+        result
+    }
+}
+
+impl astra_ffi::FreshnessAnchor for KeystoreAnchor {
+    fn anchor_read(&self, store: String) -> Result<Option<AnchorPoint>, AnchorError> {
+        self.0
+            .read_anchor(&store)
+            .map(|point| {
+                point.map(|(generation, digest)| AnchorPoint {
+                    generation,
+                    digest: digest.to_vec(),
+                })
+            })
+            .map_err(|_| AnchorError::Failed)
+    }
+
+    fn anchor_write(
+        &self,
+        store: String,
+        generation: u64,
+        digest: Vec<u8>,
+    ) -> Result<(), AnchorError> {
+        self.0
+            .write_anchor(
+                &store,
+                generation,
+                &digest.try_into().map_err(|_| AnchorError::Failed)?,
+            )
+            .map_err(|_| AnchorError::Failed)
+    }
+}
+
+struct PairingKey {
+    keystore: Arc<dyn Keystore>,
+    binding: String,
+    key: Mutex<Option<DeviceKey>>,
+}
+
+impl WrappingKey for PairingKey {
+    fn wrap(&self, aad: Vec<u8>, key: Vec<u8>) -> Result<Vec<u8>, DeviceKeyError> {
+        let key = Zeroizing::new(key);
+        let mut device = self.key.lock().map_err(|_| DeviceKeyError::Failed)?;
+        if device.is_none() {
+            *device = Some(
+                self.keystore
+                    .create(&self.binding)
+                    .map_err(|_| DeviceKeyError::Failed)?,
+            );
+        }
+        device
+            .as_ref()
+            .ok_or(DeviceKeyError::Failed)?
+            .wrap(&aad, &key)
+            .map_err(|_| DeviceKeyError::Failed)
+    }
+
+    fn unwrap(&self, aad: Vec<u8>, wrapped: Vec<u8>) -> Result<SecretBytes, DeviceKeyError> {
+        let device = self.key.lock().map_err(|_| DeviceKeyError::Failed)?;
+        device
+            .as_ref()
+            .ok_or(DeviceKeyError::Failed)?
+            .unwrap(&aad, &wrapped)
+            .map(|bytes| bytes.to_vec().into())
+            .map_err(|_| DeviceKeyError::Failed)
+    }
+
+    fn protection_level(&self) -> Result<ProtectionLevel, DeviceKeyError> {
+        Ok(ProtectionLevel::Keyring)
+    }
+}
+
+fn run_sync(
+    store: &mut VaultStore,
+    setup: Option<(String, Option<Zeroizing<String>>)>,
+    transport: &Transport<'_>,
+) -> Outcome<()> {
+    let mut client = if let Some((server, invite)) = setup {
+        validate_server_url(&server).map_err(|_| UiError::SyncAddress)?;
+        if invite
+            .as_ref()
+            .is_some_and(|token| token.len() > MAX_INVITE_LEN)
+        {
+            return Err(UiError::SyncInvite);
+        }
+        let mut client = match store.sync_checkpoint()?.server_pin() {
+            Some((pinned, _)) if pinned == server => Client::open(store).map_err(from_sync)?,
+            Some(_) => return Err(UiError::SyncAddress),
+            None => {
+                store
+                    .sync_ready()
+                    .map_err(|error| sync_error(error.into()))?;
+                let response = transport.request(SyncRequest {
+                    method: SyncMethod::Get,
+                    url: format!("{}/v1/info", server.trim_end_matches('/')),
+                    body: Vec::new(),
+                    proof: None,
+                    mailbox_read_secret: None,
+                })?;
+                let info = ServerInfo::from_cbor(body(&response, &[200])?).map_err(from_sync)?;
+                if !info.versions.contains(&WIRE_VERSION) {
+                    return Err(UiError::SyncUnsupported);
+                }
+                Client::turn_on_sync(store, &server, info.receipt_key).map_err(from_sync)?
+            }
+        };
+        if client.state().registry_receipt().is_none() {
+            let request = client
+                .register(invite.map(|invite| invite.as_bytes().to_vec()), stamp()?)
+                .map_err(from_sync)?;
+            let response = transport.request((&request).into())?;
+            if matches!(response.status, 401 | 403) {
+                return Err(UiError::SyncInvite);
+            }
+            client
+                .accept_registration(store, &request, body(&response, &[200, 201])?)
+                .map_err(from_sync)?;
+        }
+        client
+    } else {
+        Client::open(store).map_err(from_sync)?
+    };
+
+    let first_uploads: Vec<_> = client
+        .state()
+        .vault_ids()
+        .filter(|vault| client.latest_receipt(*vault).is_none())
+        .collect();
+    for vault in first_uploads {
+        if push(store, &mut client, transport, vault)? == PushOutcome::HeadMoved {
+            break;
+        }
+    }
+    for _ in 0..2 {
+        pull(store, &mut client, transport)?;
+        let local = store.sync_state()?;
+        let mut needs_pull = false;
+        for vault in local.vault_ids() {
+            if local.vault_head(vault) != client.state().vault_head(vault)
+                && push(store, &mut client, transport, vault)? == PushOutcome::HeadMoved
+            {
+                needs_pull = true;
+                break;
+            }
+        }
+        if !needs_pull {
+            return Ok(());
+        }
+    }
+    Err(UiError::SyncMoved)
+}
+
+fn push(
+    store: &mut VaultStore,
+    client: &mut Client,
+    transport: &Transport<'_>,
+    vault: VaultId,
+) -> Outcome<PushOutcome> {
+    let push = client
+        .push_vault(&store.sync_signer()?, &store.sync_state()?, vault, stamp()?)
+        .map_err(from_sync)?;
+    let response = transport.request(push.request().into())?;
+    let moved = response.status == 409
+        && SyncErrorBody::from_cbor(&response.body)
+            .is_ok_and(|body| body.error == SyncErrorCode::HeadMoved);
+    let statuses: &[_] = if moved { &[409] } else { &[200, 201] };
+    client
+        .accept_push(store, push, response.status, body(&response, statuses)?)
+        .map_err(from_sync)
+}
+
+fn pull(store: &mut VaultStore, client: &mut Client, transport: &Transport<'_>) -> Outcome<()> {
+    'retry: for _ in 0..2 {
+        let signer = store.sync_signer()?;
+        let request = client.heads(&signer, stamp()?).map_err(from_sync)?;
+        let response = transport.request((&request).into())?;
+        let mut pull = client
+            .begin_pull(store, &request, body(&response, &[200])?)
+            .map_err(from_sync)?;
+        while let Some(request) = pull.registry(&signer, stamp()?).map_err(from_sync)? {
+            let response = transport.request((&request).into())?;
+            match pull.accept_registry(&request, body(&response, &[200])?) {
+                Err(SyncError::HeadAdvanced) => continue 'retry,
+                result => result.map_err(from_sync)?,
+            }
+        }
+        for vault in pull.vault_ids().collect::<Vec<_>>() {
+            while let Some(request) = pull.vault(&signer, vault, stamp()?).map_err(from_sync)? {
+                let response = transport.request((&request).into())?;
+                match pull.accept_vault(&request, body(&response, &[200])?) {
+                    Err(SyncError::HeadAdvanced) => continue 'retry,
+                    result => result.map_err(from_sync)?,
+                }
+            }
+        }
+        return pull.finish(store).map_err(from_sync);
+    }
+    Err(UiError::SyncMoved)
+}
+
+fn stamp() -> Outcome<RequestStamp> {
+    Ok(RequestStamp {
+        now_secs: unix_now(),
+        jti: astra_crypto::random_bytes().map_err(|_| UiError::Internal)?,
+    })
+}
+
+fn body<'a>(response: &'a SyncResponse, statuses: &[u16]) -> Outcome<&'a [u8]> {
+    if statuses.contains(&response.status) {
+        Ok(&response.body)
+    } else {
+        Err(sync_error(AstraError::SyncHttp {
+            status: response.status,
+        }))
+    }
+}
+
+fn from_sync(error: SyncError) -> UiError {
+    sync_error(error.into())
+}
+
+fn sync_error(error: AstraError) -> UiError {
+    match error {
+        AstraError::SyncTransport => UiError::SyncOffline,
+        AstraError::SyncHttp { status: 429 } => UiError::SyncRateLimited,
+        AstraError::SyncHttp { status: 413 } => UiError::SyncTooLarge,
+        AstraError::SyncHttp {
+            status: 408 | 500..=599,
+        } => UiError::SyncOffline,
+        AstraError::SyncHttp { .. } => UiError::SyncFailed,
+        AstraError::InvalidData
+        | AstraError::Tampered
+        | AstraError::SyncFork
+        | AstraError::SyncIntegrity
+        | AstraError::SyncRollback
+        | AstraError::SyncCounterDispute => UiError::SyncIntegrity,
+        AstraError::SyncHeadMoved => UiError::SyncMoved,
+        AstraError::PairingExpired | AstraError::PairingUsed => UiError::PairingExpired,
+        AstraError::RotationRequired => UiError::SyncNotReady,
+        AstraError::Unsupported => UiError::SyncUnsupported,
+        AstraError::Locked => UiError::Locked,
+        AstraError::Stale => UiError::Stale,
+        AstraError::AlreadyExists => UiError::Exists,
+        AstraError::DeviceKey { .. } => UiError::Keyring,
+        AstraError::Storage => UiError::Storage,
+        _ => UiError::SyncFailed,
+    }
+}
+
+fn create_private_dir(path: &std::path::Path) -> Outcome<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        if !path.exists() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(path)
+                .map_err(|_| UiError::Storage)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(path).map_err(|_| UiError::Storage)
+    }
+}

@@ -229,7 +229,7 @@ fn a_rolled_back_vault_file_is_refused() {
         .unwrap();
     fixture.desktop.lock();
     std::fs::copy(&rolled, &path).unwrap();
-    assert_eq!(fixture.desktop.unlock(password()), Err(UiError::Damaged));
+    assert_eq!(fixture.desktop.unlock(password()), Err(UiError::Rollback));
     assert!(!fixture.desktop.is_unlocked());
 }
 

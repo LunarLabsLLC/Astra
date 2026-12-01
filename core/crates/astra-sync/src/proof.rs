@@ -78,6 +78,22 @@ impl RequestProof {
         account: AccountId,
         device: DeviceId,
     ) -> Result<Self, SyncError> {
+        Self::sign_with(htm, htu, iat, jti, request_body, account, device, |body| {
+            Ok(key.sign(&signed_message(REQUEST_PROOF_LABEL, body)))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sign_with(
+        htm: HttpMethod,
+        htu: &str,
+        iat: u64,
+        jti: [u8; JTI_LEN],
+        request_body: &[u8],
+        account: AccountId,
+        device: DeviceId,
+        sign: impl FnOnce(&[u8]) -> Result<Signature, SyncError>,
+    ) -> Result<Self, SyncError> {
         validate_htu(htu)?;
         let ath = sha256(request_body);
         let body = encode(&WireRequestProof {
@@ -93,7 +109,7 @@ impl RequestProof {
         if body.len() > MAX_PROOF_BODY_LEN {
             return Err(SyncError::TooLarge);
         }
-        let signature = key.sign(&signed_message(REQUEST_PROOF_LABEL, &body));
+        let signature = sign(&body)?;
         Ok(Self {
             htm,
             htu: htu.to_owned(),

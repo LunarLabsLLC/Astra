@@ -344,7 +344,7 @@
 				INFOPLIST_FILE = Astra/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Astra;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Astra uses the camera only to scan the QR code a site shows when you set up two-step sign-in.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Astra uses the camera only to scan QR codes for two-step sign-in accounts and pairing another device.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Astra uses Face ID to unlock your vault.";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -371,7 +371,7 @@
 				INFOPLIST_FILE = Astra/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Astra;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Astra uses the camera only to scan the QR code a site shows when you set up two-step sign-in.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Astra uses the camera only to scan QR codes for two-step sign-in accounts and pairing another device.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Astra uses Face ID to unlock your vault.";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

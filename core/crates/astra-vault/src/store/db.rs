@@ -349,6 +349,16 @@ pub(crate) fn put_record(
         keys.item_key,
     )?;
     let (wrapped_key, envelope) = (wrapped_key.to_cbor(), envelope.to_cbor());
+    put_sealed_record(connection, context, &wrapped_key, &envelope)?;
+    Ok((sha256(&envelope), sha256(&wrapped_key)))
+}
+
+pub(crate) fn put_sealed_record(
+    connection: &Connection,
+    context: &RecordContext,
+    wrapped_key: &[u8],
+    envelope: &[u8],
+) -> Result<(), VaultError> {
     one_row(connection.execute(
         "INSERT INTO records (vault_id, item_id, version, wrapped_key, envelope) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (vault_id, item_id) DO UPDATE SET version = excluded.version,
@@ -365,7 +375,7 @@ pub(crate) fn put_record(
         "DELETE FROM tombstones WHERE vault_id = ?1 AND item_id = ?2",
         params![context.vault_id.0, context.item_id.0],
     )?;
-    Ok((sha256(&envelope), sha256(&wrapped_key)))
+    Ok(())
 }
 
 pub(crate) fn delete_record(
@@ -378,10 +388,7 @@ pub(crate) fn delete_record(
         "DELETE FROM records WHERE vault_id = ?1 AND item_id = ?2",
         params![vault.0, item.0],
     )?)?;
-    one_row(connection.execute(
-        "INSERT INTO tombstones (vault_id, item_id, version) VALUES (?1, ?2, ?3)",
-        params![vault.0, item.0, to_sql(version)?],
-    )?)
+    put_sync_tombstone(connection, vault, item, version)
 }
 
 pub(crate) fn tombstones(
@@ -618,6 +625,41 @@ fn to_sql(value: u64) -> Result<i64, VaultError> {
 
 fn from_sql(value: i64) -> Result<u64, VaultError> {
     u64::try_from(value).map_err(|_| VaultError::InvalidField)
+}
+
+pub(crate) fn replace_sync_rows(
+    connection: &Connection,
+    vault: VaultId,
+    base: Option<u64>,
+) -> Result<(), VaultError> {
+    for table in ["records", "tombstones"] {
+        connection.execute(
+            &format!("DELETE FROM {table} WHERE vault_id = ?1"),
+            [vault.0],
+        )?;
+    }
+    connection.execute(
+        "DELETE FROM commits WHERE vault_id = ?1 AND (?2 IS NULL OR seq > ?2)",
+        params![vault.0, base.map(to_sql).transpose()?],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn put_sync_tombstone(
+    connection: &Connection,
+    vault: VaultId,
+    item: ItemId,
+    version: u64,
+) -> Result<(), VaultError> {
+    one_row(connection.execute(
+        "INSERT INTO tombstones (vault_id, item_id, version) VALUES (?1, ?2, ?3)",
+        params![vault.0, item.0, to_sql(version)?],
+    )?)
+}
+
+pub(crate) fn clear_outbox(connection: &Connection, vault: VaultId) -> Result<(), VaultError> {
+    connection.execute("DELETE FROM outbox WHERE vault_id = ?1", [vault.0])?;
+    Ok(())
 }
 
 #[cfg(test)]

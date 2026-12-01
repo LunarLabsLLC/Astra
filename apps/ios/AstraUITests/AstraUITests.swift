@@ -90,6 +90,30 @@ final class AstraUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["code-row-GitHub"].waitForExistence(timeout: 5))
     }
 
+    func testSyncSetupRequiresInviteAndHTTPS() {
+        createVault()
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["settings-sync"].tap()
+        let turnOn = app.buttons["Turn on sync"]
+        XCTAssertTrue(turnOn.waitForExistence(timeout: 5))
+        XCTAssertFalse(turnOn.isEnabled)
+        let custom = app.buttons["Use another server"]
+        if !custom.isHittable {
+            app.scrollViews.firstMatch.swipeUp()
+        }
+        custom.tap()
+        let address = app.textFields["Server address"]
+        if !address.isHittable {
+            app.scrollViews.firstMatch.swipeUp()
+        }
+        XCTAssertEqual(address.value as? String, "https://sync.scala.gg/astra")
+        address.tap()
+        address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "https://sync.scala.gg/astra".count))
+        address.typeText("http://sync.example.com")
+        XCTAssertTrue(app.staticTexts["The server address must start with https://."].waitForExistence(timeout: 5))
+        XCTAssertFalse(turnOn.isEnabled)
+    }
+
     func testScreenshotTour() {
         let tour = Tour(app: app, scheme: ProcessInfo.processInfo.environment["ASTRA_APPEARANCE"] ?? "light")
         app.launchArguments = ["-astra-reset", "-astra-seed"]

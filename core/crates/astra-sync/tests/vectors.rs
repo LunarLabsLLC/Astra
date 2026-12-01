@@ -65,6 +65,11 @@ fn error_name(error: SyncError) -> &'static str {
         SyncError::Expired => "expired",
         SyncError::Vault(_) => "vault",
         SyncError::Crypto(_) => "crypto",
+        SyncError::Fork => "fork",
+        SyncError::MissingVault => "missing-vault",
+        SyncError::StaleResponse | SyncError::HeadAdvanced => "stale-response",
+        SyncError::Counter(_) => "counter-drift",
+        SyncError::WrongCredential => "wrong-credential",
     }
 }
 
@@ -1430,11 +1435,13 @@ fn render_api() -> Value {
         receipt: Some(receipt_bytes.clone()),
     };
     let commit_write_inline = CommitWriteRequest {
+        history: Vec::new(),
         commit: commit_bytes.clone(),
         records: records.clone(),
         upload: None,
     };
     let commit_write_staged = CommitWriteRequest {
+        history: Vec::new(),
         commit: commit_bytes.clone(),
         records: vec![],
         upload: Some([0x77; ID_LEN]),

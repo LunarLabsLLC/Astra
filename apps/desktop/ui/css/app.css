@@ -264,3 +264,15 @@ code{font:400 14px/20px var(--font-mono)}
 .prow:focus-visible{outline-offset:-2px}
 .pfoot button:disabled{color:var(--text-disabled)}
 .pfoot button:disabled:hover{background:none}
+.pairing-qr{display:block;align-self:center;flex:none;width:min(224px,calc(100% - 36px));height:auto;aspect-ratio:1;background:#fff;border:1px solid var(--border-strong);border-radius:12px;box-sizing:content-box;padding:16px;image-rendering:pixelated}
+.pairing-countdown{width:min(256px,100%);align-self:center}
+.pairing-code{padding:12px 16px;border:1px solid var(--border-control);border-radius:12px;background:var(--bg-surface)}
+.pairing-code strong{display:block;font:500 40px/48px var(--font-mono);letter-spacing:.02em;font-variant-numeric:tabular-nums;white-space:nowrap;user-select:none}
+.sync-pane,.sync-fields{display:grid;gap:12px;max-width:520px;overflow-wrap:anywhere}
+.sync-pane .btn,.sync-fields .btn{justify-self:start}
+.sync-pane .meta.w dd{max-width:64%}
+.sync-state{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.warnbox.bad{border-color:var(--danger);background:var(--danger-subtle);color:var(--text-primary)}
+.warnbox.bad .ico{color:var(--danger)}
+#sync-notice:empty{display:none}
+.col:has(.pairing-qr){width:420px;max-width:100%}

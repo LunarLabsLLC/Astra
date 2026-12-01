@@ -1,5 +1,6 @@
 use astra_crypto::{CryptoError, RecoveryKeyError};
 use astra_otp::{SecretError, UriError};
+use astra_sync::{CounterDrift, SyncError};
 use astra_vault::{EnvelopeError, VaultError};
 
 use crate::DeviceKeyError;
@@ -60,6 +61,26 @@ pub enum AstraError {
     Storage,
     #[error("this store has to rotate keys before it can be uploaded")]
     RotationRequired,
+    #[error("the sync transport failed")]
+    SyncTransport,
+    #[error("the sync server returned HTTP {status}")]
+    SyncHttp { status: u16 },
+    #[error("the sync response failed an integrity check")]
+    SyncIntegrity,
+    #[error("the sync server presented a conflicting history")]
+    SyncFork,
+    #[error("the sync server or local store presented an older history")]
+    SyncRollback,
+    #[error("the server counter disagrees with the local device counter")]
+    SyncCounterDispute,
+    #[error("the sync head moved or the response is stale")]
+    SyncHeadMoved,
+    #[error("the pairing session expired")]
+    PairingExpired,
+    #[error("the pairing session was already used")]
+    PairingUsed,
+    #[error("the device enrolment may have been appended without publishing the pairing mailbox")]
+    PairingIncomplete,
     #[error("an internal error occurred")]
     Internal,
 }
@@ -71,6 +92,7 @@ impl From<VaultError> for AstraError {
             VaultError::Malformed | VaultError::NonCanonical => Self::InvalidData,
             VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => Self::Unsupported,
             VaultError::Downgrade
+            | VaultError::Fork
             | VaultError::Rollback
             | VaultError::RetirementBelowPin
             | VaultError::UnknownSigner
@@ -150,6 +172,43 @@ impl From<RecoveryKeyError> for AstraError {
             RecoveryKeyError::InvalidCharacter | RecoveryKeyError::InvalidLength => {
                 Self::InvalidInput
             }
+        }
+    }
+}
+
+impl From<SyncError> for AstraError {
+    fn from(error: SyncError) -> Self {
+        match error {
+            SyncError::TooLarge | SyncError::Malformed | SyncError::NonCanonical => {
+                Self::InvalidData
+            }
+            SyncError::UnsupportedVersion | SyncError::UnsupportedSuite => Self::Unsupported,
+            SyncError::InvalidField => Self::InvalidInput,
+            SyncError::WrongCredential => Self::WrongCredential,
+            SyncError::Tampered
+            | SyncError::MissingVault
+            | SyncError::Vault(
+                VaultError::Tampered
+                | VaultError::UnknownSigner
+                | VaultError::Downgrade
+                | VaultError::RetirementBelowPin
+                | VaultError::InvalidField
+                | VaultError::Crypto(CryptoError::Decrypt | CryptoError::Signature)
+                | VaultError::Envelope(EnvelopeError::Crypto(
+                    CryptoError::Decrypt | CryptoError::Signature,
+                )),
+            )
+            | SyncError::Crypto(CryptoError::Decrypt | CryptoError::Signature) => {
+                Self::SyncIntegrity
+            }
+            SyncError::Fork | SyncError::Vault(VaultError::Fork) => Self::SyncFork,
+            SyncError::Counter(CounterDrift::RolledBack)
+            | SyncError::Vault(VaultError::Rollback) => Self::SyncRollback,
+            SyncError::Counter(_) => Self::SyncCounterDispute,
+            SyncError::Expired => Self::PairingExpired,
+            SyncError::StaleResponse | SyncError::HeadAdvanced => Self::SyncHeadMoved,
+            SyncError::Vault(error) => error.into(),
+            SyncError::Crypto(error) => error.into(),
         }
     }
 }

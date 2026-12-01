@@ -863,6 +863,19 @@ pub(crate) fn stamp_edit(
     Ok(live)
 }
 
+impl From<TextField> for ConflictField {
+    fn from(field: TextField) -> Self {
+        match field {
+            TextField::Issuer => Self::Issuer,
+            TextField::Account => Self::Account,
+            TextField::Name => Self::Name,
+            TextField::Icon => Self::Icon,
+            TextField::Tags => Self::Tags,
+            TextField::Domains => Self::Domains,
+        }
+    }
+}
+
 impl TextField {
     fn from_conflict(field: ConflictField) -> Self {
         match field {

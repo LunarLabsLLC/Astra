@@ -279,6 +279,23 @@ fn autolock(app: AppHandle) {
             } else {
                 desktop.idle_seconds() >= lock_after
             };
+            if !due && desktop.take_sync_due() {
+                let handle = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if !desktop
+                        .sync_status()
+                        .is_ok_and(|status| status.registered && !status.stopped)
+                    {
+                        return;
+                    }
+                    let result = desktop.sync(None);
+                    if result.is_err() && !desktop.is_unlocked() {
+                        state_changed(&handle);
+                    } else {
+                        let _ = handle.emit("astra://sync", result);
+                    }
+                });
+            }
             if due {
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {

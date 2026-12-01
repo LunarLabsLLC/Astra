@@ -1,5 +1,5 @@
 use astra_crypto::CryptoError;
-use astra_vault::VaultError;
+use astra_vault::{CounterDrift, VaultError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SyncError {
@@ -19,6 +19,18 @@ pub enum SyncError {
     Tampered,
     #[error("the proof timestamp is outside the allowed clock window")]
     Expired,
+    #[error("the server presented a different hash at a pinned sequence")]
+    Fork,
+    #[error("the server vault list differs from the signed registry")]
+    MissingVault,
+    #[error("the response does not extend the current request or sync state")]
+    StaleResponse,
+    #[error("an authenticated sync head advanced during the pull")]
+    HeadAdvanced,
+    #[error("the receipt device counter differs from the local counter")]
+    Counter(CounterDrift),
+    #[error("the unlock credential did not verify")]
+    WrongCredential,
     #[error(transparent)]
     Vault(#[from] VaultError),
     #[error(transparent)]

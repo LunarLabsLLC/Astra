@@ -517,6 +517,7 @@ fn api_messages_round_trip_and_enforce_caps() {
     );
 
     let commit_write = CommitWriteRequest {
+        history: Vec::new(),
         commit: vec![0xcc, 0xdd],
         records: records.clone(),
         upload: None,
@@ -526,6 +527,7 @@ fn api_messages_round_trip_and_enforce_caps() {
         commit_write
     );
     let commit_write_staged = CommitWriteRequest {
+        history: Vec::new(),
         commit: vec![0xcc, 0xdd],
         records: vec![],
         upload: Some([0x77; ID_LEN]),
@@ -536,6 +538,7 @@ fn api_messages_round_trip_and_enforce_caps() {
     );
     assert_eq!(
         CommitWriteRequest {
+            history: Vec::new(),
             commit: vec![0xcc],
             records: records.clone(),
             upload: Some([0x77; ID_LEN]),
@@ -546,6 +549,7 @@ fn api_messages_round_trip_and_enforce_caps() {
     );
     assert_eq!(
         CommitWriteRequest {
+            history: Vec::new(),
             commit: vec![0xcc],
             records: vec![WireRecord {
                 item: ITEM_A,

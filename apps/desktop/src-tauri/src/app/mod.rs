@@ -1,6 +1,8 @@
 pub mod error;
 pub mod keystore;
 pub mod settings;
+mod sync;
+pub use sync::{PairingView, SyncView};
 pub mod view;
 
 #[cfg(test)]
@@ -9,7 +11,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use astra_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
@@ -59,6 +61,13 @@ pub struct Desktop {
     clipboard: Box<dyn Clipboard>,
     session: Mutex<Option<Session>>,
     creating: Mutex<()>,
+    pairing: Mutex<Option<Arc<sync::Pairing>>>,
+    pairing_ids: AtomicU64,
+    syncing: AtomicBool,
+    sync_epoch: AtomicU64,
+    sync_done: Condvar,
+    sync_due: AtomicBool,
+    sync_stopped: AtomicBool,
     locks: AtomicU64,
     anchor_latched: AtomicBool,
     settings: Mutex<Settings>,
@@ -88,6 +97,13 @@ impl Desktop {
             clipboard,
             session: Mutex::new(None),
             creating: Mutex::new(()),
+            pairing: Mutex::new(None),
+            pairing_ids: AtomicU64::new(1),
+            syncing: AtomicBool::new(false),
+            sync_epoch: AtomicU64::new(0),
+            sync_done: Condvar::new(),
+            sync_due: AtomicBool::new(false),
+            sync_stopped: AtomicBool::new(false),
             locks: AtomicU64::new(0),
             anchor_latched: AtomicBool::new(false),
             activity: Mutex::new(Instant::now()),
@@ -403,6 +419,7 @@ impl Desktop {
         });
         drop(session);
         self.touch();
+        self.sync_due.store(true, Ordering::SeqCst);
         Ok(protection)
     }
 
@@ -488,8 +505,13 @@ impl Desktop {
     }
 
     pub fn lock(&self) -> bool {
-        self.locks.fetch_add(1, Ordering::SeqCst);
-        let was_open = self.session().take().is_some();
+        self.pairing_cancel(None);
+        let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        let epoch = self.locks.fetch_add(1, Ordering::SeqCst);
+        let was_open = session.take().is_some()
+            || (self.syncing.load(Ordering::SeqCst)
+                && self.sync_epoch.load(Ordering::SeqCst) == epoch);
+        drop(session);
         self.clipboard.clear_owned();
         was_open
     }
@@ -499,7 +521,16 @@ impl Desktop {
     }
 
     pub fn is_unlocked(&self) -> bool {
-        self.session().is_some()
+        let session = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        session.is_some()
+            || (self.syncing.load(Ordering::SeqCst)
+                && self.sync_epoch.load(Ordering::SeqCst) == self.locks.load(Ordering::SeqCst))
+    }
+
+    pub fn take_sync_due(&self) -> bool {
+        !self.syncing.load(Ordering::SeqCst)
+            && !self.sync_stopped.load(Ordering::SeqCst)
+            && self.sync_due.swap(false, Ordering::SeqCst)
     }
 
     pub fn touch(&self) {
@@ -866,7 +897,10 @@ impl Desktop {
     }
 
     fn session(&self) -> MutexGuard<'_, Option<Session>> {
-        self.session.lock().unwrap_or_else(|e| e.into_inner())
+        let guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        self.sync_done
+            .wait_while(guard, |_| self.syncing.load(Ordering::SeqCst))
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     fn with<T>(&self, run: impl FnOnce(&mut Session) -> Outcome<T>) -> Outcome<T> {
@@ -882,7 +916,11 @@ impl Desktop {
     fn write<T>(&self, run: impl FnOnce(&mut Session) -> Outcome<T>) -> Outcome<T> {
         self.with(|session| {
             session.recovered = None;
-            run(session)
+            let result = run(session);
+            if result.is_ok() {
+                self.sync_due.store(true, Ordering::SeqCst);
+            }
+            result
         })
     }
 }

@@ -23,6 +23,7 @@ struct CodesView: View {
     @State private var editing: EntryView?
     @State private var moving: EntryView?
     @State private var trashing: EntryView?
+    @State private var showingSync = false
     @FocusState private var searching: Bool
 
     var body: some View {
@@ -30,7 +31,16 @@ struct CodesView: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if let notice = model.notice {
+                    if model.syncStopped {
+                        SyncSecurityBanner().padding(.bottom, Space.s3)
+                    } else if model.syncStatus?.registered == true, model.syncError != nil, !model.syncOffline {
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            InfoBox(systemImage: "exclamationmark.triangle", title: "Couldn’t sync",
+                                    text: "Astra couldn’t sync your latest changes. Your codes still work offline.", tone: Palette.warning)
+                            Button("Open Sync") { showingSync = true }.astraButton(.secondary)
+                        }
+                        .padding(.bottom, Space.s3)
+                    } else if let notice = model.notice {
                         InfoBox(systemImage: "faceid", title: notice.title, text: notice.body)
                             .padding(.bottom, Space.s3)
                     }
@@ -68,6 +78,9 @@ struct CodesView: View {
         }
         .sheet(item: $editing) { entry in EditAccountView(entry: entry) }
         .sheet(item: $moving) { entry in MoveSheet(entry: entry) }
+        .sheet(isPresented: $showingSync) {
+            NavigationStack { SyncView().toolbar { CloseButton() } }
+        }
         .confirmTrash($trashing)
     }
 

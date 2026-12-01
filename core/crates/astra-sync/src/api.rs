@@ -417,82 +417,66 @@ impl HeadsResponse {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WireRecordState {
-    Live {
-        envelope: Vec<u8>,
-        wrapped_key: Vec<u8>,
-    },
-    Deleted,
-}
+pub use astra_vault::{SyncRecord as WireRecord, SyncRecordState as WireRecordState};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WireRecord {
-    pub item: ItemId,
-    pub version: u64,
-    pub state: WireRecordState,
-}
-
-impl WireRecord {
-    fn validate(&self) -> Result<(), SyncError> {
-        match &self.state {
-            WireRecordState::Live {
-                envelope,
-                wrapped_key,
-            } => {
-                if envelope.is_empty() || wrapped_key.is_empty() {
-                    return Err(SyncError::InvalidField);
-                }
-                if envelope.len() > MAX_ENVELOPE_WIRE_LEN
-                    || wrapped_key.len() > MAX_WRAPPED_KEY_WIRE_LEN
-                {
-                    return Err(SyncError::TooLarge);
-                }
-                Ok(())
+fn validate_record(record: &WireRecord) -> Result<(), SyncError> {
+    match &record.state {
+        WireRecordState::Live {
+            envelope,
+            wrapped_key,
+        } => {
+            if envelope.is_empty() || wrapped_key.is_empty() {
+                return Err(SyncError::InvalidField);
             }
-            WireRecordState::Deleted => Ok(()),
+            if envelope.len() > MAX_ENVELOPE_WIRE_LEN
+                || wrapped_key.len() > MAX_WRAPPED_KEY_WIRE_LEN
+            {
+                return Err(SyncError::TooLarge);
+            }
+            Ok(())
         }
+        WireRecordState::Deleted => Ok(()),
     }
+}
 
-    fn to_wire(&self) -> WireRecordItem {
-        match &self.state {
-            WireRecordState::Live {
-                envelope,
-                wrapped_key,
-            } => WireRecordItem {
-                item: ByteArray::new(self.item.0),
-                live: true,
-                version: self.version,
-                envelope: Some(ByteBuf::from(envelope.clone())),
-                wrapped_key: Some(ByteBuf::from(wrapped_key.clone())),
-            },
-            WireRecordState::Deleted => WireRecordItem {
-                item: ByteArray::new(self.item.0),
-                live: false,
-                version: self.version,
-                envelope: None,
-                wrapped_key: None,
-            },
-        }
+fn record_to_wire(record: &WireRecord) -> WireRecordItem {
+    match &record.state {
+        WireRecordState::Live {
+            envelope,
+            wrapped_key,
+        } => WireRecordItem {
+            item: ByteArray::new(record.item.0),
+            live: true,
+            version: record.version,
+            envelope: Some(ByteBuf::from(envelope.clone())),
+            wrapped_key: Some(ByteBuf::from(wrapped_key.clone())),
+        },
+        WireRecordState::Deleted => WireRecordItem {
+            item: ByteArray::new(record.item.0),
+            live: false,
+            version: record.version,
+            envelope: None,
+            wrapped_key: None,
+        },
     }
+}
 
-    fn from_wire(wire: WireRecordItem) -> Result<Self, SyncError> {
-        let state = match (wire.live, wire.envelope, wire.wrapped_key) {
-            (true, Some(envelope), Some(wrapped_key)) => WireRecordState::Live {
-                envelope: envelope.into_vec(),
-                wrapped_key: wrapped_key.into_vec(),
-            },
-            (false, None, None) => WireRecordState::Deleted,
-            _ => return Err(SyncError::InvalidField),
-        };
-        let record = Self {
-            item: ItemId(wire.item.into_array()),
-            version: wire.version,
-            state,
-        };
-        record.validate()?;
-        Ok(record)
-    }
+fn record_from_wire(wire: WireRecordItem) -> Result<WireRecord, SyncError> {
+    let state = match (wire.live, wire.envelope, wire.wrapped_key) {
+        (true, Some(envelope), Some(wrapped_key)) => WireRecordState::Live {
+            envelope: envelope.into_vec(),
+            wrapped_key: wrapped_key.into_vec(),
+        },
+        (false, None, None) => WireRecordState::Deleted,
+        _ => return Err(SyncError::InvalidField),
+    };
+    let record = WireRecord {
+        item: ItemId(wire.item.into_array()),
+        version: wire.version,
+        state,
+    };
+    validate_record(&record)?;
+    Ok(record)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -509,7 +493,7 @@ impl CommitsReadResponse {
             v: WIRE_VERSION,
             commits: self.commits.iter().cloned().map(ByteBuf::from).collect(),
             receipt: self.receipt.clone().map(ByteBuf::from),
-            records: self.records.iter().map(WireRecord::to_wire).collect(),
+            records: self.records.iter().map(record_to_wire).collect(),
         });
         if bytes.len() > MAX_COMMIT_REQUEST_LEN {
             return Err(SyncError::TooLarge);
@@ -525,7 +509,7 @@ impl CommitsReadResponse {
         let records = wire
             .records
             .into_iter()
-            .map(WireRecord::from_wire)
+            .map(record_from_wire)
             .collect::<Result<Vec<_>, _>>()?;
         let response = Self {
             commits: wire.commits.into_iter().map(ByteBuf::into_vec).collect(),
@@ -559,6 +543,7 @@ impl CommitsReadResponse {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitWriteRequest {
     pub commit: Vec<u8>,
+    pub history: Vec<Vec<u8>>,
     pub records: Vec<WireRecord>,
     pub upload: Option<[u8; ID_LEN]>,
 }
@@ -569,8 +554,9 @@ impl CommitWriteRequest {
         let bytes = encode(&WireCommitWriteRequest {
             v: WIRE_VERSION,
             commit: ByteBuf::from(self.commit.clone()),
+            history: self.history.iter().cloned().map(ByteBuf::from).collect(),
             upload: self.upload.map(ByteArray::new),
-            records: self.records.iter().map(WireRecord::to_wire).collect(),
+            records: self.records.iter().map(record_to_wire).collect(),
         });
         if bytes.len() > MAX_COMMIT_REQUEST_LEN {
             return Err(SyncError::TooLarge);
@@ -586,11 +572,12 @@ impl CommitWriteRequest {
         let records = wire
             .records
             .into_iter()
-            .map(WireRecord::from_wire)
+            .map(record_from_wire)
             .collect::<Result<Vec<_>, _>>()?;
         let request = Self {
             commit: wire.commit.into_vec(),
             records,
+            history: wire.history.into_iter().map(ByteBuf::into_vec).collect(),
             upload: wire.upload.map(ByteArray::into_array),
         };
         request.validate()?;
@@ -598,13 +585,13 @@ impl CommitWriteRequest {
     }
 
     fn validate(&self) -> Result<(), SyncError> {
-        if self.commit.is_empty() {
+        if self.commit.is_empty() || self.history.iter().any(Vec::is_empty) {
             return Err(SyncError::InvalidField);
         }
         if self.commit.len() > MAX_COMMIT_REQUEST_LEN {
             return Err(SyncError::TooLarge);
         }
-        if self.upload.is_some() && !self.records.is_empty() {
+        if self.upload.is_some() && (!self.records.is_empty() || !self.history.is_empty()) {
             return Err(SyncError::InvalidField);
         }
         validate_records(&self.records)
@@ -647,7 +634,7 @@ impl SnapshotPageResponse {
             v: WIRE_VERSION,
             commit: ByteBuf::from(self.commit.clone()),
             receipt: ByteBuf::from(self.receipt.clone()),
-            records: self.records.iter().map(WireRecord::to_wire).collect(),
+            records: self.records.iter().map(record_to_wire).collect(),
             next_page: self.next_page.clone(),
         });
         if bytes.len() > MAX_COMMIT_REQUEST_LEN {
@@ -664,7 +651,7 @@ impl SnapshotPageResponse {
         let records = wire
             .records
             .into_iter()
-            .map(WireRecord::from_wire)
+            .map(record_from_wire)
             .collect::<Result<Vec<_>, _>>()?;
         let response = Self {
             commit: wire.commit.into_vec(),
@@ -963,7 +950,7 @@ fn validate_records(records: &[WireRecord]) -> Result<(), SyncError> {
         return Err(SyncError::NonCanonical);
     }
     for record in records {
-        record.validate()?;
+        validate_record(record)?;
     }
     Ok(())
 }
@@ -1192,6 +1179,8 @@ struct WireCommitsReadResponse {
 struct WireCommitWriteRequest {
     v: u64,
     commit: ByteBuf,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    history: Vec<ByteBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     upload: Option<ByteArray<ID_LEN>>,
     records: Vec<WireRecordItem>,

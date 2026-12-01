@@ -28,6 +28,20 @@ pub enum UiError {
     NotFound,
     Trashed,
     Internal,
+    PairingExpired,
+    SyncAddress,
+    SyncBusy,
+    SyncFailed,
+    SyncIntegrity,
+    SyncInvite,
+    SyncMoved,
+    SyncNotReady,
+    SyncRecovery,
+    Rollback,
+    SyncOffline,
+    SyncRateLimited,
+    SyncTooLarge,
+    SyncUnsupported,
 }
 
 impl From<VaultError> for UiError {
@@ -40,9 +54,9 @@ impl From<VaultError> for UiError {
             VaultError::Storage | VaultError::InsecurePermissions => Self::Storage,
             VaultError::NotFound => Self::NotFound,
             VaultError::Trashed => Self::Trashed,
+            VaultError::Rollback => Self::Rollback,
             VaultError::Tampered
             | VaultError::Damaged
-            | VaultError::Rollback
             | VaultError::RetirementBelowPin
             | VaultError::Downgrade
             | VaultError::UnknownSigner

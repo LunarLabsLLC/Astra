@@ -35,7 +35,7 @@
       press("Escape");
       return;
     }
-    for (const command of ["library", "take_recovery_key", "add_account", "replace_master_password", "delete_forever", "move_entry"]) {
+    for (const command of ["library", "take_recovery_key", "add_account", "replace_master_password", "delete_forever", "move_entry", "pairing_start", "sync_status", "sync_now"]) {
       const error = await invoke(command, {}).then(() => "", (reason) => String(reason).split("\n")[0]);
       await report(/not allowed/i.test(error) ? "ok" : "fail", `the quick window may not call ${command}: ${error}`);
     }

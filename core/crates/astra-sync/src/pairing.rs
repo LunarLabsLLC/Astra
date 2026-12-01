@@ -174,6 +174,7 @@ pub struct PairingPayload {
     registry: HeadRef,
     vaults: Vec<VaultPin>,
     receipts: Vec<Vec<u8>>,
+    recovery_blob: Option<Vec<u8>>,
 }
 
 impl PairingPayload {
@@ -192,6 +193,7 @@ impl PairingPayload {
             registry,
             vaults,
             receipts,
+            recovery_blob: None,
         };
         payload.validate()?;
         Ok(payload)
@@ -212,6 +214,7 @@ impl PairingPayload {
                 .into_iter()
                 .map(WireVaultPin::into_pin)
                 .collect(),
+            recovery_blob: wire.recovery_blob.map(ByteBuf::into_vec),
             receipts: wire.receipts.into_iter().map(ByteBuf::into_vec).collect(),
         };
         payload.validate()?;
@@ -237,6 +240,7 @@ impl PairingPayload {
                     .map(|receipt| Bytes::new(receipt))
                     .collect(),
                 registry: WireHeadRef::from_ref(self.registry),
+                recovery_blob: self.recovery_blob.as_deref().map(Bytes::new),
                 user_key: SecretSlice(self.user_key.as_slice()),
             },
             512,
@@ -267,6 +271,15 @@ impl PairingPayload {
 
     pub fn vaults(&self) -> &[VaultPin] {
         &self.vaults
+    }
+
+    pub(crate) fn with_recovery_blob(mut self, blob: Option<Vec<u8>>) -> Self {
+        self.recovery_blob = blob;
+        self
+    }
+
+    pub(crate) fn recovery_blob(&self) -> Option<&[u8]> {
+        self.recovery_blob.as_deref()
     }
 
     pub fn receipts(&self) -> &[Vec<u8>] {
@@ -416,6 +429,8 @@ struct WirePairingPayloadRef<'a> {
     receipts: Vec<&'a Bytes>,
     registry: WireHeadRef,
     user_key: SecretSlice<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery_blob: Option<&'a Bytes>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -428,6 +443,8 @@ struct WirePairingPayload {
     receipts: Vec<ByteBuf>,
     registry: WireHeadRef,
     user_key: SecretArray<KEY_LEN>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery_blob: Option<ByteBuf>,
 }
 
 #[derive(Serialize, Deserialize)]

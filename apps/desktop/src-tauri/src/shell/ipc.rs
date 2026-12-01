@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
 use astra_vault::PasswordStrength;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use zeroize::Zeroizing;
 
 use crate::app::view::{
     AccountEdit, Addition, Code, Direction, EntryRef, EntryRow, Filter, Library, NewAccount, Place,
     Protection, SetupPreview, Status,
 };
-use crate::app::{Desktop, Settings, Theme, UiError};
+use crate::app::{Desktop, PairingView, Settings, SyncView, Theme, UiError};
 
 type Shared<'a> = State<'a, Arc<Desktop>>;
 type Reply<T> = Result<T, UiError>;
@@ -122,8 +122,12 @@ pub async fn replace_master_password(desktop: Shared<'_>, password: String) -> R
 }
 
 #[tauri::command]
-pub fn end_replacement(desktop: Shared<'_>) {
-    desktop.end_replacement();
+pub async fn end_replacement(desktop: Shared<'_>) -> Reply<()> {
+    run(&desktop, |desktop| {
+        desktop.end_replacement();
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -319,4 +323,62 @@ pub fn shortcut(app: AppHandle) -> super::ShortcutState {
 #[tauri::command]
 pub fn copy_command(desktop: Shared<'_>) {
     desktop.copy_quick_search_command();
+}
+
+#[tauri::command]
+pub async fn pairing_start(desktop: Shared<'_>, server: String) -> Reply<PairingView> {
+    run(&desktop, move |desktop| desktop.pairing_start(server)).await
+}
+
+#[tauri::command]
+pub fn pairing_cancel(desktop: Shared<'_>, id: u64) {
+    desktop.pairing_cancel(Some(id));
+}
+
+#[tauri::command]
+pub async fn pairing_receive(
+    app: AppHandle,
+    desktop: Shared<'_>,
+    id: u64,
+    code: String,
+    password: Option<String>,
+) -> Reply<Protection> {
+    let password = secret(password);
+    let handle = app.clone();
+    let result = run(&desktop, move |desktop| {
+        desktop.pairing_receive(id, code, password, move |phase| {
+            let _ = handle.emit("astra://pairing", (id, phase));
+        })
+    })
+    .await;
+    super::state_changed(&app);
+    result
+}
+
+#[tauri::command]
+pub async fn sync_status(desktop: Shared<'_>) -> Reply<SyncView> {
+    run(&desktop, Desktop::sync_status).await
+}
+
+#[tauri::command]
+pub async fn sync_now(app: AppHandle, desktop: Shared<'_>) -> Reply<()> {
+    let result = run(&desktop, |desktop| desktop.sync(None)).await;
+    super::state_changed(&app);
+    result
+}
+
+#[tauri::command]
+pub async fn turn_on_sync(
+    app: AppHandle,
+    desktop: Shared<'_>,
+    server: String,
+    invite: Option<String>,
+) -> Reply<()> {
+    let invite = secret(invite);
+    let result = run(&desktop, move |desktop| {
+        desktop.sync(Some((server, invite)))
+    })
+    .await;
+    super::state_changed(&app);
+    result
 }

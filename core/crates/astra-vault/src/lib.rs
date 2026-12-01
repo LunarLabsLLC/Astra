@@ -35,7 +35,8 @@ pub use receipt::{
 pub use registry::{Hash, MAX_ACTIVE_DEVICES, MAX_ENTRY_LEN, MAX_VAULTS};
 pub use store::{
     AddOutcome, AnchorStamp, AnchorWarning, Existing, FreshnessAnchor, Protection, Rotation,
-    RotationPassword, RotationRecovery, Unlock, UnlockMethods, VaultStore,
+    RotationPassword, RotationRecovery, SyncRecord, SyncRecordState, SyncScope, SyncSigner,
+    SyncState, Unlock, UnlockMethods, VaultStore,
 };
 
 #[cfg(feature = "fuzzing")]
@@ -367,6 +368,7 @@ mod tests {
             VaultError::InvalidField => "invalid_field",
             VaultError::Downgrade => "downgrade",
             VaultError::Rollback => "rollback",
+            VaultError::Fork => "fork",
             VaultError::RetirementBelowPin => "retirement_below_pin",
             VaultError::Tampered => "tampered",
             VaultError::UnknownSigner => "unknown_signer",

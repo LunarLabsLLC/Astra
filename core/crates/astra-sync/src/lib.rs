@@ -1,7 +1,9 @@
 pub mod api;
 pub mod cbor;
+mod client;
 mod error;
 pub mod pairing;
+mod pairing_session;
 pub mod proof;
 pub mod url;
 
@@ -17,15 +19,20 @@ pub use api::{
     WireRecord, WireRecordState,
 };
 pub use astra_vault::{
-    CounterDrift, JTI_LEN, MAX_RECEIPT_LEN, RECEIPT_LABEL, Receipt, ReceiptVault, ServerReceipt,
-    counter_drift,
+    CounterDrift, Hash, JTI_LEN, MAX_RECEIPT_LEN, RECEIPT_LABEL, Receipt, ReceiptVault,
+    ServerReceipt, counter_drift,
 };
+pub use client::{Client, ClientRequest, Pull, PushOutcome, RequestStamp, VaultPush};
 pub use error::SyncError;
 pub use pairing::{
     MAX_PAIRING_PAYLOAD_LEN, MAX_PAIRING_QR_LEN, MAX_PAIRING_RECEIPTS, PAIRING_BLOB_INFO,
     PAIRING_ID_LEN, PAIRING_OFFLINE_SERVER, PAIRING_TRANSCRIPT_LABEL, PAIRING_VERSION,
     PairingPayload, PairingQr, READ_SECRET_LEN, SealedPairingPayload, VerificationCode,
     pairing_aad, pairing_transcript_hash, pairing_verification_code,
+};
+pub use pairing_session::{
+    PAIRING_TTL_MS, PairingAppend, PairingBootstrap, PairingMailbox, PairingOffer, PairingRead,
+    PairingScan, PendingPairing, VerifiedPairing,
 };
 pub use proof::{
     HttpMethod, MAX_PROOF_HEADER_LEN, PROOF_CLOCK_WINDOW_SECS, PROOF_VERSION, RECOVERY_PROOF_LABEL,

@@ -156,6 +156,7 @@ struct SecureInput: View {
     @Binding var text: String
     var invalid = false
     var newPassword = false
+    var mono = false
     @State private var revealed = false
     @FocusState private var focused: Bool
 
@@ -171,11 +172,11 @@ struct SecureInput: View {
                         SecureField("", text: $text)
                     }
                 }
-                .textStyle(.body)
+                .textStyle(mono ? .codeKey : .body)
                 .foregroundStyle(Palette.textPrimary)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .textContentType(newPassword ? .newPassword : .password)
+                .textContentType(mono ? nil : newPassword ? .newPassword : .password)
                 .focused($focused)
                 .accessibilityLabel(label)
                 Button {
@@ -184,7 +185,7 @@ struct SecureInput: View {
                     Image(systemName: revealed ? "eye.slash" : "eye").foregroundStyle(Palette.textSecondary)
                         .frame(width: Size.touch, height: Size.touch)
                 }
-                .accessibilityLabel(revealed ? "Hide password" : "Show password")
+                .accessibilityLabel(revealed ? "Hide \(mono ? label.lowercased() : "password")" : "Show \(mono ? label.lowercased() : "password")")
             }
         }
     }

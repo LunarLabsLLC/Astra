@@ -1,4 +1,5 @@
 import LocalAuthentication
+import Network
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -32,6 +33,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var methods = UnlockMethods(deviceKey: false, recoveryKey: false, password: false)
     @Published var toast: Toast?
     @Published var notice: Notice?
+    @Published private(set) var syncStatus: SyncStatus?
+    @Published private(set) var syncReady = false
+    @Published private(set) var syncBusy = false
+    @Published private(set) var syncOffline = false
+    @Published private(set) var syncError: String?
+    @Published private(set) var syncStopped = false
     @Published var setNewPasswordAfterRecovery = false
     @Published var lockDelay: Int {
         didSet { UserDefaults.standard.set(lockDelay, forKey: "lockDelay") }
@@ -43,6 +50,9 @@ final class AppModel: ObservableObject {
     let store: AstraStore
     let keys: DeviceKeys
     private let vaultURL: URL
+    private let syncReachability = NWPathMonitor()
+    private var syncSession = 0
+    private var syncQueued = false
     private var lastActivity = Date()
     private var scene: ScenePhase = .active
     private var shownCounterCodes: [String: String] = [:]
@@ -92,6 +102,15 @@ final class AppModel: ObservableObject {
         appearance = Appearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "") ?? .system
         phase = store.exists() ? .locked : .welcome
         refreshMethods()
+        syncReachability.pathUpdateHandler = { [weak self] path in
+            Task { @MainActor in
+                guard let self else { return }
+                let wasOffline = self.syncOffline
+                self.syncOffline = path.status == .unsatisfied
+                if wasOffline && !self.syncOffline { self.scheduleSync() }
+            }
+        }
+        syncReachability.start(queue: DispatchQueue(label: "gg.scala.astra.sync-reachability"))
     }
 
     private static func prepare(_ directory: URL) {
@@ -146,6 +165,7 @@ final class AppModel: ObservableObject {
         recoveryCredential = nil
         setNewPasswordAfterRecovery = false
         changed()
+        scheduleSync()
     }
 
     func show(_ text: String, failure: Bool = false) {
@@ -238,6 +258,7 @@ final class AppModel: ObservableObject {
         seedForScreenshots()
         #endif
         changed()
+        scheduleSync()
     }
 
     private func lockCreation() {
@@ -256,7 +277,8 @@ final class AppModel: ObservableObject {
             let key = try keys.load(context: context)
             let store = store
             try await Task.detached { try store.unlock(credential: .device(key: key)) }.value
-            opened()
+            systemPromptOpen = false
+            if opened() { scheduleSync() }
             return nil
         } catch let reason as DeviceKeyError {
             return failed(reason)
@@ -322,6 +344,7 @@ final class AppModel: ObservableObject {
             recoveryCredential = (recoveryKey, Date().addingTimeInterval(Self.recoveryWindow), enrolled)
             setNewPasswordAfterRecovery = true
         }
+        scheduleSync()
         return nil
     }
 
@@ -414,6 +437,11 @@ final class AppModel: ObservableObject {
     }
 
     private func clearSession() {
+        syncSession &+= 1
+        syncQueued = false
+        syncStatus = nil
+        syncReady = false
+        syncError = nil
         shownCounterCodes = [:]
         recoveryCredential = nil
         setNewPasswordAfterRecovery = false
@@ -466,6 +494,7 @@ final class AppModel: ObservableObject {
             if lockDelay == 0 && !systemPromptOpen { lock() }
         case .active:
             tick()
+            if syncQueued { scheduleSync() }
         default:
             break
         }
@@ -475,6 +504,116 @@ final class AppModel: ObservableObject {
         systemPromptOpen = true
         defer { systemPromptOpen = false }
         return (try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
+    }
+
+    var syncSummary: String {
+        if syncStopped { return "Sync stopped" }
+        if syncBusy { return "Syncing…" }
+        guard syncStatus?.registered == true else {
+            return syncStatus?.serverUrl == nil ? "Off" : "Setup incomplete"
+        }
+        if syncOffline { return "Offline" }
+        if syncError != nil { return "Couldn’t sync" }
+        return "Sync is on"
+    }
+
+    private func refreshSyncStatus() {
+        guard phase == .open, !syncBusy else { return }
+        syncStatus = try? store.syncStatus()
+        syncReady = (try? store.syncReady()) != nil
+    }
+
+    private func scheduleSync() {
+        guard phase == .open else { return }
+        if scene != .active || systemPromptOpen || syncBusy {
+            syncQueued = true
+            return
+        }
+        syncQueued = false
+        refreshSyncStatus()
+        guard let server = syncStatus?.serverUrl, syncStatus?.registered == true,
+              syncReady, !syncOffline, !syncStopped else { return }
+        Task {
+            guard phase == .open, syncStatus?.serverUrl == server else { return }
+            guard scene == .active, !systemPromptOpen else {
+                syncQueued = true
+                return
+            }
+            try? await syncNow(server: server)
+        }
+    }
+
+    func syncNow(server: String) async throws {
+        try await performSync(server: server) { store, transport in
+            try store.syncNow(transport: transport)
+        }
+    }
+
+    func enableSync(server: String, invite: Data?) async throws {
+        try await performSync(server: server) { store, transport in
+            try store.turnOnSync(serverUrl: server, invite: invite, transport: transport)
+        }
+    }
+
+    func approvePairing(scan: PairingScan, code: String, server: String) async throws {
+        guard phase == .open, !syncBusy, !syncStopped, !syncOffline, methods.deviceKey else {
+            throw AstraError.NotAllowed
+        }
+        let session = syncSession
+        systemPromptOpen = true
+        defer {
+            systemPromptOpen = false
+            if syncQueued { scheduleSync() }
+        }
+        let context = try await keys.authenticate(reason: "Approve pairing a new device")
+        defer { context.invalidate() }
+        guard phase == .open, session == syncSession else { throw AstraError.Locked }
+        let key = try keys.load(context: context)
+        try await performSync(server: server, reportStatus: false) { store, transport in
+            try store.pairingConfirm(scan: scan, confirmedCode: code, credential: .device(key: key), transport: transport)
+        }
+    }
+
+    private func performSync(server: String, reportStatus: Bool = true,
+                             operation: @escaping @Sendable (AstraStore, SyncSessionTransport) throws -> Void) async throws {
+        guard phase == .open else { throw AstraError.Locked }
+        guard !syncBusy else { throw AstraError.Busy }
+        guard !syncStopped, !syncOffline else { throw AstraError.NotAllowed }
+        let session = syncSession
+        let store = store
+        syncBusy = true
+        if reportStatus { syncError = nil }
+        defer {
+            syncBusy = false
+            let queued = syncQueued
+            syncQueued = false
+            refreshSyncStatus()
+            if phase == .open { changed() }
+            if queued { scheduleSync() }
+        }
+        do {
+            try await Task.detached {
+                try operation(store, SyncSessionTransport(server: server))
+            }.value
+            guard phase == .open, session == syncSession else { throw AstraError.Locked }
+        } catch {
+            if let failure = error as? AstraError {
+                switch failure {
+                case .SyncIntegrity, .SyncFork, .SyncRollback, .SyncCounterDispute, .Tampered, .InvalidData:
+                    syncStopped = true
+                    if phase == .open {
+                        UIAccessibility.post(notification: .announcement, argument: "Sync stopped")
+                    }
+                case .Stale, .Locked:
+                    if session == syncSession { lock() }
+                default:
+                    if reportStatus && phase == .open && session == syncSession {
+                        syncError = SyncMessages.failure(failure, server: server)
+                    }
+                }
+            }
+            throw error
+        }
     }
 
     func code(for entry: EntryView) -> CurrentCode? {

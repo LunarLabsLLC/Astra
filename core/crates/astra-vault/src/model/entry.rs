@@ -58,6 +58,55 @@ impl Entry {
         }
     }
 
+    pub(crate) fn from_merged(fields: crate::merge::Fields) -> Result<Self, VaultError> {
+        let kind = if fields.secret.hotp {
+            OtpKind::Hotp {
+                counter: fields.counter,
+            }
+        } else {
+            OtpKind::Totp {
+                period: Period::new(fields.secret.period).ok_or(VaultError::InvalidField)?,
+            }
+        };
+        let otp = OtpUri::new(
+            kind,
+            Secret::from_bytes(fields.secret.secret.clone())
+                .map_err(|_| VaultError::InvalidField)?,
+            fields.secret.algorithm,
+            fields.secret.digits,
+            fields.issuer,
+            fields.account,
+        )
+        .map_err(|_| VaultError::InvalidField)?;
+        let entry = Self {
+            otp,
+            name: fields.name,
+            icon: fields.icon,
+            tags: fields.tags,
+            domains: fields.domains,
+            folder: fields.folder,
+            favourite: fields.favourite,
+            order: fields.order,
+            created: fields.created,
+            updated: fields.updated,
+            trashed: fields.trashed,
+            conflicts: fields
+                .conflicts
+                .into_iter()
+                .map(|conflict| {
+                    Conflict::new(
+                        conflict.field.into(),
+                        conflict.text,
+                        conflict.texts,
+                        conflict.hlc,
+                    )
+                })
+                .collect::<Result<_, _>>()?,
+        };
+        entry.validate()?;
+        Ok(entry)
+    }
+
     pub fn kind(&self) -> OtpKind {
         self.otp.kind()
     }
