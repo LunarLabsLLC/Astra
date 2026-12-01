@@ -1930,7 +1930,7 @@ function syncErrorText(error, server) {
     case "syncBusy": return "Astra is finishing another operation. Try again.";
     case "syncOffline": return `Astra couldn't reach ${server}. Check your connection and try again.`;
     case "syncRateLimited": return "Too many requests. Wait a few minutes and try again.";
-    case "syncInvite": return "The invite token wasn't accepted. Check it or ask the server operator for a new one.";
+    case "syncInvite": return "This server requires a valid invite token. Enter the token from your server operator and try again.";
     case "syncRecovery": return "Finish confirming your Recovery Key before turning on sync.";
     case "syncNotReady": return "This vault has an unfinished device update and can't start syncing yet.";
     case "syncTooLarge": return "The sync request exceeded the server's size limit.";
@@ -2205,13 +2205,23 @@ function syncPane() {
     );
     return wrap;
   }
+  const inviteRequired = state.syncError === "syncInvite";
   const token = passwordField("Invite token", "sync-token");
   token.field.classList.add("keyf");
   token.input.setAttribute("aria-describedby", "sync-error sync-token-help");
-  if (state.syncError === "syncInvite") {
+  if (inviteRequired) {
     token.input.setAttribute("aria-invalid", "true");
     token.field.classList.add("bad");
   }
+  const tokenBox = h("div", { hidden: !inviteRequired, class: "sync-fields" },
+    token.label, token.field,
+    h("p", { class: "help", id: "sync-token-help", text: "Enter the invite token from your server operator if this server requires one." }));
+  const showInvite = button("Have an invite token?", () => {
+    tokenBox.hidden = false;
+    showInvite.hidden = true;
+    token.input.focus();
+  }, "txt");
+  if (inviteRequired) showInvite.hidden = true;
   const address = textField("Server address", "sync-server", server);
   address.input.setAttribute("aria-describedby", "sync-address-help");
   const addressBox = h("div", { hidden: true, class: "sync-fields" }, address.label, address.field,
@@ -2230,18 +2240,19 @@ function syncPane() {
     token.field.inert = true;
     addressBox.inert = true;
     change.disabled = true;
+    showInvite.disabled = true;
     action(submit, "turn_on_sync", args, `Connecting to ${safeHost(args.server)}…`);
   }, "pri");
   submit.classList.add("sync-action");
   const check = () => {
-    submit.disabled = !sync.ready || (!sync.server && !token.input.value);
+    submit.disabled = !sync.ready || (inviteRequired && !token.input.value);
     address.input.removeAttribute("aria-invalid");
     token.input.removeAttribute("aria-invalid");
     token.field.classList.remove("bad");
   };
   address.input.addEventListener("input", check);
   token.input.addEventListener("input", check);
-  submit.disabled = !sync.ready || !sync.server;
+  submit.disabled = !sync.ready || inviteRequired;
   wrap.append(
     h("h3", { class: "t2", text: "Sync your vaults" }),
     h("p", { text: "Keep your personal vaults in sync across your devices. Your accounts, setup keys and folder names are encrypted on this computer before they leave it." }),
@@ -2251,8 +2262,7 @@ function syncPane() {
       syncFact("What the server sees", "Sync metadata, including account, device and vault IDs, public keys, vault and record counts, padded record sizes, when records change, sync timing and your IP address."),
       syncFact("Sync server", h("code", { text: server }))),
     !sync.server ? change : h("p", { class: "help", text: "Astra saved this server address. Finish setting up sync with the same server." }),
-    addressBox, token.label, token.field,
-    h("p", { class: "help", id: "sync-token-help", text: "Enter the one-time invite token from your server operator." }),
+    addressBox, showInvite, tokenBox,
     !sync.ready ? h("p", { class: "warnbox", text: syncErrorText(sync.blocked, host) }) : null,
     status, error, submit,
     h("p", { class: "help", text: "On the first compatible connection, Astra saves the server’s receipt-signing key." }),

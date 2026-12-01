@@ -4,6 +4,8 @@ struct SyncView: View {
     @EnvironmentObject private var model: AppModel
     @State private var address = SyncMessages.defaultServer
     @State private var customServer = false
+    @State private var showInvite = false
+    @State private var inviteRequired = false
     @State private var invite = ""
     @State private var setupError: String?
     @State private var settingUp = false
@@ -39,7 +41,7 @@ struct SyncView: View {
                     Button(settingUp ? "Turning on sync…" : "Turn on sync") { enable() }
                         .astraButton(.primary, busy: settingUp)
                         .disabled(model.syncBusy || !model.syncReady || model.syncStopped || model.syncOffline ||
-                                  invite.isEmpty || invite.utf8.count > 512 || addressError != nil)
+                                  (inviteRequired && invite.isEmpty) || invite.utf8.count > 512 || addressError != nil)
                     if model.syncStatus?.serverUrl == nil, addressError == nil {
                         Text("On the first compatible connection to \(SyncMessages.host(server)), Astra saves the server’s receipt-signing key.")
                             .textStyle(.captionRegular)
@@ -53,6 +55,10 @@ struct SyncView: View {
         .sheet(isPresented: $pairing) { PairingFlow(server: server) }
         .onDisappear { invite = "" }
         .onChange(of: model.scrub) { _, _ in invite = "" }
+        .onChange(of: address) { _, _ in
+            inviteRequired = false
+            setupError = nil
+        }
     }
 
     private var setup: some View {
@@ -93,12 +99,18 @@ struct SyncView: View {
             Text("Once Astra saves the server address for this account, it stays fixed in this version.")
                 .textStyle(.bodySmall)
                 .foregroundStyle(Palette.textSecondary)
-            SecureInput(label: "Invite token", text: $invite, invalid: invite.utf8.count > 512, mono: true)
-                .disabled(settingUp)
-            Text("Enter the one-time invite token from your server operator.")
-                .textStyle(.bodySmall)
-                .foregroundStyle(Palette.textSecondary)
-            if invite.utf8.count > 512 { InlineError(text: "That invite token is too long.") }
+            if showInvite {
+                SecureInput(label: "Invite token", text: $invite, invalid: invite.utf8.count > 512, mono: true)
+                    .disabled(settingUp)
+                Text("Enter the invite token from your server operator if this server requires one.")
+                    .textStyle(.bodySmall)
+                    .foregroundStyle(Palette.textSecondary)
+                if invite.utf8.count > 512 { InlineError(text: "That invite token is too long.") }
+            } else {
+                Button("Have an invite token?") { showInvite = true }
+                    .astraButton(.text)
+                    .disabled(settingUp)
+            }
             if model.syncOffline { InlineError(text: "Connect to the internet to set up sync.") }
             if let setupError { InlineError(text: setupError) }
         }
@@ -157,7 +169,7 @@ struct SyncView: View {
     private func enable() {
         guard !settingUp else { return }
         let server = server
-        let token = Data(invite.utf8)
+        let token = invite.isEmpty ? nil : Data(invite.utf8)
         invite = ""
         setupError = nil
         settingUp = true
@@ -167,7 +179,11 @@ struct SyncView: View {
                 try await model.enableSync(server: server, invite: token)
                 model.show("Sync is on.")
             } catch AstraError.SyncHttp(status: 403) {
-                setupError = "The server refused registration. Check your invite token or ask the server operator for a new one."
+                showInvite = true
+                inviteRequired = true
+                setupError = token == nil
+                    ? "This server requires an invite token from its operator."
+                    : "The server refused registration. Check your invite token or ask the server operator for a new one."
             } catch {
                 let detail = (error as? AstraError).map { SyncMessages.failure($0, server: server) }
                 setupError = ["Astra couldn’t finish setting up sync.", detail].compactMap { $0 }.joined(separator: " ")
