@@ -61,6 +61,7 @@ pub struct Import {
     pub format: Format,
     pub candidates: Vec<Candidate>,
     pub skipped: Vec<Skipped>,
+    pub without_otp: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

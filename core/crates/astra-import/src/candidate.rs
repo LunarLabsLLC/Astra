@@ -20,6 +20,7 @@ pub(crate) struct Names<'a> {
 pub(crate) struct Collector {
     candidates: Vec<Candidate>,
     skipped: Vec<Skipped>,
+    without_otp: u32,
 }
 
 impl Collector {
@@ -69,11 +70,16 @@ impl Collector {
         Ok(())
     }
 
+    pub fn note_without_otp(&mut self) {
+        self.without_otp = self.without_otp.saturating_add(1);
+    }
+
     pub fn finish(self, format: Format) -> Import {
         Import {
             format,
             candidates: self.candidates,
             skipped: self.skipped,
+            without_otp: self.without_otp,
         }
     }
 

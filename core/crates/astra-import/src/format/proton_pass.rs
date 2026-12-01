@@ -102,6 +102,7 @@ fn collect(text: &str, format: Format) -> Result<Import, ImportError> {
     for item in export.vaults.into_iter().flat_map(|vault| vault.items) {
         let data = item.data;
         if data.kind != LOGIN && data.extra_fields.is_empty() {
+            collector.note_without_otp();
             continue;
         }
         let name = data.metadata.name.as_deref();
@@ -125,10 +126,12 @@ fn collect(text: &str, format: Format) -> Result<Import, ImportError> {
                 Some((field.name.as_deref(), uri))
             });
         let totps = main.map(|uri| (None, uri)).into_iter().chain(extra);
+        let mut saw_otp = false;
         for (field_name, uri) in totps {
             if uri.trim().is_empty() {
                 continue;
             }
+            saw_otp = true;
             if item.state == Some(TRASHED) {
                 collector.skip(name.map(str::to_owned), SkipReason::InTrash)?;
                 continue;
@@ -141,6 +144,9 @@ fn collect(text: &str, format: Format) -> Result<Import, ImportError> {
                     placeholder_account: Some(PLACEHOLDER_ACCOUNT),
                 },
             )?;
+        }
+        if !saw_otp {
+            collector.note_without_otp();
         }
     }
     Ok(collector.finish(format))

@@ -75,9 +75,14 @@ pub(super) fn parse(text: &str) -> Result<Import, ImportError> {
             return Err(ImportError::TooManyItems);
         }
         if !columns.is_login(&record) {
+            collector.note_without_otp();
             continue;
         }
         let totp = Zeroizing::new(record.get(columns.totp).unwrap_or_default().to_owned());
+        if totp.trim().is_empty() {
+            collector.note_without_otp();
+            continue;
+        }
         let account = columns
             .accounts
             .iter()

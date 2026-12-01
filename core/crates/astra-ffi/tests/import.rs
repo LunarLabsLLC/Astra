@@ -127,18 +127,18 @@ fn preview_marks_duplicates_and_apply_commits_the_selection() {
 
     assert_eq!(
         store
-            .apply_import(preview.ticket.clone(), vec![1, 99])
+            .apply_import(preview.ticket.clone(), vec![1, 99], None)
             .err(),
         Some(AstraError::InvalidInput)
     );
     assert_eq!(
         store
-            .apply_import("not the ticket".to_owned(), vec![1])
+            .apply_import("not the ticket".to_owned(), vec![1], None)
             .err(),
         Some(AstraError::NoPendingImport)
     );
     let summary = store
-        .apply_import(preview.ticket.clone(), vec![0, 1, 2, 3, 4, 5, 1])
+        .apply_import(preview.ticket.clone(), vec![0, 1, 2, 3, 4, 5, 1], None)
         .unwrap();
     assert_eq!(
         summary,
@@ -148,7 +148,7 @@ fn preview_marks_duplicates_and_apply_commits_the_selection() {
         }
     );
     assert_eq!(
-        store.apply_import(preview.ticket, vec![1]).err(),
+        store.apply_import(preview.ticket, vec![1], None).err(),
         Some(AstraError::NoPendingImport)
     );
     assert_eq!(store.entries(personal.clone()).unwrap().len(), 6);
@@ -251,7 +251,52 @@ fn import_errors_keep_their_reason_and_a_lock_drops_the_preview() {
         })
         .unwrap();
     assert_eq!(
-        store.apply_import(preview.ticket, vec![0]).err(),
+        store.apply_import(preview.ticket, vec![0], None).err(),
         Some(AstraError::NoPendingImport)
+    );
+}
+
+#[test]
+fn apply_import_places_entries_into_the_chosen_folder_and_validates_targets() {
+    let directory = TempDir::new();
+    let store = directory.store();
+    let personal = store.vaults().unwrap()[0].id.clone();
+    let work = store
+        .create_folder(personal.clone(), "Work".to_owned(), None)
+        .unwrap();
+
+    assert_eq!(
+        store
+            .preview_import("00".repeat(16), fixture("bitwarden.json"), None)
+            .err(),
+        Some(AstraError::NotFound)
+    );
+
+    let preview = store
+        .preview_import(personal.clone(), fixture("bitwarden.json"), None)
+        .unwrap();
+    assert!(preview.without_otp >= 1);
+    assert_eq!(
+        store
+            .apply_import(preview.ticket.clone(), vec![0], Some("00".repeat(16)))
+            .err(),
+        Some(AstraError::NotFound)
+    );
+    let summary = store
+        .apply_import(preview.ticket, vec![0, 1], Some(work.clone()))
+        .unwrap();
+    assert_eq!(
+        summary,
+        ImportSummary {
+            added: 2,
+            duplicates: 0,
+        }
+    );
+    let entries = store.entries(personal).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.folder_id.as_deref() == Some(work.as_str()))
     );
 }

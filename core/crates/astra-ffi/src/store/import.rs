@@ -1,8 +1,9 @@
 use astra_import::{Candidate, Format, SkipReason, Skipped, Warning};
 use astra_otp::{Algorithm, OtpKind, OtpUri};
-use astra_vault::{AddOutcome, Match, VaultId, classify};
+use astra_vault::{AddOutcome, EntryEdit, Match, VaultId, classify};
+use zeroize::Zeroizing;
 
-use super::{existing, hex, vault};
+use super::{existing, hex, item, vault};
 use crate::{AstraError, AstraStore, EntryKind, ExistingEntry, OtpAlgorithm, SecretBytes};
 
 pub(super) struct PendingImport {
@@ -72,6 +73,7 @@ pub struct ImportPreview {
     pub format: ImportFormat,
     pub candidates: Vec<ImportCandidate>,
     pub skipped: Vec<ImportSkipped>,
+    pub without_otp: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -88,14 +90,16 @@ impl AstraStore {
         file: Vec<u8>,
         password: Option<SecretBytes>,
     ) -> Result<ImportPreview, AstraError> {
+        let file = Zeroizing::new(file);
+        let target = vault(&vault_id)?;
         self.with(|session| {
             session.pending_import = None;
+            session.store.vault(target).ok_or(AstraError::NotFound)?;
             Ok(())
         })?;
         let import = astra_import::parse(&file, password.as_ref().map(SecretBytes::bytes))?;
         let ticket = hex(&astra_crypto::random_bytes::<16>()?);
         self.with(|session| {
-            let target = vault(&vault_id)?;
             let mut candidates = Vec::with_capacity(import.candidates.len());
             for (index, candidate) in import.candidates.iter().enumerate() {
                 let found = session.store.match_entry(target, &candidate.otp)?;
@@ -128,6 +132,7 @@ impl AstraStore {
                 format: format(import.format),
                 candidates,
                 skipped: import.skipped.iter().map(skipped).collect(),
+                without_otp: import.without_otp,
             })
         })
     }
@@ -136,8 +141,10 @@ impl AstraStore {
         &self,
         ticket: String,
         selected: Vec<u32>,
+        folder_id: Option<String>,
     ) -> Result<ImportSummary, AstraError> {
         self.with(|session| {
+            let folder = folder_id.as_deref().map(item).transpose()?;
             let Some(mut pending) = session
                 .pending_import
                 .take_if(|pending| pending.ticket == ticket)
@@ -151,6 +158,17 @@ impl AstraStore {
                 session.pending_import = Some(pending);
                 return Err(AstraError::InvalidInput);
             }
+            if let Some(folder) = folder {
+                let exists = session
+                    .store
+                    .folders(pending.vault)?
+                    .iter()
+                    .any(|(id, _)| *id == folder);
+                if !exists {
+                    session.pending_import = Some(pending);
+                    return Err(AstraError::NotFound);
+                }
+            }
             let mut summary = ImportSummary {
                 added: 0,
                 duplicates: 0,
@@ -160,7 +178,16 @@ impl AstraStore {
                     continue;
                 };
                 match session.store.add_entry(pending.vault, otp, true)? {
-                    AddOutcome::Added(_) => summary.added += 1,
+                    AddOutcome::Added(entry_id) => {
+                        if folder.is_some() {
+                            session.store.edit_entry(
+                                pending.vault,
+                                entry_id,
+                                EntryEdit::Folder(folder),
+                            )?;
+                        }
+                        summary.added += 1;
+                    }
                     AddOutcome::Duplicate(_) | AddOutcome::PossibleSeedSwap(_) => {
                         summary.duplicates += 1;
                     }

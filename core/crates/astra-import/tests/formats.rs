@@ -215,6 +215,12 @@ fn proton_authenticator_json_and_encrypted() {
         parse(&file, Some(b"wrong password")).err(),
         Some(ImportError::WrongPassword)
     );
+    let truncated =
+        r#"{"version":1,"salt":"AAAAAAAAAAAAAAAAAAAAAA==","content":"AAAAAAAAAAAAAAAAAAAAAA=="}"#;
+    assert_eq!(
+        parse(truncated.as_bytes(), Some(PASSWORD)).err(),
+        Some(ImportError::Malformed)
+    );
     let encrypted = parse(&file, Some(PASSWORD)).unwrap();
     assert_eq!(encrypted.format, Format::ProtonAuthenticatorEncryptedJson);
     assert_eq!(summary(&encrypted), expected);

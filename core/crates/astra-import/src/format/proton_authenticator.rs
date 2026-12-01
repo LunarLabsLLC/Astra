@@ -14,6 +14,7 @@ const STEAM: &str = "Steam";
 const EXPORT_AAD: &[u8] = b"proton.authenticator.export.v1";
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
+const TAG_LEN: usize = 16;
 const KEY_LEN: usize = 32;
 const ARGON2_MEMORY_KIB: u32 = 19 * 1024;
 const ARGON2_ITERATIONS: u32 = 2;
@@ -59,7 +60,7 @@ pub(super) fn parse_encrypted(text: &str, password: Option<&[u8]>) -> Result<Imp
         .try_into()
         .map_err(|_| ImportError::Malformed)?;
     let content = decode(&file.content)?;
-    if content.len() < NONCE_LEN {
+    if content.len() < NONCE_LEN + TAG_LEN {
         return Err(ImportError::Malformed);
     }
     let (nonce, ciphertext) = content.split_at(NONCE_LEN);

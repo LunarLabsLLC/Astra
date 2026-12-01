@@ -91,9 +91,19 @@ pub(super) fn parse_json(text: &str, password: Option<&[u8]>) -> Result<Import, 
 
 fn collect(export: Export, format: Format) -> Result<Import, ImportError> {
     let mut collector = Collector::default();
-    for item in export.items.into_iter().filter(|item| item.kind == LOGIN) {
-        let Some(login) = item.login else { continue };
-        let Some(totp) = login.totp else { continue };
+    for item in export.items {
+        if item.kind != LOGIN {
+            collector.note_without_otp();
+            continue;
+        }
+        let Some(login) = item.login else {
+            collector.note_without_otp();
+            continue;
+        };
+        let Some(totp) = login.totp.filter(|value| !value.trim().is_empty()) else {
+            collector.note_without_otp();
+            continue;
+        };
         collector.add(
             &totp,
             Names {
