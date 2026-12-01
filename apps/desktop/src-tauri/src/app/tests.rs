@@ -1541,3 +1541,32 @@ fn a_folder_counts_its_accounts_in_trash_apart() {
     let view = fixture.desktop.library().unwrap().vaults[0].folders[0].clone();
     assert_eq!((view.count, view.in_trash), (1, 1));
 }
+
+#[test]
+fn unsupported_vault_reports_status_and_only_resets_when_unsupported() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    fixture.desktop.lock();
+
+    let compatible = fixture.desktop.status().unwrap();
+    assert!(compatible.exists && !compatible.unsupported);
+    assert_eq!(
+        fixture.desktop.reset_unsupported_vault(),
+        Err(UiError::Exists)
+    );
+    assert!(fixture.desktop.vault_path.exists());
+
+    // SQLite header offset 60..64 holds the big-endian u32 user_version.
+    let mut bytes = std::fs::read(&fixture.desktop.vault_path).unwrap();
+    assert_eq!(&bytes[60..64], &3u32.to_be_bytes());
+    bytes[60..64].copy_from_slice(&2u32.to_be_bytes());
+    std::fs::write(&fixture.desktop.vault_path, bytes).unwrap();
+
+    let unsupported = fixture.desktop.status().unwrap();
+    assert!(unsupported.exists && unsupported.unsupported && !unsupported.unlocked);
+
+    fixture.desktop.reset_unsupported_vault().unwrap();
+    let after = fixture.desktop.status().unwrap();
+    assert!(!after.exists && !after.unsupported);
+    assert!(!fixture.desktop.binding_path.exists());
+}

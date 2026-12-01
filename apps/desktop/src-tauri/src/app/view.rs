@@ -11,6 +11,7 @@ pub enum Protection {
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub exists: bool,
+    pub unsupported: bool,
     pub unlocked: bool,
     pub keyring: bool,
     pub password: bool,

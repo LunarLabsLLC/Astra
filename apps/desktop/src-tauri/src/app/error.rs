@@ -42,6 +42,7 @@ pub enum UiError {
     SyncRateLimited,
     SyncTooLarge,
     SyncUnsupported,
+    Unsupported,
 }
 
 impl From<VaultError> for UiError {
@@ -55,6 +56,7 @@ impl From<VaultError> for UiError {
             VaultError::NotFound => Self::NotFound,
             VaultError::Trashed => Self::Trashed,
             VaultError::Rollback => Self::Rollback,
+            VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => Self::Unsupported,
             VaultError::Tampered
             | VaultError::Damaged
             | VaultError::RetirementBelowPin

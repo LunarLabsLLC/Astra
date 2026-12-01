@@ -145,14 +145,19 @@ impl Desktop {
             )
         };
         let exists = self.vault_path.exists();
-        let methods = if exists {
-            Some(VaultStore::unlock_methods(&self.vault_path)?)
+        let (methods, unsupported) = if exists {
+            match VaultStore::unlock_methods(&self.vault_path) {
+                Ok(methods) => (Some(methods), false),
+                Err(VaultError::UnsupportedVersion | VaultError::UnsupportedSuite) => (None, true),
+                Err(error) => return Err(error.into()),
+            }
         } else {
-            None
+            (None, false)
         };
         Ok(Status {
             exists,
-            unlocked,
+            unsupported,
+            unlocked: !unsupported && unlocked,
             keyring: match methods {
                 Some(methods) => methods.device,
                 None => self.keystore.available(),
@@ -166,6 +171,35 @@ impl Desktop {
             password_reentry,
             anchor_recreated,
         })
+    }
+
+    pub fn reset_unsupported_vault(&self) -> Outcome<()> {
+        let _creating = self.creating.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.vault_path.exists() {
+            return Err(UiError::NoVault);
+        }
+        match VaultStore::unlock_methods(&self.vault_path) {
+            Err(VaultError::UnsupportedVersion | VaultError::UnsupportedSuite) => {}
+            Ok(_) => return Err(UiError::Exists),
+            Err(error) => return Err(error.into()),
+        }
+        self.lock();
+        if let Ok(binding) = std::fs::read_to_string(&self.binding_path) {
+            let trimmed = binding.trim();
+            if !trimmed.is_empty() {
+                self.keystore.remove(trimmed);
+            }
+            let _ = std::fs::remove_file(&self.binding_path);
+        }
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut file = self.vault_path.as_os_str().to_owned();
+            file.push(suffix);
+            let _ = std::fs::remove_file(file);
+        }
+        if self.vault_path.exists() {
+            return Err(UiError::Storage);
+        }
+        Ok(())
     }
 
     pub fn password_strength(password: &str) -> PasswordStrength {

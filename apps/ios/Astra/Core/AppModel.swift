@@ -11,6 +11,7 @@ enum Phase: Equatable {
     case locked
     case unlockFailed
     case keyMissing
+    case unsupportedVault
     case open
 }
 
@@ -174,8 +175,41 @@ final class AppModel: ObservableObject {
     }
 
     func refreshMethods() {
-        if let methods = try? store.unlockMethods() {
-            self.methods = methods
+        guard store.exists() else {
+            methods = UnlockMethods(deviceKey: false, recoveryKey: false, password: false)
+            return
+        }
+        do {
+            self.methods = try store.unlockMethods()
+        } catch AstraError.Unsupported {
+            self.methods = UnlockMethods(deviceKey: false, recoveryKey: false, password: false)
+            self.phase = .unsupportedVault
+        } catch {
+        }
+    }
+
+    func resetUnsupportedVault() -> Bool {
+        guard phase == .unsupportedVault else { return false }
+        do {
+            _ = try store.unlockMethods()
+            refreshMethods()
+            phase = .locked
+            return false
+        } catch AstraError.Unsupported {
+            store.lock()
+            try? keys.delete()
+            removeVaultFiles()
+            guard !store.exists() else {
+                show("Astra couldn't erase the vault. Try again.", failure: true)
+                return false
+            }
+            clearSession()
+            methods = UnlockMethods(deviceKey: false, recoveryKey: false, password: false)
+            phase = .welcome
+            return true
+        } catch {
+            show("Astra couldn't erase the vault. Try again.", failure: true)
+            return false
         }
     }
 
@@ -287,6 +321,10 @@ final class AppModel: ObservableObject {
         } catch AstraError.WrongCredential, AstraError.NotEnrolled {
             phase = .keyMissing
             return nil
+        } catch AstraError.Unsupported {
+            methods = UnlockMethods(deviceKey: false, recoveryKey: false, password: false)
+            phase = .unsupportedVault
+            return nil
         } catch AstraError.Locked {
             phase = .locked
             return nil
@@ -329,6 +367,10 @@ final class AppModel: ObservableObject {
             return Messages.wrongPassword
         } catch AstraError.RecoveryKeyMistyped, AstraError.InvalidInput {
             return Messages.mistypedRecoveryKey
+        } catch AstraError.Unsupported {
+            methods = UnlockMethods(deviceKey: false, recoveryKey: false, password: false)
+            phase = .unsupportedVault
+            return nil
         } catch AstraError.Locked {
             return nil
         } catch {

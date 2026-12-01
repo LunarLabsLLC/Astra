@@ -33,6 +33,13 @@ pub async fn status(desktop: Shared<'_>) -> Reply<Status> {
 }
 
 #[tauri::command]
+pub async fn reset_unsupported_vault(app: AppHandle, desktop: Shared<'_>) -> Reply<()> {
+    let result = run(&desktop, Desktop::reset_unsupported_vault).await;
+    super::state_changed(&app);
+    result
+}
+
+#[tauri::command]
 pub fn password_strength(password: String) -> &'static str {
     let password = Zeroizing::new(password);
     match Desktop::password_strength(&password) {

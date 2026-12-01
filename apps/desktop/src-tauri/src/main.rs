@@ -9,6 +9,7 @@ macro_rules! commands {
     ($($extra:path),*) => {
         tauri::generate_handler![
             shell::ipc::status,
+            shell::ipc::reset_unsupported_vault,
             shell::ipc::password_strength,
             shell::ipc::create_vault,
             shell::ipc::take_recovery_key,
