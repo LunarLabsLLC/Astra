@@ -456,6 +456,18 @@ def check_backup():
     for failure in vectors["decode_failures"]:
         if failure["error"] != "non_canonical":
             canonical(f"backup failure: {failure['name']}", unhex(failure["backup_hex"]))
+    for failure in vectors["open_failures"]:
+        raw = unhex(failure["backup_hex"])
+        canonical(f"backup open failure: {failure['name']}", raw)
+        if failure["name"] == "bad mac":
+            fields = decode(raw)
+            expect("backup open failure: bad mac: length", len(fields["mac"]), 32)
+            expect("backup open failure: bad mac: differs", fields["mac"] != mac, True)
+            expect(
+                "backup open failure: bad mac: rest unchanged",
+                {k: v for k, v in fields.items() if k != "mac"},
+                {k: v for k, v in dual.items() if k != "mac"},
+            )
 
 
 def check_restored_ids():

@@ -22,6 +22,8 @@ use astra_otp::{OtpKind, OtpUri};
 use rusqlite::Connection;
 
 use serde_bytes::ByteArray;
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
 use crate::backup::derive_restored_vault_id;
 use crate::cbor::encode;
@@ -140,7 +142,12 @@ pub(crate) enum Change {
 }
 
 pub(crate) enum Fallback {
-    Recovery(Box<SigningKey>, Hash, SealingPublicKey),
+    Recovery(
+        Box<SigningKey>,
+        Hash,
+        SealingPublicKey,
+        Zeroizing<[u8; astra_crypto::KEY_LEN]>,
+    ),
     Password,
 }
 
@@ -373,6 +380,7 @@ impl VaultStore {
                     Box::new(recovery_key.signing_key()),
                     *recovery_key.recovery_id().as_bytes(),
                     recovery_key.sealing_key()?.public_key(),
+                    crate::backup::derive_backup_auth(recovery_key),
                 )),
             ),
             Unlock::Password(_) => (None, Some(Fallback::Password)),
@@ -611,6 +619,7 @@ impl VaultStore {
             &user_key,
             &keyring,
             db::slot(&connection, BACKUP_AUTH_SLOT)?.as_deref(),
+            fallback.as_ref(),
         )?;
         let session_active = registry.active(device) == Some(signer.verifying_key());
         if sealed_session && !session_active && fallback.is_none() {
@@ -639,7 +648,7 @@ impl VaultStore {
                         &WrapContext::RecoveryKeyDisplayed,
                     )
                 })
-                .is_ok_and(|shown| shown == public.to_bytes()),
+                .is_ok_and(|shown| *shown == public.to_bytes()),
             _ => false,
         };
         let argon2 = password_slot
@@ -709,6 +718,12 @@ impl VaultStore {
 
     fn reauthenticated(&self, unlock: Unlock<'_>) -> Result<Opened, VaultError> {
         let device = matches!(unlock, Unlock::Device(_));
+        let recovery_auth = match unlock {
+            Unlock::RecoveryKey(recovery_key) => {
+                Some(crate::backup::derive_backup_auth(recovery_key))
+            }
+            _ => None,
+        };
         let opened = open_user_key(&self.connection, self.store, unlock)?;
         if opened.user_key.user_key_id() != self.user_key.user_key_id() {
             return Err(VaultError::Crypto(CryptoError::Decrypt));
@@ -719,6 +734,14 @@ impl VaultStore {
             })
         {
             return Err(VaultError::UnknownSigner);
+        }
+        if let Some(derived) = recovery_auth
+            && !self
+                .keyring
+                .backup_auth()
+                .is_some_and(|auth| bool::from(auth.as_slice().ct_eq(derived.as_slice())))
+        {
+            return Err(VaultError::Tampered);
         }
         Ok(opened)
     }
@@ -1082,7 +1105,12 @@ impl VaultStore {
             &self.user_key.derive(Purpose::KeyWrap),
             &WrapContext::RecoveryKeyPending,
         )?);
-        if recovery_key.sealing_key()?.public_key() != public {
+        let expected_auth = crate::backup::derive_backup_auth(&recovery_key);
+        let auth_matches = self
+            .keyring
+            .backup_auth()
+            .is_some_and(|auth| bool::from(auth.as_slice().ct_eq(expected_auth.as_slice())));
+        if recovery_key.sealing_key()?.public_key() != public || !auth_matches {
             return Err(VaultError::Tampered);
         }
         Ok(Some(recovery_key))
@@ -1227,7 +1255,7 @@ impl VaultStore {
         self.recovery_public
     }
 
-    pub(crate) fn backup_auth(&self) -> Option<[u8; astra_crypto::KEY_LEN]> {
+    pub(crate) fn backup_auth(&self) -> Option<Zeroizing<[u8; astra_crypto::KEY_LEN]>> {
         self.keyring.backup_auth()
     }
 
@@ -2721,7 +2749,7 @@ fn fallback_enrolment(
 ) -> Result<Vec<Vec<u8>>, VaultError> {
     let (device, signer, encryption) = session.parts();
     let entry = match fallback {
-        Fallback::Recovery(recovery, id, _)
+        Fallback::Recovery(recovery, id, _, _)
             if registry.recovery().is_some_and(|known| known.id == *id)
                 && recovery_hold_ended(registry) =>
         {
@@ -2789,7 +2817,7 @@ fn check_recovery(
     recovery_slot: Option<&[u8]>,
     fallback: Option<&Fallback>,
 ) -> Result<(), VaultError> {
-    if let Some(Fallback::Recovery(signer, id, seal)) = fallback
+    if let Some(Fallback::Recovery(signer, id, seal, _)) = fallback
         && (recovery_public.is_some_and(|public| public != *seal)
             || keyring.recovery.is_some_and(|public| public.seal != *seal)
             || registry
@@ -2821,20 +2849,26 @@ fn check_backup_auth(
     user_key: &SymmetricKey,
     keyring: &Keyring,
     slot: Option<&[u8]>,
+    fallback: Option<&Fallback>,
 ) -> Result<(), VaultError> {
-    match (keyring.backup_auth(), slot) {
+    let stored = match (keyring.backup_auth(), slot) {
         (Some(expected), Some(bytes)) => {
             let opened = WrappedKey::from_cbor(bytes)?
                 .open_bytes(&user_key.derive(Purpose::KeyWrap), &WrapContext::BackupAuth)?;
-            if opened == expected {
-                Ok(())
-            } else {
-                Err(VaultError::Tampered)
+            if !bool::from(opened.as_slice().ct_eq(expected.as_slice())) {
+                return Err(VaultError::Tampered);
             }
+            Some(expected)
         }
-        (None, None) => Ok(()),
-        _ => Err(VaultError::Tampered),
+        (None, None) => None,
+        _ => return Err(VaultError::Tampered),
+    };
+    if let Some(Fallback::Recovery(_, _, _, derived)) = fallback
+        && !stored.is_some_and(|auth| bool::from(auth.as_slice().ct_eq(derived.as_slice())))
+    {
+        return Err(VaultError::Tampered);
     }
+    Ok(())
 }
 
 fn slot_digests(connection: &Connection) -> Result<BTreeMap<String, Hash>, VaultError> {
@@ -2969,7 +3003,7 @@ fn open_recovery_public(
         &user_key.derive(Purpose::KeyWrap),
         &WrapContext::RecoveryPublicKey,
     )?;
-    Ok(SealingPublicKey::from_bytes(public)?)
+    Ok(SealingPublicKey::from_bytes(*public)?)
 }
 
 fn open_user_key(
@@ -3860,7 +3894,7 @@ mod tests {
             },
             store.backup_auth().unwrap(),
         ));
-        let real = Keyring::generate(recovery).unwrap();
+        let real = Keyring::generate(recovery.clone()).unwrap();
         let junk = Keyring::generate(recovery).unwrap();
         let (real_uek, real_ask) = real.public_keys().unwrap();
         let (junk_uek, junk_ask) = junk.public_keys().unwrap();
@@ -3959,7 +3993,7 @@ mod tests {
                 )
                 .unwrap()
         };
-        let ring = Keyring::generate(recovery).unwrap();
+        let ring = Keyring::generate(recovery.clone()).unwrap();
         let mut foreign = store.registry.clone();
         let epoch_only = epoch_for(
             &mut foreign,
@@ -3983,7 +4017,7 @@ mod tests {
             &mut revoked,
             store.device,
             &store.signer,
-            &Keyring::generate(recovery).unwrap(),
+            &Keyring::generate(recovery.clone()).unwrap(),
             BTreeMap::new(),
         );
         let unopenable = Keyring::generate(recovery).unwrap();
@@ -4265,6 +4299,7 @@ mod tests {
                 Box::new(recovery_key.signing_key()),
                 *recovery_key.recovery_id().as_bytes(),
                 recovery_key.sealing_key().unwrap().public_key(),
+                crate::backup::derive_backup_auth(&recovery_key),
             );
             assert_eq!(
                 check_recovery(
@@ -4335,6 +4370,41 @@ mod tests {
         changes
     }
 
+    fn planted_backup_auth(store: &VaultStore, bogus: [u8; astra_crypto::KEY_LEN]) -> Vec<Change> {
+        let sealed = WrappedKey::seal_bytes(
+            &store.user_key.derive(Purpose::KeyWrap),
+            &WrapContext::BackupAuth,
+            &bogus,
+        )
+        .unwrap();
+        let keyring = store
+            .keyring
+            .with_recovery(store.keyring.recovery, Some(Zeroizing::new(bogus)))
+            .unwrap();
+        vec![
+            Change::Slot(BACKUP_AUTH_SLOT, sealed.to_cbor()),
+            Change::Registry(
+                store
+                    .registry
+                    .clone()
+                    .append(
+                        EntryKind::Keyring {
+                            keyring: keyring
+                                .seal(
+                                    &store.user_key,
+                                    store.registry.account(),
+                                    store.registry.epoch(),
+                                )
+                                .unwrap(),
+                        },
+                        Signer::Device(store.device),
+                        &[&store.signer],
+                    )
+                    .unwrap(),
+            ),
+        ]
+    }
+
     #[test]
     fn a_recovery_key_unlock_refuses_a_sealing_key_it_does_not_derive() {
         let fixture = fixture();
@@ -4347,6 +4417,174 @@ mod tests {
         );
         assert_eq!(
             VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).err(),
+            Some(VaultError::Tampered)
+        );
+    }
+
+    #[test]
+    fn a_recovery_key_unlock_refuses_a_backup_auth_it_does_not_derive() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let recovery_key = store.create_recovery_key().unwrap();
+        store
+            .apply(planted_backup_auth(&store, [0x42; astra_crypto::KEY_LEN]))
+            .unwrap();
+        drop(store);
+        let reopened =
+            VaultStore::unlock(&fixture.path, Unlock::Password(b"correct horse battery")).unwrap();
+        assert_eq!(
+            reopened
+                .reauthenticate(Unlock::RecoveryKey(&recovery_key))
+                .err(),
+            Some(VaultError::Tampered)
+        );
+        drop(reopened);
+        assert_eq!(
+            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).err(),
+            Some(VaultError::Tampered)
+        );
+    }
+
+    #[test]
+    fn a_mismatched_missing_or_resealed_backup_auth_slot_is_refused() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let recovery_key = store.create_recovery_key().unwrap();
+        let auth = crate::backup::derive_backup_auth(&recovery_key);
+        let original_slot = db::slot(&store.connection, BACKUP_AUTH_SLOT)
+            .unwrap()
+            .unwrap();
+        let resealed = WrappedKey::seal_bytes(
+            &store.user_key.derive(Purpose::KeyWrap),
+            &WrapContext::BackupAuth,
+            &auth,
+        )
+        .unwrap()
+        .to_cbor();
+        assert_ne!(resealed, original_slot);
+        db::put_slot(&store.connection, BACKUP_AUTH_SLOT, &resealed).unwrap();
+        drop(store);
+        assert_eq!(
+            VaultStore::unlock(&fixture.path, Unlock::Password(b"correct horse battery")).err(),
+            Some(VaultError::Tampered)
+        );
+        assert_eq!(
+            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).err(),
+            Some(VaultError::Tampered)
+        );
+        let connection = db::open(&fixture.path).unwrap();
+        db::put_slot(&connection, BACKUP_AUTH_SLOT, &original_slot).unwrap();
+        drop(connection);
+
+        let mut store = unlock_with_password(&fixture.path);
+        let mismatched = WrappedKey::seal_bytes(
+            &store.user_key.derive(Purpose::KeyWrap),
+            &WrapContext::BackupAuth,
+            &[0x99; astra_crypto::KEY_LEN],
+        )
+        .unwrap()
+        .to_cbor();
+        store
+            .apply(vec![Change::Slot(BACKUP_AUTH_SLOT, mismatched)])
+            .unwrap();
+        drop(store);
+        assert_eq!(
+            VaultStore::unlock(&fixture.path, Unlock::Password(b"correct horse battery")).err(),
+            Some(VaultError::Tampered)
+        );
+        assert_eq!(
+            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).err(),
+            Some(VaultError::Tampered)
+        );
+
+        let deleted_path = fixture.directory.join("deleted.sqlite");
+        let mut store = VaultStore::create(&deleted_path, password()).unwrap();
+        let _ = store.create_recovery_key().unwrap();
+        store
+            .apply(vec![Change::DeleteSlot(BACKUP_AUTH_SLOT)])
+            .unwrap();
+        drop(store);
+        assert_eq!(
+            VaultStore::unlock(&deleted_path, Unlock::Password(b"correct horse battery")).err(),
+            Some(VaultError::Tampered)
+        );
+
+        let extra_path = fixture.directory.join("extra.sqlite");
+        let mut store = VaultStore::create(&extra_path, password()).unwrap();
+        let extra = WrappedKey::seal_bytes(
+            &store.user_key.derive(Purpose::KeyWrap),
+            &WrapContext::BackupAuth,
+            &[0x11; astra_crypto::KEY_LEN],
+        )
+        .unwrap()
+        .to_cbor();
+        store
+            .apply(vec![Change::Slot(BACKUP_AUTH_SLOT, extra)])
+            .unwrap();
+        drop(store);
+        assert_eq!(
+            VaultStore::unlock(&extra_path, Unlock::Password(b"correct horse battery")).err(),
+            Some(VaultError::Tampered)
+        );
+    }
+
+    #[test]
+    fn a_pending_recovery_key_installs_backup_auth_and_authenticates_backups_before_confirmation() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let recovery_key = RecoveryKey::generate().unwrap();
+        let expected_auth = crate::backup::derive_backup_auth(&recovery_key);
+        store.install_pending_recovery_key(&recovery_key).unwrap();
+        assert!(!store.recovery_key_displayed());
+        assert!(store.pending_recovery_key().unwrap().is_some());
+        assert_eq!(store.backup_auth(), Some(expected_auth.clone()));
+        let slot_bytes = db::slot(&store.connection, BACKUP_AUTH_SLOT)
+            .unwrap()
+            .unwrap();
+        let opened_slot = WrappedKey::from_cbor(&slot_bytes)
+            .unwrap()
+            .open_bytes(
+                &store.user_key.derive(Purpose::KeyWrap),
+                &WrapContext::BackupAuth,
+            )
+            .unwrap();
+        assert_eq!(opened_slot, expected_auth);
+        let before_confirm = store
+            .create_backup(crate::BackupProtection::RecoveryKey, None)
+            .unwrap();
+        crate::BackupFile::from_bytes(&before_confirm)
+            .unwrap()
+            .open(crate::BackupUnlock::RecoveryKey(&recovery_key))
+            .unwrap();
+        drop(store);
+
+        let mut store = unlock_with_password(&fixture.path);
+        assert!(!store.recovery_key_displayed());
+        assert_eq!(store.backup_auth(), Some(expected_auth));
+        assert!(store.pending_recovery_key().unwrap().is_some());
+        store.confirm_recovery_key().unwrap();
+        let after_confirm = store
+            .create_backup(crate::BackupProtection::RecoveryKey, None)
+            .unwrap();
+        for backup in [&before_confirm, &after_confirm] {
+            crate::BackupFile::from_bytes(backup)
+                .unwrap()
+                .open(crate::BackupUnlock::RecoveryKey(&recovery_key))
+                .unwrap();
+        }
+        drop(store);
+
+        let planted_path = fixture.directory.join("pending-planted.sqlite");
+        let mut store = VaultStore::create(&planted_path, password()).unwrap();
+        let pending_key = RecoveryKey::generate().unwrap();
+        store.install_pending_recovery_key(&pending_key).unwrap();
+        store
+            .apply(planted_backup_auth(&store, [0x24; astra_crypto::KEY_LEN]))
+            .unwrap();
+        drop(store);
+        let reopened = unlock_with_password(&planted_path);
+        assert_eq!(
+            reopened.pending_recovery_key().err(),
             Some(VaultError::Tampered)
         );
     }

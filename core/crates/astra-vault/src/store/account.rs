@@ -192,10 +192,10 @@ pub(crate) struct Keyring {
 
 impl Keyring {
     pub(crate) fn generate(
-        recovery: Option<(RecoveryPublic, [u8; KEY_LEN])>,
+        recovery: Option<(RecoveryPublic, Zeroizing<[u8; KEY_LEN]>)>,
     ) -> Result<Self, VaultError> {
         let (recovery, backup_auth) = match recovery {
-            Some((recovery, backup_auth)) => (Some(recovery), Some(Zeroizing::new(backup_auth))),
+            Some((recovery, backup_auth)) => (Some(recovery), Some(backup_auth)),
             None => (None, None),
         };
         Ok(Self {
@@ -212,14 +212,14 @@ impl Keyring {
         Ok((uek, ask))
     }
 
-    pub(crate) fn backup_auth(&self) -> Option<[u8; KEY_LEN]> {
-        self.backup_auth.as_ref().map(|auth| **auth)
+    pub(crate) fn backup_auth(&self) -> Option<Zeroizing<[u8; KEY_LEN]>> {
+        self.backup_auth.clone()
     }
 
     pub(crate) fn with_recovery(
         &self,
         recovery: Option<RecoveryPublic>,
-        backup_auth: Option<[u8; KEY_LEN]>,
+        backup_auth: Option<Zeroizing<[u8; KEY_LEN]>>,
     ) -> Result<Self, VaultError> {
         if recovery.is_some() != backup_auth.is_some() {
             return Err(VaultError::InvalidField);
@@ -228,7 +228,7 @@ impl Keyring {
             uek: self.uek.clone(),
             ask: self.ask.clone(),
             recovery,
-            backup_auth: backup_auth.map(Zeroizing::new),
+            backup_auth,
         })
     }
 
@@ -383,7 +383,7 @@ mod tests {
             .unwrap();
         let keyring = Keyring::generate(None)
             .unwrap()
-            .with_recovery(Some(recovery), Some(backup_auth))
+            .with_recovery(Some(recovery), Some(backup_auth.clone()))
             .unwrap();
         let sealed = keyring.seal(&user_key, account, 0).unwrap();
         let opened = Keyring::open(&user_key, account, 0, &sealed).unwrap();
@@ -412,6 +412,76 @@ mod tests {
                 .unwrap()
                 .recovery,
             None
+        );
+    }
+
+    #[test]
+    fn keyring_open_rejects_mismatched_recovery_and_backup_auth() {
+        let user_key = SymmetricKey::from_bytes([0x55; KEY_LEN]);
+        let account = AccountId([0x0a; ID_LEN]);
+        let recovery_key = RecoveryKey::from_key(SymmetricKey::from_bytes([5; KEY_LEN]));
+        let recovery = RecoveryPublic {
+            seal: recovery_key.sealing_key().unwrap().public_key(),
+            sign: recovery_key.signing_key().verifying_key(),
+        };
+        let backup_auth = recovery_key
+            .key()
+            .derive(Purpose::BackupAuth)
+            .mac_bytes()
+            .unwrap();
+        let base = Keyring::generate(None).unwrap();
+        assert_eq!(
+            base.with_recovery(Some(recovery), None).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(
+            base.with_recovery(None, Some(backup_auth.clone())).err(),
+            Some(VaultError::InvalidField)
+        );
+        let seal_wire = |wire: &WireKeyring| {
+            let plaintext = encode_secret(wire, 256);
+            let nonce = Nonce::generate().unwrap();
+            let ciphertext = astra_crypto::encrypt(
+                &user_key.derive(Purpose::AccountKeyring),
+                &nonce,
+                &WrapContext::AccountKeyring { account, epoch: 0 }.aad(),
+                &plaintext,
+            )
+            .unwrap();
+            SealedKeyring { nonce, ciphertext }
+        };
+        let recovery_without_auth = seal_wire(&WireKeyring {
+            ask: SecretBytes(Zeroizing::new(base.ask.to_vec())),
+            uek: SecretBytes(Zeroizing::new(base.uek.to_vec())),
+            seal_pub: Some(ByteArray::new(recovery.seal.to_bytes())),
+            sign_pub: Some(ByteArray::new(recovery.sign.to_bytes())),
+            backup_auth: None,
+        });
+        assert_eq!(
+            Keyring::open(&user_key, account, 0, &recovery_without_auth).err(),
+            Some(VaultError::Malformed)
+        );
+        let auth_without_recovery = seal_wire(&WireKeyring {
+            ask: SecretBytes(Zeroizing::new(base.ask.to_vec())),
+            uek: SecretBytes(Zeroizing::new(base.uek.to_vec())),
+            seal_pub: None,
+            sign_pub: None,
+            backup_auth: Some(SecretBytes(Zeroizing::new(backup_auth.to_vec()))),
+        });
+        assert_eq!(
+            Keyring::open(&user_key, account, 0, &auth_without_recovery).err(),
+            Some(VaultError::Malformed)
+        );
+        let short_auth = seal_wire(&WireKeyring {
+            ask: SecretBytes(Zeroizing::new(base.ask.to_vec())),
+            uek: SecretBytes(Zeroizing::new(base.uek.to_vec())),
+            seal_pub: Some(ByteArray::new(recovery.seal.to_bytes())),
+            sign_pub: Some(ByteArray::new(recovery.sign.to_bytes())),
+            backup_auth: Some(SecretBytes(Zeroizing::new(vec![0xaa; KEY_LEN - 1]))),
+        });
+        assert_eq!(
+            Keyring::open(&user_key, account, 0, &short_auth).err(),
+            Some(VaultError::InvalidField)
         );
     }
 

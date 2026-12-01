@@ -4,6 +4,7 @@ use astra_crypto::{
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
+use zeroize::Zeroizing;
 
 use crate::cbor::{decode_canonical, encode};
 use crate::{
@@ -214,17 +215,19 @@ impl WrappedKey {
         &self,
         wrapping: &SubKey,
         context: &WrapContext,
-    ) -> Result<[u8; KEY_LEN], VaultError> {
+    ) -> Result<Zeroizing<[u8; KEY_LEN]>, VaultError> {
         let plaintext = astra_crypto::decrypt(
             require_key_wrap(wrapping)?,
             &self.nonce,
             &context.aad(),
             &self.ciphertext,
         )?;
-        plaintext
-            .as_bytes()
-            .try_into()
-            .map_err(|_| VaultError::InvalidField)
+        if plaintext.as_bytes().len() != KEY_LEN {
+            return Err(VaultError::InvalidField);
+        }
+        let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
+        bytes.copy_from_slice(plaintext.as_bytes());
+        Ok(bytes)
     }
 
     pub fn to_cbor(&self) -> Vec<u8> {

@@ -275,6 +275,7 @@ fn rotated_store(
     let old_slots = [
         "recovery",
         "recovery-public",
+        "backup-auth",
         "recovery-displayed",
         "password",
     ]
@@ -356,6 +357,20 @@ fn old_recovery_and_password_slots_restored_into_the_current_file_are_refused() 
             VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
             Some(VaultError::Tampered | VaultError::Damaged)
         ));
+        if case.len() == 1 && case[0].0 == "backup-auth" {
+            assert_eq!(
+                VaultStore::unlock(&path, Unlock::Device(&device_key)).err(),
+                Some(VaultError::Tampered)
+            );
+            assert_eq!(
+                VaultStore::unlock(&path, Unlock::RecoveryKey(&new_key)).err(),
+                Some(VaultError::Tampered)
+            );
+            assert_eq!(
+                VaultStore::unlock(&path, Unlock::Password(b"new master password here")).err(),
+                Some(VaultError::Tampered)
+            );
+        }
         restore(&current);
     }
     restore(&old_slots);
@@ -444,6 +459,7 @@ fn a_removed_or_added_bound_slot_is_refused() {
         "password",
         "recovery",
         "recovery-public",
+        "backup-auth",
         "recovery-displayed",
         "identity",
     ] {

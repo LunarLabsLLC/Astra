@@ -160,6 +160,7 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "static_assertions",
+ "subtle",
  "thiserror",
  "unicode-normalization",
  "zeroize",
