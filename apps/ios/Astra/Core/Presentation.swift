@@ -103,7 +103,7 @@ enum PasswordText {
         }
     }
 
-    static let tooWeak = "Too weak to protect your vault. Make it longer, or use a few unrelated words."
+    static let tooWeak = "Use at least 8 characters with 5 different characters."
     static let mismatch = "These don't match. Type the same password in both fields."
 }
 

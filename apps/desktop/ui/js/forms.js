@@ -68,7 +68,7 @@ export const unlockErrors = {
     if (code === "storage") return "Astra can't read the vault file on this computer.";
     if (code === "recoveryKeyMistyped") return "That Recovery Key is mistyped. Check each group against your copy. The vault is still locked.";
     if (code === "recoveryKeyWrong") return "That Recovery Key doesn't open this vault. The vault is still locked.";
-    if (code === "weakPassword") return "Too weak to protect your vault. Make it longer, or use a few unrelated words.";
+    if (code === "weakPassword") return "Use at least 8 characters with 5 different characters.";
     return "Astra couldn't unlock the vault. It is still locked.";
   },
   keyMissing() {

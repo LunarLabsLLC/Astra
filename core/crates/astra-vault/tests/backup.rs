@@ -402,7 +402,7 @@ fn a_backup_password_is_checked_before_anything_is_sealed() {
     assert_eq!(
         source
             .create_backup(
-                BackupProtection::Password(b"fourteen chars"),
+                BackupProtection::Password(b"7 chars"),
                 Some(Unlock::Device(&device_key)),
             )
             .err(),

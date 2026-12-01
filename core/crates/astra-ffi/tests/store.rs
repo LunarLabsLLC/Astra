@@ -1615,8 +1615,12 @@ fn a_panic_in_a_platform_callback_leaves_the_store_locked_and_usable() {
 #[test]
 fn weak_passwords_are_refused_and_rated_without_leaving_the_core() {
     assert_eq!(
-        password_strength(b"fourteen chars".to_vec().into()),
+        password_strength(b"7 chars".to_vec().into()),
         PasswordStrength::Weak
+    );
+    assert_eq!(
+        password_strength(b"8 letter".to_vec().into()),
+        PasswordStrength::Fair
     );
     assert_eq!(
         password_strength(b"backup password".to_vec().into()),
@@ -1631,7 +1635,7 @@ fn weak_passwords_are_refused_and_rated_without_leaving_the_core() {
     assert_eq!(
         store
             .create(NewProtection::Password {
-                password: b"fourteen chars".to_vec().into(),
+                password: b"7 chars".to_vec().into(),
                 profile: PasswordProfile::Constrained,
             })
             .err(),
@@ -1679,7 +1683,7 @@ fn setting_a_master_password_needs_a_verified_credential() {
         store
             .set_master_password(
                 device(&key),
-                b"fourteen chars".to_vec().into(),
+                b"7 chars".to_vec().into(),
                 PasswordProfile::Constrained,
                 false,
                 None,
@@ -2000,7 +2004,7 @@ fn a_weak_master_password_is_refused_before_any_prompt() {
         store
             .set_master_password(
                 device(&key),
-                b"fourteen chars".to_vec().into(),
+                b"7 chars".to_vec().into(),
                 PasswordProfile::Constrained,
                 false,
                 None,
