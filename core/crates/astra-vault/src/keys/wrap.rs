@@ -42,6 +42,7 @@ pub enum WrapContext {
         kid: KeyId,
     },
     RecoveryPublicKey,
+    BackupAuth,
     RecoveryKeyDisplayed,
     RecoveryKeyPending,
     AccountState {
@@ -107,6 +108,7 @@ impl WrapContext {
                 aad.kid = Some(ByteArray::new(kid.0));
             }
             Self::RecoveryPublicKey => aad.kind = "recovery-public-key",
+            Self::BackupAuth => aad.kind = "backup-auth",
             Self::RecoveryKeyDisplayed => aad.kind = "recovery-key-displayed",
             Self::RecoveryKeyPending => aad.kind = "recovery-key-pending",
             Self::AccountState {
@@ -332,6 +334,7 @@ mod tests {
                 kid: KeyId(array(&case.kid_hex)),
             },
             "recovery-public-key" => WrapContext::RecoveryPublicKey,
+            "backup-auth" => WrapContext::BackupAuth,
             "recovery-key-displayed" => WrapContext::RecoveryKeyDisplayed,
             "recovery-key-pending" => WrapContext::RecoveryKeyPending,
             "account-state" => WrapContext::AccountState {
@@ -361,7 +364,7 @@ mod tests {
             .derive(Purpose::KeyWrap);
         let key: [u8; 32] = array(&Some(vectors.key_hex.clone()));
         let nonce = Nonce::from_bytes(array(&Some(vectors.nonce_hex.clone())));
-        assert_eq!(vectors.cases.len(), 11);
+        assert_eq!(vectors.cases.len(), 12);
         let mut aads = std::collections::HashSet::new();
         for case in &vectors.cases {
             let context = context(case);

@@ -22,10 +22,11 @@ pub enum Purpose {
     AccountKeyring,
     RestoredVault,
     PasswordIdentity,
+    BackupAuth,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Item,
         Self::VaultManifest,
         Self::Backup,
@@ -36,6 +37,7 @@ impl Purpose {
         Self::AccountKeyring,
         Self::RestoredVault,
         Self::PasswordIdentity,
+        Self::BackupAuth,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -50,7 +52,12 @@ impl Purpose {
             Self::AccountKeyring => "astra/v1/account-keyring",
             Self::RestoredVault => "astra/v1/restored-vault",
             Self::PasswordIdentity => "astra/v1/password-identity",
+            Self::BackupAuth => "astra/v1/backup-auth",
         }
+    }
+
+    pub const fn is_mac(self) -> bool {
+        matches!(self, Self::RestoredVault | Self::BackupAuth)
     }
 
     pub const fn is_encryption(self) -> bool {
@@ -178,14 +185,44 @@ impl SubKey {
         self.purpose
     }
 
-    pub fn mac(&self, message: &[u8]) -> Result<[u8; KEY_LEN], CryptoError> {
-        if self.purpose != Purpose::RestoredVault {
+    pub fn mac_bytes(&self) -> Result<[u8; KEY_LEN], CryptoError> {
+        if !self.purpose.is_mac() {
             return Err(CryptoError::WrongPurpose);
         }
-        let mut mac = Hmac::<Sha256>::new_from_slice(self.bytes.as_slice())
-            .expect("HMAC-SHA-256 accepts a 32-byte key");
+        Ok(*self.bytes)
+    }
+
+    pub fn from_mac_bytes(purpose: Purpose, key: [u8; KEY_LEN]) -> Result<Self, CryptoError> {
+        if !purpose.is_mac() {
+            return Err(CryptoError::WrongPurpose);
+        }
+        Ok(Self {
+            bytes: Zeroizing::new(key),
+            purpose,
+        })
+    }
+
+    pub fn mac(&self, message: &[u8]) -> Result<[u8; KEY_LEN], CryptoError> {
+        if !self.purpose.is_mac() {
+            return Err(CryptoError::WrongPurpose);
+        }
+        let mut mac = self.hmac();
         mac.update(message);
         Ok(mac.finalize().into_bytes().into())
+    }
+
+    pub fn verify(&self, message: &[u8], tag: &[u8; KEY_LEN]) -> Result<(), CryptoError> {
+        if !self.purpose.is_mac() {
+            return Err(CryptoError::WrongPurpose);
+        }
+        let mut mac = self.hmac();
+        mac.update(message);
+        mac.verify_slice(tag).map_err(|_| CryptoError::Decrypt)
+    }
+
+    fn hmac(&self) -> Hmac<Sha256> {
+        Hmac::<Sha256>::new_from_slice(self.bytes.as_slice())
+            .expect("HMAC-SHA-256 accepts a 32-byte key")
     }
 
     pub(crate) fn to_key(&self) -> SymmetricKey {
@@ -255,14 +292,39 @@ mod tests {
     }
 
     #[test]
-    fn only_the_restored_vault_subkey_computes_a_mac() {
+    fn only_mac_subkeys_compute_a_mac() {
         let root = SymmetricKey::from_bytes([0x0b; KEY_LEN]);
         for purpose in Purpose::ALL {
-            let mac = root.derive(purpose).mac(b"Hi There");
-            if purpose == Purpose::RestoredVault {
-                assert!(mac.is_ok());
+            let subkey = root.derive(purpose);
+            let mac = subkey.mac(b"Hi There");
+            if purpose.is_mac() {
+                assert_eq!(subkey.mac_bytes().unwrap(), *subkey.expose(), "{purpose:?}");
+                let tag = mac.unwrap();
+                assert!(subkey.verify(b"Hi There", &tag).is_ok(), "{purpose:?}");
+                let mut wrong = tag;
+                wrong[0] ^= 1;
+                assert_eq!(
+                    subkey.verify(b"Hi There", &wrong).err(),
+                    Some(CryptoError::Decrypt),
+                    "{purpose:?}"
+                );
             } else {
+                assert_eq!(
+                    subkey.mac_bytes().err(),
+                    Some(CryptoError::WrongPurpose),
+                    "{purpose:?}"
+                );
                 assert_eq!(mac.err(), Some(CryptoError::WrongPurpose), "{purpose:?}");
+                assert_eq!(
+                    subkey.verify(b"Hi There", &[0; KEY_LEN]).err(),
+                    Some(CryptoError::WrongPurpose),
+                    "{purpose:?}"
+                );
+                assert_eq!(
+                    SubKey::from_mac_bytes(purpose, [0x0b; KEY_LEN]).err(),
+                    Some(CryptoError::WrongPurpose),
+                    "{purpose:?}"
+                );
             }
         }
         let subkey = SubKey {
@@ -273,6 +335,8 @@ mod tests {
             hex::encode(subkey.mac(b"Hi There").unwrap()),
             "198a607eb44bfbc69903a0f1cf2bbdc5ba0aa3f3d9ae3c1c7a3b1696a0b68cf7"
         );
+        assert!(Purpose::BackupAuth.is_mac());
+        assert!(!Purpose::BackupAuth.is_encryption());
     }
 
     #[test]
