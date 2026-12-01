@@ -77,7 +77,8 @@ final class PresentationTests: XCTestCase {
     func testPasswordStrengthReadsAsAWordAndABar() {
         XCTAssertEqual(PasswordText.strength(.veryStrong), "Very strong")
         XCTAssertEqual(PasswordText.bars(.weak), 1)
-        XCTAssertEqual(passwordStrength(password: Data("short".utf8)), .weak)
+        XCTAssertEqual(passwordStrength(password: Data("7 chars".utf8)), .weak)
+        XCTAssertEqual(passwordStrength(password: Data("8 letter".utf8)), .fair)
     }
 
     func testSetupLinksAreReadForTheReviewStep() {

@@ -1,7 +1,7 @@
 use crate::VaultError;
 use crate::keys::password::normalize_password;
 
-pub const MIN_PASSWORD_CHARS: usize = 15;
+pub const MIN_PASSWORD_CHARS: usize = 8;
 pub const MIN_DISTINCT_CHARS: usize = 5;
 pub const MAX_PASSWORD_LEN: usize = 1024;
 const STRONG_PASSWORD_CHARS: usize = 20;
@@ -58,16 +58,17 @@ mod tests {
 
     #[test]
     fn ratings_follow_the_length_and_distinct_character_minimums() {
-        let cases: [(&[u8], PasswordStrength); 10] = [
+        let cases: [(&[u8], PasswordStrength); 11] = [
             (b"", PasswordStrength::Weak),
-            (b"correct horse", PasswordStrength::Weak),
+            (b"7 chars", PasswordStrength::Weak),
             (
                 b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 PasswordStrength::Weak,
             ),
             (b"abababababababababababab", PasswordStrength::Weak),
             (b"abcdabcdabcdabcdabcd", PasswordStrength::Weak),
-            (b"\xff\xfe password over fifteen", PasswordStrength::Weak),
+            (b"\xff\xfe password over eight", PasswordStrength::Weak),
+            (b"8 letter", PasswordStrength::Fair),
             (b"backup password", PasswordStrength::Fair),
             (b"correct horse battery", PasswordStrength::Strong),
             (
@@ -87,25 +88,22 @@ mod tests {
                 String::from_utf8_lossy(password)
             );
         }
+        assert_eq!(require_strength(b"7 chars"), Err(VaultError::WeakPassword));
+        assert_eq!(require_strength(b"8 letter"), Ok(()));
         assert_eq!(
-            require_strength(b"fourteen chars"),
-            Err(VaultError::WeakPassword)
-        );
-        assert_eq!(require_strength(b"fifteen letters"), Ok(()));
-        assert_eq!(
-            password_strength("\u{1f511}".repeat(14).as_bytes()),
+            password_strength("\u{1f511}".repeat(7).as_bytes()),
             PasswordStrength::Weak
         );
-        let composed = "caf\u{e9} cr\u{e8}me ok!";
-        let decomposed = "cafe\u{301} cre\u{300}me ok!";
-        assert_eq!(composed.chars().count(), 14);
-        assert_eq!(decomposed.chars().count(), 16);
+        let composed = "caf\u{e9} ok";
+        let decomposed = "cafe\u{301} ok";
+        assert_eq!(composed.chars().count(), 7);
+        assert_eq!(decomposed.chars().count(), 8);
         assert_eq!(
             password_strength(decomposed.as_bytes()),
             PasswordStrength::Weak
         );
-        let ligature = "\u{fb01}fteen chars o";
-        assert_eq!(ligature.chars().count(), 14);
+        let ligature = "\u{fb01}ve ok!";
+        assert_eq!(ligature.chars().count(), 7);
         assert_eq!(
             password_strength(ligature.as_bytes()),
             PasswordStrength::Weak

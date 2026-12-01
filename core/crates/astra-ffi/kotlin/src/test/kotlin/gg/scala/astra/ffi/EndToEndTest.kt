@@ -181,7 +181,8 @@ class EndToEndTest {
 
     @Test
     fun previewARestoreThenApplyItWithItsTicket() {
-        assertEquals(PasswordStrength.WEAK, passwordStrength("fourteen chars".toByteArray()))
+        assertEquals(PasswordStrength.WEAK, passwordStrength("7 chars".toByteArray()))
+        assertEquals(PasswordStrength.FAIR, passwordStrength("8 letter".toByteArray()))
         assertEquals(PasswordStrength.FAIR, passwordStrength("backup password".toByteArray()))
 
         val source = AstraStore(directory.resolve("source.sqlite").toString())

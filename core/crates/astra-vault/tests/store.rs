@@ -184,7 +184,7 @@ fn a_rolled_back_password_slot_with_a_weaker_profile_is_refused() {
 fn empty_and_weak_passwords_are_refused_where_a_password_is_set() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");
-    for password in [&b""[..], b"fourteen chars", b"aaaaaaaaaaaaaaaaaaaa"] {
+    for password in [&b""[..], b"7 chars", b"aaaaaaaaaaaaaaaaaaaa"] {
         assert_eq!(
             VaultStore::create(
                 &path,
@@ -199,16 +199,16 @@ fn empty_and_weak_passwords_are_refused_where_a_password_is_set() {
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
     assert_eq!(
         store
-            .set_master_password(b"fourteen chars", Argon2Profile::Constrained, None)
+            .set_master_password(b"7 chars", Argon2Profile::Constrained, None)
             .err(),
         Some(VaultError::WeakPassword)
     );
     assert!(!VaultStore::unlock_methods(&path).unwrap().password);
     store
-        .set_master_password(b"fifteen letters", Argon2Profile::Constrained, None)
+        .set_master_password(b"8 letter", Argon2Profile::Constrained, None)
         .unwrap();
     drop(store);
-    assert!(VaultStore::unlock(&path, Unlock::Password(b"fifteen letters")).is_ok());
+    assert!(VaultStore::unlock(&path, Unlock::Password(b"8 letter")).is_ok());
 }
 
 #[test]

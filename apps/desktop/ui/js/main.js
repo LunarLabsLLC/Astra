@@ -253,7 +253,7 @@ function passwordStep(receive = null) {
   const first = passwordField("Master password", "create-password");
   const again = passwordField("Type it again", "create-again");
   const meter = strengthMeter();
-  const weak = errorLine("create-weak", "Too weak to protect your vault. Make it longer, or use a few unrelated words.");
+  const weak = errorLine("create-weak", "Use at least 8 characters with 5 different characters.");
   const mismatch = errorLine("create-mismatch", "These don't match. Type the same password in both fields.");
   first.input.setAttribute("aria-describedby", "create-weak");
   again.input.setAttribute("aria-describedby", "create-mismatch");
@@ -1751,7 +1751,7 @@ function openNewPassword() {
     const first = passwordField("New master password", "new-password");
     const again = passwordField("Type it again", "new-again");
     const meter = strengthMeter();
-    const weak = errorLine("new-weak", "Too weak to protect your vault. Make it longer, or use a few unrelated words.");
+    const weak = errorLine("new-weak", "Use at least 8 characters with 5 different characters.");
     const mismatch = errorLine("new-mismatch", "These don't match. Type the same password in both fields.");
     const error = errorLine("new-error", "");
     first.input.setAttribute("aria-describedby", "new-weak");
@@ -2332,7 +2332,7 @@ function openSetPassword(opener) {
     };
     first.input.addEventListener("input", check);
     const save = async () => {
-      if (strength === "weak") return say(error, "Too weak to protect your vault. Make it longer, or use a few unrelated words.");
+      if (strength === "weak") return say(error, "Use at least 8 characters with 5 different characters.");
       if (first.input.value !== again.input.value) return say(error, "These don't match. Type the same password in both fields.");
       try {
         await invoke("set_master_password", { recoveryKey: recovery.input.value, password: first.input.value, leaked: false });
