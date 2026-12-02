@@ -4,6 +4,7 @@ struct AccountDetailView: View {
     let entryId: String
     let vaultId: String
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var clock: CodeClock
     @Environment(\.dismiss) private var dismiss
     @State private var editing: EntryView?
     @State private var moving: EntryView?
@@ -28,7 +29,7 @@ struct AccountDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 HStack(spacing: Space.s3) {
-                    Monogram(title: AccountText.title(entry), size: Size.monogramDetail)
+                    ServiceIcon(entry: entry, size: Size.monogramDetail)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(AccountText.title(entry)).textStyle(.title2).foregroundStyle(Palette.textPrimary)
                         if let subtitle = AccountText.subtitle(entry) {
@@ -82,26 +83,28 @@ struct AccountDetailView: View {
 
     @ViewBuilder
     private func hero(_ entry: EntryView) -> some View {
-        TimelineView(.periodic(from: Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)), by: 1)) { context in
-            let code = model.code(for: entry)
-            VStack(alignment: .leading, spacing: Space.s2) {
-                switch entry.kind {
-                case .totp(let period):
-                    let seconds = UInt32(Countdown.left(at: context.date, period: period, stepped: true))
-                    Text(code.map { CodeText.grouped($0.code) } ?? "")
-                        .textStyle(.codeHero)
-                        .foregroundStyle(seconds <= CodeText.expiringSeconds ? Palette.warning : Palette.textPrimary)
-                        .accessibilityLabel(code.map { "Code \(CodeText.spoken($0.code)). \(seconds) seconds left" } ?? "")
-                    Countdown(period: period, width: 240)
-                case .hotp:
-                    if let code {
-                        Text(CodeText.grouped(code.code)).textStyle(.codeHero).foregroundStyle(Palette.textPrimary)
-                            .accessibilityLabel("Code \(CodeText.spoken(code.code))")
-                    } else {
-                        HiddenCode().accessibilityLabel("Code hidden")
+        let code = model.code(for: entry)
+        VStack(alignment: .leading, spacing: Space.s2) {
+            switch entry.kind {
+            case .totp(let period):
+                let seconds = Countdown.seconds(at: clock.now, period: period)
+                Grid(alignment: .leading, verticalSpacing: Space.s2) {
+                    GridRow {
+                        CodeDigits(code: code?.code, expiring: seconds <= CodeText.expiringSeconds, style: .codeHero)
+                            .accessibilityLabel(code.map { "Code \(CodeText.spoken($0.code)). \(seconds) seconds left" } ?? "")
                     }
-                    Button("Next code") { model.nextCode(for: entry) }.astraButton(.text, compact: true)
+                    GridRow {
+                        Countdown(period: period, now: clock.now).gridCellUnsizedAxes(.horizontal)
+                    }
                 }
+            case .hotp:
+                if let code {
+                    Text(CodeText.grouped(code.code)).textStyle(.codeHero).foregroundStyle(Palette.textPrimary)
+                        .accessibilityLabel("Code \(CodeText.spoken(code.code))")
+                } else {
+                    HiddenCode().accessibilityLabel("Code hidden")
+                }
+                Button("Next code") { model.nextCode(for: entry) }.astraButton(.text, compact: true)
             }
         }
     }

@@ -1,55 +1,5 @@
 import SwiftUI
 
-struct Countdown: View {
-    let period: UInt32
-    var width: CGFloat = 52
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        TimelineView(reduceMotion ? AnyTimelineSchedule(.periodic(from: .now, by: 1)) : AnyTimelineSchedule(.animation)) { context in
-            let left = Self.left(at: context.date, period: period, stepped: reduceMotion)
-            let seconds = UInt32(left.rounded(.up))
-            let tone = seconds <= CodeText.expiringSeconds ? Palette.warning : Palette.accent
-            HStack(spacing: Space.s2) {
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Palette.countdownTrack).frame(height: 2)
-                    Capsule().fill(tone).frame(width: width * left / Double(period), height: 2)
-                    Mark(size: 12, fill: tone, point: tone)
-                        .offset(x: max(0, width * left / Double(period) - 6))
-                }
-                .frame(width: width, height: 16)
-                Text("\(seconds) s")
-                    .textStyle(.labelSmall)
-                    .monospacedDigit()
-                    .foregroundStyle(seconds <= CodeText.expiringSeconds ? Palette.warning : Palette.textSecondary)
-                    .frame(minWidth: 28, alignment: .trailing)
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    static func left(at date: Date, period: UInt32, stepped: Bool) -> Double {
-        let now = date.timeIntervalSince1970
-        let value = Double(period) - now.truncatingRemainder(dividingBy: Double(period))
-        return stepped ? value.rounded(.up) : value
-    }
-}
-
-private struct AnyTimelineSchedule: TimelineSchedule {
-    private let makeEntries: (Date, TimelineScheduleMode) -> AnyIterator<Date>
-
-    init<S: TimelineSchedule>(_ schedule: S) {
-        makeEntries = { start, mode in
-            var iterator = schedule.entries(from: start, mode: mode).makeIterator()
-            return AnyIterator { iterator.next() }
-        }
-    }
-
-    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
-        makeEntries(startDate, mode)
-    }
-}
-
 struct HiddenCode: View {
     var body: some View {
         HStack(spacing: 2) {
@@ -63,112 +13,149 @@ struct HiddenCode: View {
 }
 
 struct CodeRow: View {
+    static let dividerInset = Size.touch + Space.s3
+
     let entry: EntryView
     var place: String?
     var sameAccount = false
     var actions: [RowAction] = []
     let open: () -> Void
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var clock: CodeClock
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        TimelineView(.periodic(from: Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)), by: 1)) { context in
-            let code = model.code(for: entry)
-            content(code: code, now: context.date)
-                .contentShape(Rectangle())
-                .onTapGesture { model.copy(entry) }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(spoken(code: code, now: context.date))
-                .accessibilityHint("Copies the code")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { model.copy(entry) }
-                .accessibilityAction(named: "Open details", open)
-                .accessibilityActions {
-                    ForEach(actions.filter { $0.id == "Next code" } + actions.filter { $0.id != "Next code" }) { action in
-                        Button(action.id, action: action.perform)
+        let now = clock.now
+        let code = model.code(for: entry)
+        content(code: code, now: now)
+            .contentShape(Rectangle())
+            .onTapGesture { model.copy(entry) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(spoken(code: code, now: now))
+            .accessibilityHint("Copies the code")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { model.copy(entry) }
+            .accessibilityAction(named: "Open details", open)
+            .accessibilityActions {
+                ForEach(actions.filter { $0.id == "Next code" } + actions.filter { $0.id != "Next code" }) { action in
+                    Button(action.id, action: action.perform)
+                }
+            }
+            .contextMenu {
+                ForEach(actions) { action in
+                    Button(role: action.destructive ? .destructive : nil, action: action.perform) {
+                        Label(action.id, systemImage: action.systemImage)
                     }
                 }
-                .contextMenu {
-                    ForEach(actions) { action in
-                        Button(role: action.destructive ? .destructive : nil, action: action.perform) {
-                            Label(action.id, systemImage: action.systemImage)
-                        }
-                    }
-                }
-                .accessibilityIdentifier("code-row-\(AccountText.title(entry))")
-        }
+            }
+            .accessibilityIdentifier("code-row-\(AccountText.title(entry))")
+    }
+
+    private var avatar: some View {
+        Button(action: open) { ServiceIcon(entry: entry) }
+            .buttonStyle(.plain)
+            .frame(width: Size.touch, height: Size.touch, alignment: .leading)
     }
 
     @ViewBuilder
     private func content(code: CurrentCode?, now: Date) -> some View {
         if typeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: Space.s1) {
-                Button(action: open) { Monogram(title: AccountText.title(entry)) }
-                    .buttonStyle(.plain)
-                    .frame(width: Size.touch, height: Size.touch)
-                names
-                codeBlock(code: code, now: now)
+                avatar
+                title
+                if let subtitle = AccountText.subtitle(entry) {
+                    subtitleText(subtitle)
+                }
+                placeLine
+                Grid(alignment: .leading, verticalSpacing: Space.s1) {
+                    GridRow { codeText(code: code, now: now) }
+                    GridRow { secondLine(now: now).gridCellUnsizedAxes(.horizontal) }
+                }
             }
             .padding(.vertical, Space.s3)
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             HStack(alignment: .center, spacing: Space.s3) {
-                Button(action: open) { Monogram(title: AccountText.title(entry)) }
-                    .buttonStyle(.plain)
-                    .frame(width: Size.touch, height: Size.touch)
-                names
-                Spacer(minLength: Space.s2)
-                codeBlock(code: code, now: now)
+                avatar
+                Grid(alignment: .leading, horizontalSpacing: Space.s2, verticalSpacing: 2) {
+                    GridRow(alignment: .firstTextBaseline) {
+                        title
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        codeText(code: code, now: now)
+                            .gridColumnAlignment(.trailing)
+                    }
+                    GridRow(alignment: .center) {
+                        Group {
+                            if let subtitle = AccountText.subtitle(entry) {
+                                subtitleText(subtitle).lineLimit(1)
+                            } else {
+                                Color.clear.frame(height: 0)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        secondLine(now: now).gridCellUnsizedAxes(.horizontal)
+                    }
+                    if sameAccount || place != nil {
+                        GridRow {
+                            placeLine.lineLimit(1)
+                            Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                        }
+                    }
+                }
             }
             .padding(.vertical, Space.s3)
             .frame(minHeight: place == nil ? Size.row : Size.rowWithLocation)
         }
     }
 
-    private var names: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(AccountText.title(entry)).textStyle(.headline).foregroundStyle(Palette.textPrimary)
-            if let subtitle = AccountText.subtitle(entry) {
-                Text(subtitle).textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
-            }
-            if sameAccount {
-                Label(place.map { "Different key · \($0)" } ?? "Same account, different key", systemImage: "exclamationmark.triangle")
-                    .textStyle(.caption)
-                    .foregroundStyle(Palette.warning)
-            } else if let place {
-                Label(place, systemImage: "person")
-                    .textStyle(.caption)
-                    .foregroundStyle(Palette.textSecondary)
+    private var title: some View {
+        Text(AccountText.title(entry)).textStyle(.headline).foregroundStyle(Palette.textPrimary)
+    }
+
+    private func subtitleText(_ subtitle: String) -> some View {
+        Text(subtitle).textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
+    }
+
+    @ViewBuilder
+    private var placeLine: some View {
+        if sameAccount {
+            Label(place.map { "Different key · \($0)" } ?? "Same account, different key", systemImage: "exclamationmark.triangle")
+                .textStyle(.caption)
+                .foregroundStyle(Palette.warning)
+        } else if let place {
+            Label(place, systemImage: "person")
+                .textStyle(.caption)
+                .foregroundStyle(Palette.textSecondary)
+        }
+    }
+
+    @ViewBuilder
+    private func codeText(code: CurrentCode?, now: Date) -> some View {
+        switch entry.kind {
+        case .totp(let period):
+            CodeDigits(code: code?.code, expiring: Countdown.seconds(at: now, period: period) <= CodeText.expiringSeconds, style: .codeList)
+        case .hotp:
+            if let code {
+                Text(CodeText.grouped(code.code)).textStyle(.codeList).foregroundStyle(Palette.textPrimary).fixedSize()
+            } else {
+                HiddenCode().frame(height: 28)
             }
         }
     }
 
     @ViewBuilder
-    private func codeBlock(code: CurrentCode?, now: Date) -> some View {
+    private func secondLine(now: Date) -> some View {
         switch entry.kind {
         case .totp(let period):
-            let seconds = UInt32(Countdown.left(at: now, period: period, stepped: true))
-            VStack(alignment: .trailing, spacing: Space.s1) {
-                Text(code.map { CodeText.grouped($0.code) } ?? "")
-                    .textStyle(.codeList)
-                    .foregroundStyle(seconds <= CodeText.expiringSeconds ? Palette.warning : Palette.textPrimary)
-                    .fixedSize()
-                Countdown(period: period)
-            }
+            Countdown(period: period, now: now)
         case .hotp:
-            VStack(alignment: .trailing, spacing: Space.s1) {
-                if let code {
-                    Text(CodeText.grouped(code.code)).textStyle(.codeList).foregroundStyle(Palette.textPrimary).fixedSize()
-                } else {
-                    HiddenCode().frame(height: 28)
-                }
-                Button("Next code") { model.nextCode(for: entry) }
-                    .textStyle(.labelSmall)
-                    .foregroundStyle(Palette.accent)
-                    .frame(minHeight: Size.touch)
-                    .contentShape(Rectangle())
-                    .accessibilityIdentifier("next-code")
-            }
+            Button("Next code") { model.nextCode(for: entry) }
+                .textStyle(.labelSmall)
+                .foregroundStyle(Palette.accent)
+                .frame(maxWidth: .infinity, minHeight: Size.touch, alignment: .trailing)
+                .contentShape(Rectangle())
+                .accessibilityIdentifier("next-code")
         }
     }
 
@@ -180,11 +167,28 @@ struct CodeRow: View {
         switch entry.kind {
         case .totp(let period):
             if let code { parts.append("Code \(CodeText.spoken(code.code))") }
-            parts.append("\(UInt32(Countdown.left(at: now, period: period, stepped: true))) seconds left")
+            parts.append("\(Countdown.seconds(at: now, period: period)) seconds left")
         case .hotp:
             parts.append("Counter-based")
             parts.append(code.map { "Code \(CodeText.spoken($0.code))" } ?? "Code hidden")
         }
         return parts.joined(separator: ". ")
+    }
+}
+
+struct CodeDigits: View {
+    let code: String?
+    let expiring: Bool
+    let style: TypeStyle
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Text(code.map(CodeText.grouped) ?? "")
+            .textStyle(style)
+            .foregroundStyle(expiring ? Palette.warning : Palette.textPrimary)
+            .contentTransition(reduceMotion ? .opacity : .numericText())
+            .animation(reduceMotion ? Motion.reduced : .timingCurve(0.2, 0, 0, 1, duration: Motion.base), value: code)
+            .animation(.linear(duration: Motion.fast), value: expiring)
+            .fixedSize()
     }
 }

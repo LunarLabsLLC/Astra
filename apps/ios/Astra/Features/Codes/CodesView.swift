@@ -147,7 +147,7 @@ struct CodesView: View {
                 SectionLabel(text: "Favourites").padding(.top, Space.s2)
                 ForEach(data.favourites, id: \.id) { entry in
                     row(entry, data: data, place: data.place(of: entry), favourites: true)
-                    RowDivider()
+                    RowDivider(inset: CodeRow.dividerInset)
                 }
             }
             ForEach(data.vaults, id: \.id) { vault in
@@ -182,7 +182,7 @@ struct CodesView: View {
         }
         ForEach(loose, id: \.id) { entry in
             row(entry, data: data, sameAccount: pairs.contains(entry.id))
-            RowDivider()
+            RowDivider(inset: CodeRow.dividerInset)
         }
         ForEach(data.topFolders(in: vault.id), id: \.id) { folder in
             folderSection(folder, data: data, pairs: pairs, depth: 0)
@@ -213,7 +213,7 @@ struct CodesView: View {
                 ForEach(data.entries(in: folder.vaultId, folder: folder.id), id: \.id) { entry in
                     row(entry, data: data, sameAccount: pairs.contains(entry.id))
                         .padding(.leading, CGFloat(depth) * Space.s4)
-                    RowDivider()
+                    RowDivider(inset: CodeRow.dividerInset + CGFloat(depth) * Space.s4)
                 }
                 ForEach(data.children(of: folder), id: \.id) { child in
                     folderSection(child, data: data, pairs: pairs, depth: depth + 1)
@@ -239,7 +239,7 @@ struct CodesView: View {
         }
         ForEach(found, id: \.id) { entry in
             row(entry, data: data, place: data.place(of: entry), sameAccount: data.sameAccountPairs(in: entry.vaultId).contains(entry.id))
-            RowDivider()
+            RowDivider(inset: CodeRow.dividerInset)
         }
     }
 
