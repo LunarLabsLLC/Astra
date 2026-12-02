@@ -9,6 +9,7 @@ struct AccountDetailView: View {
     @State private var editing: EntryView?
     @State private var moving: EntryView?
     @State private var trashing: EntryView?
+    @State private var editingWebsite: WebsiteSelection?
 
     var body: some View {
         let data = VaultData.load(model.store)
@@ -57,6 +58,30 @@ struct AccountDetailView: View {
                     Button { trashing = entry } label: { ListRow(systemImage: "trash", title: "Move to Trash", tint: Palette.danger, chevron: false) }
                 }
                 .buttonStyle(.plain)
+                SectionLabel(text: "Websites")
+                Card {
+                    if entry.domains.isEmpty {
+                        ListRow(systemImage: "globe", title: "No websites added", chevron: false)
+                        RowDivider()
+                    } else {
+                        ForEach(entry.domains.indices, id: \.self) { index in
+                            let hostname = entry.domains[index]
+                            Button {
+                                editingWebsite = WebsiteSelection(hostname: hostname)
+                            } label: {
+                                ListRow(systemImage: "globe", title: hostname, verticalPadding: Space.s2)
+                            }
+                            .accessibilityHint("Edits this website")
+                            RowDivider()
+                        }
+                    }
+                    Button {
+                        editingWebsite = WebsiteSelection(hostname: nil)
+                    } label: {
+                        ListRow(systemImage: "plus", title: "Add website")
+                    }
+                }
+                .buttonStyle(.plain)
             }
             .padding(Space.s4)
         }
@@ -79,6 +104,9 @@ struct AccountDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $editingWebsite) {
+            EditWebsiteView(entry: entry, previous: $0.hostname)
+        }
     }
 
     @ViewBuilder
@@ -118,6 +146,67 @@ struct AccountDetailView: View {
         .padding(.vertical, Space.s2)
         .overlay(alignment: .bottom) { Rectangle().fill(Palette.borderSubtle).frame(height: 1) }
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct WebsiteSelection: Identifiable {
+    let hostname: String?
+    var id: String? { hostname }
+}
+
+private struct EditWebsiteView: View {
+    let entry: EntryView
+    let previous: String?
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var hostname = ""
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    TextInput(label: "Hostname", text: $hostname, placeholder: "login.example.com", invalid: error != nil)
+                        .keyboardType(.URL)
+                        .onChange(of: hostname) { error = nil }
+                    if let error { InlineError(text: error) }
+                    Button("Save") { save(hostname) }.astraButton(.primary)
+                    if previous != nil {
+                        Button("Remove website", role: .destructive) { save(nil) }.astraButton(.danger)
+                    }
+                }
+                .padding(Space.s4)
+            }
+            .background(Palette.canvas.ignoresSafeArea())
+            .navigationTitle(previous == nil ? "Add website" : "Edit website")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+        .onAppear { hostname = previous ?? "" }
+    }
+
+    private func save(_ hostname: String?) {
+        do {
+            try model.store.editEntry(
+                vaultId: entry.vaultId,
+                entryId: entry.id,
+                change: .website(previous: previous, hostname: hostname)
+            )
+            model.wrote()
+            dismiss()
+        } catch AstraError.InvalidWebsite {
+            error = "Enter a hostname like login.example.com."
+        } catch AstraError.DuplicateWebsite {
+            error = "This website is already saved."
+        } catch AstraError.TooManyWebsites {
+            error = "This account has reached its website limit."
+        } catch {
+            self.error = "Couldn’t save the website change. Try again."
+        }
     }
 }
 

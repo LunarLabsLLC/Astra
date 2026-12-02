@@ -372,6 +372,118 @@ fn keystore_failures_keep_their_reason() {
 }
 
 #[test]
+fn website_edits_preserve_entry_fields_and_survive_reopen() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    use astra_vault::{EntryEdit, Unlock, VaultStore};
+
+    let password = b"correct horse battery";
+    let credential = || Credential::Password {
+        password: password.to_vec().into(),
+    };
+    create(
+        &store,
+        NewProtection::Password {
+            password: password.to_vec().into(),
+            profile: PasswordProfile::Constrained,
+        },
+    );
+    let vault = store.vaults().unwrap()[0].id.clone();
+    let entry = added(
+        store
+            .add_from_uri(vault.clone(), uri("GitHub", "luna"), false)
+            .unwrap(),
+    );
+    store
+        .set_favourite(vault.clone(), entry.clone(), true)
+        .unwrap();
+    let original = store.entries(vault.clone()).unwrap().remove(0);
+    assert!(original.domains.is_empty());
+    store.lock();
+
+    let legacy = ["Existing.Example.net.", "https://legacy.example.org/login"];
+    let path = directory.0.join("vault.sqlite");
+    let mut raw = VaultStore::unlock(&path, Unlock::Password(password)).unwrap();
+    let raw_vault = raw.vaults()[0].0;
+    let raw_entry = raw.entries(raw_vault).unwrap()[0].0;
+    raw.edit_entry(
+        raw_vault,
+        raw_entry,
+        EntryEdit::Domains(legacy.map(str::to_owned).to_vec()),
+    )
+    .unwrap();
+    raw.edit_entry(
+        raw_vault,
+        raw_entry,
+        EntryEdit::Tags(vec!["work".to_owned()]),
+    )
+    .unwrap();
+    raw.edit_entry(
+        raw_vault,
+        raw_entry,
+        EntryEdit::Icon(Some("existing-icon".to_owned())),
+    )
+    .unwrap();
+    drop(raw);
+    store.unlock(credential()).unwrap();
+    assert_eq!(store.entries(vault.clone()).unwrap()[0].domains, legacy);
+
+    let edit = |previous: Option<&str>, hostname: Option<&str>| {
+        store.edit_entry(
+            vault.clone(),
+            entry.clone(),
+            EntryChange::Website {
+                previous: previous.map(str::to_owned),
+                hostname: hostname.map(str::to_owned),
+            },
+        )
+    };
+    edit(None, Some("  LOGIN.Example.com.  ")).unwrap();
+    edit(None, Some("example.org")).unwrap();
+    assert_eq!(
+        edit(None, Some("existing.example.net")),
+        Err(AstraError::DuplicateWebsite)
+    );
+    assert_eq!(
+        edit(None, Some("Login.EXAMPLE.COM")),
+        Err(AstraError::DuplicateWebsite)
+    );
+    for invalid in [
+        "",
+        "https://example.com",
+        "user@example.com",
+        "example.com:443",
+        "example.com/path",
+        "*.example.com",
+        "example..com",
+        "-example.com",
+        "127.0.0.1",
+        "127.0.0.0x1",
+        "example.com..",
+    ] {
+        assert_eq!(edit(None, Some(invalid)), Err(AstraError::InvalidWebsite));
+    }
+    edit(Some("login.example.com"), Some("auth.example.com")).unwrap();
+    edit(Some("example.org"), None).unwrap();
+    store.lock();
+
+    let reopened = directory.store("vault.sqlite");
+    reopened.unlock(credential()).unwrap();
+    let mut saved = reopened.entries(vault).unwrap().remove(0);
+    assert_eq!(
+        std::mem::take(&mut saved.domains),
+        [legacy[0], legacy[1], "auth.example.com"]
+    );
+    assert_eq!(saved, original);
+    reopened.lock();
+
+    let raw = VaultStore::unlock(&path, Unlock::Password(password)).unwrap();
+    let saved = raw.entry(raw_vault, raw_entry).unwrap();
+    assert_eq!(saved.tags(), ["work"]);
+    assert_eq!(saved.icon(), Some("existing-icon"));
+}
+
+#[test]
 fn display_models_and_codes_never_carry_the_seed() {
     let directory = TempDir::new();
     let store = directory.store("vault.sqlite");

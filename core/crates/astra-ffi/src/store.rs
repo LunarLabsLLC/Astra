@@ -19,9 +19,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use astra_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
 use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
 use astra_vault::{
-    AddOutcome, BackupFile, BackupUnlock, Entry, EntryEdit, Existing, ID_LEN, ItemId, Protection,
-    RestoreReport, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError, VaultId,
-    VaultStore,
+    AddOutcome, BackupFile, BackupUnlock, Entry, EntryEdit, Existing, ID_LEN, ItemId, MAX_LIST_LEN,
+    Protection, RestoreReport, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError,
+    VaultId, VaultStore,
 };
 use data_encoding::HEXLOWER;
 use zeroize::Zeroizing;
@@ -643,15 +643,53 @@ impl AstraStore {
         entry_id: String,
         change: EntryChange,
     ) -> Result<(), AstraError> {
-        let edit = match change {
-            EntryChange::Issuer { issuer } => EntryEdit::Issuer(issuer),
-            EntryChange::Label { label } => EntryEdit::Account(label),
-            EntryChange::CustomName { name } => EntryEdit::Name(name),
-        };
         self.with(|session| {
-            Ok(session
-                .store
-                .edit_entry(vault(&vault_id)?, item(&entry_id)?, edit)?)
+            let vault = vault(&vault_id)?;
+            let item = item(&entry_id)?;
+            let edit = match change {
+                EntryChange::Issuer { issuer } => EntryEdit::Issuer(issuer),
+                EntryChange::Label { label } => EntryEdit::Account(label),
+                EntryChange::CustomName { name } => EntryEdit::Name(name),
+                EntryChange::Website { previous, hostname } => {
+                    let entry = session.store.entry(vault, item)?;
+                    let mut domains = entry.domains().to_vec();
+                    let index = previous
+                        .map(|previous| {
+                            domains
+                                .iter()
+                                .position(|value| value == &previous)
+                                .ok_or(AstraError::NotFound)
+                        })
+                        .transpose()?;
+                    if let Some(hostname) = hostname {
+                        let hostname =
+                            website_hostname(&hostname).ok_or(AstraError::InvalidWebsite)?;
+                        if domains.iter().enumerate().any(|(offset, value)| {
+                            Some(offset) != index
+                                && website_hostname(value).as_deref() == Some(&hostname)
+                        }) {
+                            return Err(AstraError::DuplicateWebsite);
+                        }
+                        if let Some(index) = index {
+                            domains[index] = hostname;
+                        } else {
+                            if domains.len() == MAX_LIST_LEN {
+                                return Err(AstraError::TooManyWebsites);
+                            }
+                            domains.push(hostname);
+                        }
+                    } else if let Some(index) = index {
+                        domains.remove(index);
+                    } else {
+                        return Err(AstraError::InvalidInput);
+                    }
+                    if domains == entry.domains() {
+                        return Ok(());
+                    }
+                    EntryEdit::Domains(domains)
+                }
+            };
+            Ok(session.store.edit_entry(vault, item, edit)?)
         })
     }
 
@@ -1199,6 +1237,7 @@ fn entry_view(store: &VaultStore, vault: VaultId, id: ItemId, entry: &Entry) -> 
         issuer: entry.issuer().map(str::to_owned),
         label: entry.account().to_owned(),
         custom_name: entry.name().map(str::to_owned),
+        domains: entry.domains().to_vec(),
         folder_id: entry.folder().map(|folder| hex(&folder.0)),
         favourite: entry.favourite().is_some(),
         kind: match entry.kind() {
@@ -1209,6 +1248,32 @@ fn entry_view(store: &VaultStore, vault: VaultId, id: ItemId, entry: &Entry) -> 
         },
         digits: entry.digits().get(),
     }
+}
+
+fn website_hostname(input: &str) -> Option<String> {
+    let input = input.trim();
+    let hostname = input.strip_suffix('.').unwrap_or(input);
+    let (_, suffix) = hostname.rsplit_once('.')?;
+    let numeric_suffix = suffix.bytes().all(|byte| byte.is_ascii_digit())
+        || suffix
+            .get(..2)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("0x"))
+            && suffix[2..].bytes().all(|byte| byte.is_ascii_hexdigit());
+    if hostname.len() > 253 || numeric_suffix {
+        return None;
+    }
+    hostname
+        .split('.')
+        .all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+        .then(|| hostname.to_ascii_lowercase())
 }
 
 pub(crate) fn current_code(entry: &Entry, unix_seconds: u64) -> Result<CurrentCode, AstraError> {

@@ -118,6 +118,7 @@ pub struct EntryView {
     pub issuer: Option<String>,
     pub label: String,
     pub custom_name: Option<String>,
+    pub domains: Vec<String>,
     pub folder_id: Option<String>,
     pub favourite: bool,
     pub kind: EntryKind,
@@ -168,9 +169,19 @@ pub enum PasswordStrength {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum EntryChange {
-    Issuer { issuer: Option<String> },
-    Label { label: String },
-    CustomName { name: Option<String> },
+    Issuer {
+        issuer: Option<String>,
+    },
+    Label {
+        label: String,
+    },
+    CustomName {
+        name: Option<String>,
+    },
+    Website {
+        previous: Option<String>,
+        hostname: Option<String>,
+    },
 }
 
 #[derive(uniffi::Enum)]

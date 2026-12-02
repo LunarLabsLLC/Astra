@@ -20,6 +20,12 @@ pub enum AstraError {
     NotFound,
     #[error("the input is invalid")]
     InvalidInput,
+    #[error("enter a valid website hostname")]
+    InvalidWebsite,
+    #[error("this website is already saved for the entry")]
+    DuplicateWebsite,
+    #[error("the entry has reached its website limit")]
+    TooManyWebsites,
     #[error("the otpauth URI or secret is invalid")]
     InvalidOtp,
     #[error("the Recovery Key is mistyped")]

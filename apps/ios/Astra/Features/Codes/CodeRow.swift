@@ -27,17 +27,19 @@ struct CodeRow: View {
     var body: some View {
         let now = clock.now
         let code = model.code(for: entry)
-        content(code: code, now: now)
-            .contentShape(Rectangle())
-            .onTapGesture { model.copy(entry) }
-            .accessibilityElement(children: .ignore)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: Space.s2))
+        layout {
+            Button(action: open) {
+                content(code: code, now: now)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
             .accessibilityLabel(spoken(code: code, now: now))
-            .accessibilityHint("Copies the code")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { model.copy(entry) }
-            .accessibilityAction(named: "Open details", open)
+            .accessibilityHint("Opens account details")
             .accessibilityActions {
-                ForEach(actions.filter { $0.id == "Next code" } + actions.filter { $0.id != "Next code" }) { action in
+                ForEach(actions) { action in
                     Button(action.id, action: action.perform)
                 }
             }
@@ -49,11 +51,35 @@ struct CodeRow: View {
                 }
             }
             .accessibilityIdentifier("code-row-\(AccountText.title(entry))")
+
+            HStack(spacing: Space.s2) {
+                if case .hotp = entry.kind {
+                    Button { model.nextCode(for: entry) } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .frame(width: Size.touch, height: Size.touch)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Palette.accent)
+                    .accessibilityLabel("Next code")
+                    .accessibilityIdentifier("next-code")
+                }
+
+                Button { model.copy(entry) } label: {
+                    Image(systemName: "doc.on.doc")
+                        .frame(width: Size.touch, height: Size.touch)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Palette.accent)
+                .accessibilityLabel("Copy code")
+                .accessibilityIdentifier("quick-copy-\(AccountText.title(entry))")
+            }
+        }
     }
 
     private var avatar: some View {
-        Button(action: open) { ServiceIcon(entry: entry) }
-            .buttonStyle(.plain)
+        ServiceIcon(entry: entry)
             .frame(width: Size.touch, height: Size.touch, alignment: .leading)
     }
 
@@ -146,16 +172,8 @@ struct CodeRow: View {
 
     @ViewBuilder
     private func secondLine(now: Date) -> some View {
-        switch entry.kind {
-        case .totp(let period):
+        if case .totp(let period) = entry.kind {
             Countdown(period: period, now: now)
-        case .hotp:
-            Button("Next code") { model.nextCode(for: entry) }
-                .textStyle(.labelSmall)
-                .foregroundStyle(Palette.accent)
-                .frame(maxWidth: .infinity, minHeight: Size.touch, alignment: .trailing)
-                .contentShape(Rectangle())
-                .accessibilityIdentifier("next-code")
         }
     }
 

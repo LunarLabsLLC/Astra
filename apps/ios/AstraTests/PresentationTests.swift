@@ -3,7 +3,7 @@ import XCTest
 
 final class PresentationTests: XCTestCase {
     private func entry(issuer: String? = "GitHub", label: String = "mira-okafor", custom: String? = nil, folder: String? = nil) -> EntryView {
-        EntryView(id: "e1", vaultId: "v1", vaultName: "Personal", issuer: issuer, label: label, customName: custom, folderId: folder, favourite: false, kind: .totp(periodSeconds: 30), digits: 6)
+        EntryView(id: "e1", vaultId: "v1", vaultName: "Personal", issuer: issuer, label: label, customName: custom, domains: [], folderId: folder, favourite: false, kind: .totp(periodSeconds: 30), digits: 6)
     }
 
     func testTitleIsTheCustomNameThenTheServiceThenTheAccount() {
