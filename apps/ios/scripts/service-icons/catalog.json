@@ -30,12 +30,6 @@
       ],
       "colour": "any"
     },
-    "aliexpress": {
-      "domains": [
-        "aliexpress.com"
-      ],
-      "colour": "any"
-    },
     "americanexpress": {
       "domains": [
         "americanexpress.com"
@@ -197,12 +191,6 @@
       ],
       "colour": "any"
     },
-    "coinbase": {
-      "domains": [
-        "coinbase.com"
-      ],
-      "colour": "any"
-    },
     "coinmarketcap": {
       "domains": [
         "coinmarketcap.com"
@@ -218,12 +206,6 @@
     "contabo": {
       "domains": [
         "contabo.com"
-      ],
-      "colour": "any"
-    },
-    "cpanel": {
-      "domains": [
-        "cpanel.net"
       ],
       "colour": "any"
     },
@@ -443,13 +425,6 @@
       ],
       "colour": "mono",
       "guidelines": "Glyph is gradient, black or white: shown in the primary text colour only."
-    },
-    "ionos": {
-      "domains": [
-        "ionos.com",
-        "ionos.de"
-      ],
-      "colour": "any"
     },
     "itchdotio": {
       "domains": [
@@ -727,13 +702,6 @@
       ],
       "colour": "any"
     },
-    "plesk": {
-      "domains": [
-        "plesk.com"
-      ],
-      "colour": "any",
-      "guidelines": "Primary blue, or one-colour black or white variations."
-    },
     "privateinternetaccess": {
       "domains": [
         "privateinternetaccess.com"
@@ -825,13 +793,6 @@
         "rubygems.org"
       ],
       "colour": "any"
-    },
-    "samsung": {
-      "domains": [
-        "samsung.com"
-      ],
-      "colour": "any",
-      "guidelines": "Lettermark in Samsung Blue, black or white."
     },
     "sentry": {
       "domains": [
@@ -1056,12 +1017,6 @@
       ],
       "colour": "any"
     },
-    "valve": {
-      "domains": [
-        "valvesoftware.com"
-      ],
-      "colour": "any"
-    },
     "vaultwarden": {
       "domains": [],
       "colour": "any"
@@ -1159,6 +1114,7 @@
   },
   "excluded": {
     "1password": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "aliexpress": "Wide wordmark, unreadable as a 20 pt glyph.",
     "asana": "Coral symbol only on white, light grey or black backgrounds.",
     "atlassian": "Third-party integration logos are internal only; tile colours tied to collections.",
     "backblaze": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
@@ -1169,7 +1125,9 @@
     "box": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
     "calendly": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
     "cloudflare": "Guidelines require written permission for any logo use.",
+    "coinbase": "Wide wordmark, unreadable as a 20 pt glyph.",
     "confluence": "Atlassian logo guidelines: third-party integration logos are internal only.",
+    "cpanel": "Wide wordmark, unreadable as a 20 pt glyph.",
     "deezer": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
     "digitalocean": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
     "duolingo": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
@@ -1195,6 +1153,7 @@
     "hostinger": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
     "hubspot": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
     "intercom": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "ionos": "Wide wordmark, unreadable as a 20 pt glyph.",
     "jenkins": "Licence: CC-BY-SA-3.0.",
     "jetbrains": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
     "jira": "Atlassian logo guidelines: third-party integration logos are internal only.",
@@ -1213,11 +1172,13 @@
     "okta": "Use implying endorsement needs written permission; scope for referential use unclear.",
     "origin": "Service discontinued; generic name.",
     "pagerduty": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "plesk": "Wide wordmark, unreadable as a 20 pt glyph.",
     "plex": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
     "porkbun": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
     "proxmox": "Artwork use requires prior written permission when unsure.",
     "redis": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
     "roblox": "Commercial use requires approval.",
+    "samsung": "Wide wordmark, unreadable as a 20 pt glyph.",
     "snapchat": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
     "spotify": "Integrations must use the full logo; the icon alone only as an app icon.",
     "starlingbank": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
@@ -1229,6 +1190,7 @@
     "twitch": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
     "uber": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
     "uphold": "Mono variant only for low-reproduction environments.",
+    "valve": "Wide wordmark, unreadable as a 20 pt glyph.",
     "vault": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
     "venmo": "The V monogram is reserved for Venmo social identity.",
     "vimeo": "Only permitted colours; the Simple Icons hex is not one of them.",
