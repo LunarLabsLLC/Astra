@@ -59,6 +59,12 @@ pub struct SyncResponse {
 }
 
 impl SyncResponse {
+    fn head_moved(&self) -> bool {
+        self.status == 409
+            && SyncErrorBody::from_cbor(&self.body)
+                .is_ok_and(|body| body.error == SyncErrorCode::HeadMoved)
+    }
+
     fn body_for(&self, statuses: &[u16]) -> Result<&[u8], AstraError> {
         if self.body.len() > MAX_COMMIT_REQUEST_LEN {
             return Err(AstraError::InvalidData);
@@ -691,13 +697,25 @@ impl AstraStore {
         transport: &dyn SyncTransport,
         vault: VaultId,
     ) -> Result<PushOutcome, AstraError> {
-        let push =
-            client.push_vault(&store.sync_signer()?, &store.sync_state()?, vault, stamp()?)?;
-        let response = self.send_sync(transport, push.request().into())?;
-        let head_moved = response.status == 409
-            && SyncErrorBody::from_cbor(&response.body)
-                .is_ok_and(|body| body.error == SyncErrorCode::HeadMoved);
-        let statuses: &[_] = if head_moved { &[409] } else { &[200, 201] };
+        let push = {
+            let signer = store.sync_signer()?;
+            let mut push = client.push_vault(&signer, &store.sync_state()?, vault, stamp()?)?;
+            while let Some(request) = client.next_upload(&signer, &mut push, stamp()?)? {
+                let response = self.send_sync(transport, (&request).into())?;
+                if request.starts_upload() && matches!(response.status, 404 | 405) {
+                    return Err(AstraError::SyncUploadTooLarge);
+                }
+                client.accept_upload(&mut push, &request, response.body_for(&[200, 201])?)?;
+            }
+            push
+        };
+        let request = push.request().ok_or(AstraError::Internal)?;
+        let response = self.send_sync(transport, request.into())?;
+        let statuses: &[_] = if response.head_moved() {
+            &[409]
+        } else {
+            &[200, 201]
+        };
         Ok(client.accept_push(store, push, response.status, response.body_for(statuses)?)?)
     }
 
@@ -722,6 +740,12 @@ impl AstraStore {
             for vault in pull.vault_ids().collect::<Vec<_>>() {
                 while let Some(request) = pull.vault(&signer, vault, stamp()?)? {
                     let response = self.send_sync(transport, (&request).into())?;
+                    if response.status == 413 && pull.page_vault(&request)? {
+                        continue;
+                    }
+                    if response.head_moved() {
+                        continue 'retry;
+                    }
                     match pull.accept_vault(&request, response.body_for(&[200])?) {
                         Err(astra_sync::SyncError::HeadAdvanced) => continue 'retry,
                         result => result?,

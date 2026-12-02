@@ -131,11 +131,14 @@ fn fixture() -> (Fixture, VaultStore, Client, Server, VaultId) {
             server.stamp(),
         )
         .unwrap();
-    let proof = RequestProof::from_header(push.request().proof().unwrap()).unwrap();
-    assert_eq!(proof.htu(), push.request().url());
-    assert_eq!(proof.ath(), &astra_crypto::sha256(push.request().body()));
+    let proof = RequestProof::from_header(push.request().unwrap().proof().unwrap()).unwrap();
+    assert_eq!(proof.htu(), push.request().unwrap().url());
     assert_eq!(
-        CommitWriteRequest::from_cbor(push.request().body())
+        proof.ath(),
+        &astra_crypto::sha256(push.request().unwrap().body())
+    );
+    assert_eq!(
+        CommitWriteRequest::from_cbor(push.request().unwrap().body())
             .unwrap()
             .records
             .len(),
@@ -427,7 +430,7 @@ fn a_lost_push_response_is_acknowledged_only_after_verifying_the_signed_head_and
     let push = client
         .push_vault(&store.sync_signer().unwrap(), &local, vault, server.stamp())
         .unwrap();
-    let payload = CommitWriteRequest::from_cbor(push.request().body()).unwrap();
+    let payload = CommitWriteRequest::from_cbor(push.request().unwrap().body()).unwrap();
     let (seq, hash, counter) = local.vault_head(vault).unwrap();
     let registry = local.registry_head();
 
@@ -804,7 +807,7 @@ fn a_pull_can_restart_on_authenticated_registry_movement_without_dropping_the_ob
     let push = client
         .push_vault(&store.sync_signer().unwrap(), &local, vault, server.stamp())
         .unwrap();
-    let payload = CommitWriteRequest::from_cbor(push.request().body()).unwrap();
+    let payload = CommitWriteRequest::from_cbor(push.request().unwrap().body()).unwrap();
     let (seq, hash, counter) = local.vault_head(vault).unwrap();
     let remote = ReceiptVault {
         vault,

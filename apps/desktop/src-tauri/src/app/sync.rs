@@ -649,10 +649,27 @@ fn push(
     transport: &Transport<'_>,
     vault: VaultId,
 ) -> Outcome<PushOutcome> {
-    let push = client
-        .push_vault(&store.sync_signer()?, &store.sync_state()?, vault, stamp()?)
-        .map_err(from_sync)?;
-    let response = transport.request(push.request().into())?;
+    let push = {
+        let signer = store.sync_signer()?;
+        let mut push = client
+            .push_vault(&signer, &store.sync_state()?, vault, stamp()?)
+            .map_err(from_sync)?;
+        while let Some(request) = client
+            .next_upload(&signer, &mut push, stamp()?)
+            .map_err(from_sync)?
+        {
+            let response = transport.request((&request).into())?;
+            if request.starts_upload() && matches!(response.status, 404 | 405) {
+                return Err(UiError::SyncTooLarge);
+            }
+            client
+                .accept_upload(&mut push, &request, body(&response, &[200, 201])?)
+                .map_err(from_sync)?;
+        }
+        push
+    };
+    let request = push.request().ok_or(UiError::Internal)?;
+    let response = transport.request(request.into())?;
     let moved = response.status == 409
         && SyncErrorBody::from_cbor(&response.body)
             .is_ok_and(|body| body.error == SyncErrorCode::HeadMoved);
@@ -680,6 +697,15 @@ fn pull(store: &mut VaultStore, client: &mut Client, transport: &Transport<'_>) 
         for vault in pull.vault_ids().collect::<Vec<_>>() {
             while let Some(request) = pull.vault(&signer, vault, stamp()?).map_err(from_sync)? {
                 let response = transport.request((&request).into())?;
+                if response.status == 413 && pull.page_vault(&request).map_err(from_sync)? {
+                    continue;
+                }
+                if response.status == 409
+                    && SyncErrorBody::from_cbor(&response.body)
+                        .is_ok_and(|body| body.error == SyncErrorCode::HeadMoved)
+                {
+                    continue 'retry;
+                }
                 match pull.accept_vault(&request, body(&response, &[200])?) {
                     Err(SyncError::HeadAdvanced) => continue 'retry,
                     result => result.map_err(from_sync)?,

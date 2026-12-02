@@ -18,7 +18,8 @@ pub use api::{
     MAX_VERSIONS_LEN, MAX_WRAPPED_KEY_WIRE_LEN, MailboxCreateRequest, MailboxCreateResponse,
     MailboxKind, MailboxReadResponse, RegistryAppendRequest, RegistryAppendResponse,
     RegistryResponse, ServerInfo, ServerLimits, SignupMode, SnapshotPageResponse, SyncErrorBody,
-    SyncErrorCode, VaultHead, VaultPin, WIRE_VERSION, WireRecord, WireRecordState,
+    SyncErrorCode, UploadChunkRequest, UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION,
+    WireRecord, WireRecordState,
 };
 pub use astra_vault::{
     CounterDrift, Hash, JTI_LEN, MAX_RECEIPT_LEN, RECEIPT_LABEL, Receipt, ReceiptVault,

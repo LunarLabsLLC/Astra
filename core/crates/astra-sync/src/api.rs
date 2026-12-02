@@ -770,6 +770,56 @@ impl CommitWriteRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadChunkRequest {
+    pub history: Vec<Vec<u8>>,
+    pub records: Vec<WireRecord>,
+}
+
+impl UploadChunkRequest {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, SyncError> {
+        self.validate()?;
+        let bytes = encode(&WireUploadChunkRequest {
+            v: WIRE_VERSION,
+            history: self.history.iter().cloned().map(ByteBuf::from).collect(),
+            records: self.records.iter().map(record_to_wire).collect(),
+        });
+        if bytes.len() > MAX_COMMIT_REQUEST_LEN {
+            return Err(SyncError::TooLarge);
+        }
+        Ok(bytes)
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireUploadChunkRequest = decode_canonical(bytes, MAX_COMMIT_REQUEST_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        let records = wire
+            .records
+            .into_iter()
+            .map(record_from_wire)
+            .collect::<Result<Vec<_>, _>>()?;
+        let request = Self {
+            history: wire.history.into_iter().map(ByteBuf::into_vec).collect(),
+            records,
+        };
+        request.validate()?;
+        Ok(request)
+    }
+
+    fn validate(&self) -> Result<(), SyncError> {
+        if (self.history.is_empty() && self.records.is_empty())
+            || self.history.iter().any(Vec::is_empty)
+        {
+            return Err(SyncError::InvalidField);
+        }
+        validate_records(&self.records)
+    }
+}
+
+pub type UploadCreateResponse = MailboxCreateResponse;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitWriteResponse {
     pub receipt: Vec<u8>,
 }
@@ -1360,6 +1410,15 @@ struct WireCommitWriteRequest {
     history: Vec<ByteBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     upload: Option<ByteArray<ID_LEN>>,
+    records: Vec<WireRecordItem>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireUploadChunkRequest {
+    v: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    history: Vec<ByteBuf>,
     records: Vec<WireRecordItem>,
 }
 
