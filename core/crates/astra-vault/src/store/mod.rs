@@ -1547,11 +1547,16 @@ impl VaultStore {
         let mut order = self.next_entry_order(vault)?;
         let mut outcomes = Vec::with_capacity(total);
         let mut batch: Vec<(ItemId, Box<Entry>)> = Vec::new();
+        let mut by_account: HashMap<(String, String), Vec<usize>> = HashMap::new();
         for otp in otps {
+            let key = account_key(&otp);
             let found = match self.match_entry(vault, &otp)? {
                 Some(AddOutcome::Duplicate(existing)) => Some(existing),
-                _ => batch
-                    .iter()
+                _ => by_account
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .map(|&index| &batch[index])
                     .find(|(_, entry)| classify(entry.otp(), &otp) == Match::Duplicate)
                     .map(|(item, _)| Existing {
                         item: *item,
@@ -1570,6 +1575,7 @@ impl VaultStore {
             }
             let id = ItemId(crate::envelope::random_id()?);
             outcomes.push(AddOutcome::Added(id));
+            by_account.entry(key).or_default().push(batch.len());
             batch.push((id, Box::new(entry)));
         }
         let skipped = total - batch.len();
