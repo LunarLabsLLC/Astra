@@ -2351,7 +2351,7 @@ function syncPane() {
       syncFact("Sync server", h("code", { text: server }))),
     !sync.server ? change : h("p", { class: "help", text: "Astra saved this server address. Finish setting up sync with the same server." }),
     addressBox, showInvite, tokenBox,
-    !sync.ready ? h("p", { class: "warnbox", text: syncErrorText(sync.blocked, host) }) : null,
+    !sync.ready ? h("p", { class: "warnbox", text: syncErrorText(sync.blocked, host) }) : "",
     status, error, cloud, submit,
     h("p", { class: "help", text: "On the first compatible connection, Astra saves the server’s receipt-signing key." }),
   );
