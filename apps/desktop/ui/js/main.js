@@ -35,6 +35,8 @@ const state = {
   version: null,
   sync: null,
   syncError: null,
+  cloudLinked: null,
+  cloudError: null,
   anchorDismissed: false,
 };
 
@@ -176,11 +178,13 @@ async function route() {
   if (status.unsupported) {
     state.sync = null;
     state.syncError = null;
+    state.cloudLinked = null;
     return unsupportedVaultScreen();
   }
   if (!status.unlocked) {
     state.sync = null;
     state.syncError = null;
+    state.cloudLinked = null;
     return unlockScreen();
   }
   state.protection = status.protection;
@@ -227,6 +231,8 @@ function locked() {
   state.status = { ...state.status, unlocked: false };
   state.sync = null;
   state.syncError = null;
+  state.cloudLinked = null;
+  state.cloudError = null;
   state.anchorDismissed = false;
   state.rows = [];
   state.library = null;
@@ -1941,6 +1947,24 @@ function syncErrorText(error, server) {
   }
 }
 
+function cloudErrorText(error, server) {
+  switch (error) {
+    case "cloudExpired": return "The Scala Cloud sign-in expired. Try again.";
+    case "cloudDeleting": return "This Scala Cloud account is being deleted.";
+    case "cloudDisabled": return "Astra Sync isn't turned on for this Scala Cloud account.";
+    case "cloudLimit": return "This Scala Cloud account already has a sync account. Pair this computer from a device that uses it instead.";
+    case "cloudUnsupported": return "This server doesn't support signing in with Scala Cloud.";
+    case "cloudOffline": return "Astra couldn't reach Scala Cloud. Check your connection and try again.";
+    case "cloudAlreadyLinked": return "This sync account is already linked to a different Scala Cloud account.";
+    case "cloudRefused": return "Scala Cloud didn't accept the link. Try again.";
+    case "cloudTimeout": return "The Scala Cloud sign-in timed out. Try again.";
+    case "cloudBrowser": return "Astra couldn't open your web browser. Try again.";
+    case "syncInvite": return "The server refused the Scala Cloud sign-in. Try again.";
+    case "cloudFailed": return "Astra couldn't connect to Scala Cloud. Try again.";
+    default: return syncErrorText(error, server);
+  }
+}
+
 async function cancelPairing(next = welcome) {
   const current = pairing;
   pairing = null;
@@ -2157,6 +2181,45 @@ function syncPane() {
   const error = errorLine("sync-error", state.syncError ? syncErrorText(state.syncError, host) : "");
   error.hidden = !state.syncError || sync.stopped;
   const wrap = h("div", { class: "sync-pane" }, h("h2", { class: "t2", text: "Sync" }));
+  const repaint = async (focus) => {
+    if (!wrap.isConnected) return;
+    await refreshSync();
+    if (!wrap.isConnected) return;
+    wrap.replaceWith(syncPane());
+    const pane = document.querySelector(".sync-pane");
+    (pane?.querySelector(focus) ?? document.querySelector(".cat .nav.on"))?.focus();
+  };
+  const cloudStatus = h("p", { role: "status", class: "help" });
+  const cloudError = errorLine("cloud-error", state.cloudError ? cloudErrorText(state.cloudError, host) : "");
+  cloudError.hidden = !state.cloudError;
+  const cloudCancel = button("Cancel", () => invoke("cloud_cancel"), "txt");
+  cloudCancel.hidden = true;
+  const connectCloud = async (control) => {
+    const linking = sync.registered;
+    const done = busy(control);
+    control.disabled = true;
+    for (const other of wrap.querySelectorAll(".sync-action")) other.disabled = true;
+    cloudCancel.hidden = false;
+    cloudStatus.textContent = "Finish signing in to Scala Cloud in your browser, then return here.";
+    say(cloudError, "");
+    say(error, "");
+    let failure = null;
+    try {
+      await invoke("cloud_connect");
+    } catch (reason) {
+      failure = reason;
+    } finally {
+      done();
+    }
+    if (failure === "locked" || failure === "stale") return route();
+    state.cloudError = failure === "cloudCancelled" ? null : failure;
+    if (!failure) {
+      state.cloudLinked = true;
+      state.syncError = null;
+    }
+    await repaint(".cloud-action");
+    announce(failure === "cloudCancelled" ? "Scala Cloud sign-in cancelled." : failure ? cloudErrorText(failure, host) : linking ? "Linked to Scala Cloud." : "Sync is on.");
+  };
   const action = async (control, command, args, text) => {
     const done = busy(control);
     control.disabled = true;
@@ -2173,15 +2236,7 @@ function syncPane() {
     } finally {
       done();
     }
-    if (wrap.isConnected) {
-      await refreshSync();
-      if (wrap.isConnected) {
-        wrap.replaceWith(syncPane());
-        const pane = document.querySelector(".sync-pane");
-        const focus = state.syncError === "syncInvite" ? pane?.querySelector("#sync-token") : pane?.querySelector(".sync-action");
-        (focus ?? document.querySelector(".cat .nav.on"))?.focus();
-      }
-    }
+    await repaint(state.syncError === "syncInvite" ? "#sync-token" : ".sync-action");
     if (!state.syncError) announce("Sync complete.");
   };
   if (sync.registered || sync.stopped) {
@@ -2190,6 +2245,27 @@ function syncPane() {
     syncNow.classList.add("sync-action");
     syncNow.disabled = sync.stopped;
     const review = button("Review details", (event) => showSyncAlert(event.currentTarget, host), "txt");
+    const cloud = h("div", { class: "sync-fields", hidden: true });
+    const paintCloud = () => {
+      cloud.hidden = state.cloudLinked == null || sync.stopped;
+      if (state.cloudLinked) {
+        return replace(cloud, [h("h3", { class: "slabel", text: "Scala Cloud" }),
+          h("dl", { class: "meta w" }, syncFact("Linked to Scala Cloud", "This sync account belongs to your Scala Cloud account."))]);
+      }
+      const link = button("Link to Scala Cloud", (event) => connectCloud(event.currentTarget));
+      link.classList.add("cloud-action");
+      replace(cloud, [h("h3", { class: "slabel", text: "Scala Cloud" }),
+        h("p", { class: "help", text: "Your vaults and codes stay as they are. Only the account link is added." }),
+        link, cloudStatus, cloudCancel, cloudError]);
+    };
+    if (server === DEFAULT_SERVER) {
+      paintCloud();
+      invoke("cloud_status").then((linked) => {
+        if (!cloud.isConnected || cloud.contains(document.activeElement)) return;
+        state.cloudLinked = linked;
+        paintCloud();
+      }, () => {});
+    }
     wrap.append(
       h("div", { class: sync.stopped ? "warnbox bad" : "sync-state", role: sync.stopped ? "alert" : "status" },
         icon(sync.stopped || state.syncError ? "i-alert" : "i-check", false),
@@ -2200,6 +2276,7 @@ function syncPane() {
       h("dl", { class: "meta w" }, sync.vaults.map((vault) => syncFact(vault.name, vault.lastSyncedMs == null
         ? "Not synced yet" : `Last synced ${new Date(vault.lastSyncedMs).toLocaleString()}`))),
       h("p", { class: "help", text: `Each vault’s ‘Last synced’ time comes from a signed receipt from ${host}. This time can stay the same when there are no changes.` }),
+      cloud,
       h("h3", { class: "slabel", text: "Connection" }),
       h("dl", { class: "meta w" }, syncFact("Sync server", h("code", { text: server }))),
     );
@@ -2244,7 +2321,17 @@ function syncPane() {
     action(submit, "turn_on_sync", args, `Connecting to ${safeHost(args.server)}…`);
   }, "pri");
   submit.classList.add("sync-action");
+  const connect = button("Continue with Scala Cloud", (event) => connectCloud(event.currentTarget), "pri");
+  connect.classList.add("cloud-action");
+  connect.disabled = !sync.ready;
+  const cloud = h("div", { class: "sync-fields" }, connect,
+    h("p", { class: "help", text: "Sign in or create a Scala Cloud account. The codes already in this vault stay as they are and keep working." }),
+    cloudStatus, cloudCancel, cloudError);
   const check = () => {
+    const onCloud = (sync.server ?? address.input.value) === DEFAULT_SERVER;
+    cloud.hidden = !onCloud;
+    submit.classList.toggle("pri", !onCloud);
+    submit.classList.toggle("sec", onCloud);
     submit.disabled = !sync.ready || (inviteRequired && !token.input.value);
     address.input.removeAttribute("aria-invalid");
     token.input.removeAttribute("aria-invalid");
@@ -2252,6 +2339,7 @@ function syncPane() {
   };
   address.input.addEventListener("input", check);
   token.input.addEventListener("input", check);
+  check();
   submit.disabled = !sync.ready || inviteRequired;
   wrap.append(
     h("h3", { class: "t2", text: "Sync your vaults" }),
@@ -2264,7 +2352,7 @@ function syncPane() {
     !sync.server ? change : h("p", { class: "help", text: "Astra saved this server address. Finish setting up sync with the same server." }),
     addressBox, showInvite, tokenBox,
     !sync.ready ? h("p", { class: "warnbox", text: syncErrorText(sync.blocked, host) }) : null,
-    status, error, submit,
+    status, error, cloud, submit,
     h("p", { class: "help", text: "On the first compatible connection, Astra saves the server’s receipt-signing key." }),
   );
   return wrap;

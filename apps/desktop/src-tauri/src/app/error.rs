@@ -42,6 +42,18 @@ pub enum UiError {
     SyncRateLimited,
     SyncTooLarge,
     SyncUnsupported,
+    CloudCancelled,
+    CloudTimeout,
+    CloudBrowser,
+    CloudExpired,
+    CloudDeleting,
+    CloudDisabled,
+    CloudLimit,
+    CloudUnsupported,
+    CloudOffline,
+    CloudAlreadyLinked,
+    CloudRefused,
+    CloudFailed,
     Unsupported,
 }
 

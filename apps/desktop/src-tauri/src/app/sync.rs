@@ -18,6 +18,8 @@ use serde::Serialize;
 
 use super::*;
 
+pub(super) mod cloud;
+
 struct Transport<'a> {
     client: reqwest::blocking::Client,
     valid: Box<dyn Fn() -> bool + Send + Sync + 'a>,
@@ -447,13 +449,26 @@ impl Desktop {
     }
 
     pub fn sync(&self, setup: Option<(String, Option<Zeroizing<String>>)>) -> Outcome<()> {
+        let setting_up = setup.is_some();
+        let start = |session: &mut Session| {
+            let state = session.store.sync_checkpoint()?;
+            session.recovered = None;
+            Ok(setting_up || state.registry_receipt().is_some())
+        };
+        self.online(start, |store, transport| run_sync(store, setup, transport))
+            .map(|_| ())
+    }
+
+    fn online<T>(
+        &self,
+        start: impl FnOnce(&mut Session) -> Outcome<bool>,
+        work: impl FnOnce(&mut VaultStore, &Transport<'_>) -> Outcome<T>,
+    ) -> Outcome<Option<T>> {
         let (mut session, epoch) = {
             let mut guard = self.session();
             let session = guard.as_mut().ok_or(UiError::Locked)?;
-            let state = session.store.sync_checkpoint()?;
-            session.recovered = None;
-            if setup.is_none() && state.registry_receipt().is_none() {
-                return Ok(());
+            if !start(session)? {
+                return Ok(None);
             }
             if self.sync_stopped.load(Ordering::SeqCst) {
                 return Err(UiError::SyncIntegrity);
@@ -465,12 +480,13 @@ impl Desktop {
         };
         let valid = || self.locks.load(Ordering::SeqCst) == epoch;
         let result = Transport::new(valid, || {})
-            .and_then(|transport| run_sync(&mut session.store, setup, &transport));
+            .and_then(|transport| work(&mut session.store, &transport))
+            .map(Some);
         let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
-        if result == Err(UiError::SyncIntegrity) {
+        if matches!(result, Err(UiError::SyncIntegrity)) {
             self.sync_stopped.store(true, Ordering::SeqCst);
         }
-        if valid() && result != Err(UiError::Stale) {
+        if valid() && !matches!(result, Err(UiError::Stale)) {
             *guard = Some(session);
         }
         self.syncing.store(false, Ordering::SeqCst);
