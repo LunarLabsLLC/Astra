@@ -2784,12 +2784,13 @@ fn sync_verification_failures_map_to_sync_integrity_and_keep_wrong_credential_di
 }
 
 #[test]
-fn oversized_sync_uploads_keep_atomic_imports_and_receipts_after_reopen() {
+fn oversized_sync_uploads_stage_atomically_and_restart_after_reopen() {
     use astra_crypto::{Argon2Profile, SigningKey};
     use astra_otp::{MAX_TEXT_LEN, OtpUri};
     use astra_sync::{
-        AccountCreateResponse, Client, CommitWriteRequest, CommitWriteResponse, PushOutcome,
-        RequestProof, RequestStamp, ServerReceipt, SyncError,
+        AccountCreateResponse, Client, CommitWriteRequest, CommitWriteResponse,
+        MAX_COMMIT_REQUEST_LEN, PushOutcome, RequestProof, RequestStamp, ServerReceipt, SyncError,
+        UploadChunkRequest, UploadCreateResponse,
     };
     use astra_vault::{Protection, ReceiptVault, Unlock, VaultStore};
 
@@ -2844,12 +2845,13 @@ fn oversized_sync_uploads_keep_atomic_imports_and_receipts_after_reopen() {
                 stamp(2),
             )
             .unwrap();
-        let inline = CommitWriteRequest::from_cbor(push.request().body()).unwrap();
+        let inline = CommitWriteRequest::from_cbor(push.request().unwrap().body()).unwrap();
         assert!(!inline.history.is_empty());
         assert_eq!(inline.records.len(), 1);
         if !first_upload {
             let (seq, hash, counter) = client.state().vault_head(vault).unwrap();
-            let proof = RequestProof::from_header(push.request().proof().unwrap()).unwrap();
+            let proof =
+                RequestProof::from_header(push.request().unwrap().proof().unwrap()).unwrap();
             let response = CommitWriteResponse {
                 receipt: receipt(
                     &client,
@@ -2891,23 +2893,104 @@ fn oversized_sync_uploads_keep_atomic_imports_and_receipts_after_reopen() {
         let local_head = store.sync_state().unwrap().vault_head(vault).unwrap();
         assert_eq!(local_head.0, before.0 + 1);
 
-        for attempt in 3..=5 {
+        let upload_id = |attempt: u8| UploadCreateResponse {
+            id: [attempt; 16],
+            expires_at: Some(3_700_000),
+        };
+        for attempt in 3..=5u8 {
             if attempt == 5 {
                 drop(store);
                 store = VaultStore::unlock(&path, Unlock::Password(password)).unwrap();
                 client = Client::open(&store).unwrap();
             }
             let state = store.sync_state().unwrap();
-            let error = client
-                .push_vault(&store.sync_signer().unwrap(), &state, vault, stamp(attempt))
-                .err()
+            let signer = store.sync_signer().unwrap();
+            let mut push = client
+                .push_vault(&signer, &state, vault, stamp(attempt))
                 .unwrap();
-            assert_eq!(error, SyncError::UploadTooLarge);
-            assert_eq!(AstraError::from(error), AstraError::SyncUploadTooLarge);
+            assert!(push.chunk_count() > 1);
+            assert!(push.request().is_none());
+            let start = client
+                .next_upload(&signer, &mut push, stamp(attempt))
+                .unwrap()
+                .unwrap();
+            assert!(start.starts_upload() && start.body().is_empty());
+            assert!(start.url().ends_with("/uploads"));
+            let created = upload_id(attempt).to_cbor();
+            client.accept_upload(&mut push, &start, &created).unwrap();
+            let mut history = Vec::new();
+            let mut records = Vec::new();
+            while let Some(chunk) = client
+                .next_upload(&signer, &mut push, stamp(attempt))
+                .unwrap()
+            {
+                assert!(chunk.body().len() <= MAX_COMMIT_REQUEST_LEN);
+                assert!(
+                    chunk
+                        .url()
+                        .ends_with(&data_encoding::HEXLOWER.encode(&[attempt; 16]))
+                );
+                assert_eq!(
+                    client.accept_upload(&mut push, &chunk, &upload_id(0xee).to_cbor()),
+                    Err(SyncError::StaleResponse)
+                );
+                let staged = UploadChunkRequest::from_cbor(chunk.body()).unwrap();
+                history.extend(staged.history);
+                records.extend(staged.records);
+                if attempt == 3 {
+                    break;
+                }
+                client.accept_upload(&mut push, &chunk, &created).unwrap();
+            }
             assert_eq!(state.vault_head(vault), Some(local_head));
             assert_eq!(client.last_synced(vault), last_synced);
             assert_eq!(store.entries(vault).unwrap().len(), 3_000);
+            if attempt == 3 {
+                continue;
+            }
+            let commit = CommitWriteRequest::from_cbor(push.request().unwrap().body()).unwrap();
+            assert_eq!(commit.upload, Some([attempt; 16]));
+            assert!(commit.records.is_empty() && commit.history.is_empty());
+            let (head, full) = state.vault_snapshot(vault).unwrap();
+            assert_eq!(commit.commit, head);
+            assert_eq!(history.is_empty(), !first_upload);
+            if first_upload {
+                assert_eq!(history, signer.first_upload_history(vault, &head).unwrap());
+                assert_eq!(records, full);
+            } else {
+                assert_eq!(records.len(), 3_000);
+            }
+            if attempt == 4 {
+                continue;
+            }
+            let proof =
+                RequestProof::from_header(push.request().unwrap().proof().unwrap()).unwrap();
+            let (seq, hash, counter) = local_head;
+            let response = CommitWriteResponse {
+                receipt: receipt(
+                    &client,
+                    *proof.jti(),
+                    vec![ReceiptVault {
+                        vault,
+                        seq,
+                        hash,
+                        counter,
+                    }],
+                ),
+            };
+            assert_eq!(
+                client.accept_push(&mut store, push, 200, &response.to_cbor().unwrap()),
+                Ok(PushOutcome::Accepted)
+            );
+            assert_eq!(client.last_synced(vault), Some(100_000));
+            assert_eq!(client.state().vault_head(vault), Some(local_head));
         }
+        drop(store);
+        let store = VaultStore::unlock(&path, Unlock::Password(password)).unwrap();
+        assert_eq!(
+            Client::open(&store).unwrap().last_synced(vault),
+            Some(100_000)
+        );
         drop(store);
         let recovered = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
         assert_eq!(recovered.entries(vault).unwrap().len(), 3_000);
@@ -3187,19 +3270,18 @@ fn pairing_checks_confirmation_before_sending_the_mailbox_secret() {
     assert_eq!(*calls.lock().unwrap(), 3);
 }
 
-#[test]
-#[ignore = "run through the Scala Cloud PostgreSQL integration suite"]
-fn pairs_edited_vault_through_scala_cloud() {
-    use astra_ffi::{
-        SyncMethod, SyncRequest, SyncResponse, SyncTransport, pairing_accept, pairing_offer,
-    };
+fn scala_cloud(
+    server: &'static str,
+) -> impl Fn(astra_ffi::SyncRequest) -> Result<astra_ffi::SyncResponse, astra_ffi::SyncTransportError>
++ Send
++ Sync {
+    use astra_ffi::{SyncMethod, SyncResponse};
     use std::io::Write;
     use std::process::{Command, Stdio};
 
     let endpoint = std::env::var("ASTRA_TEST_SYNC_ENDPOINT").unwrap();
-    let server = "https://sync.example.test/astra";
     assert!(endpoint.starts_with("http://127.0.0.1:"));
-    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
+    move |request: astra_ffi::SyncRequest| {
         let path = request.url.strip_prefix(server).unwrap();
         let mut curl = Command::new("curl");
         curl.args([
@@ -3246,7 +3328,16 @@ fn pairs_edited_vault_through_scala_cloud() {
         let status = body.split_off(body.len() - 3);
         let status = std::str::from_utf8(&status).unwrap().parse().unwrap();
         Ok(SyncResponse { status, body })
-    }));
+    }
+}
+
+#[test]
+#[ignore = "run through the Scala Cloud PostgreSQL integration suite"]
+fn pairs_edited_vault_through_scala_cloud() {
+    use astra_ffi::{SyncTransport, pairing_accept, pairing_offer};
+
+    let server = "https://sync.example.test/astra";
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(scala_cloud(server)));
 
     let directory = TempDir::new();
     let sender = directory.store("sender.sqlite");
@@ -3762,4 +3853,137 @@ fn sync_server_info_and_existing_vault_link_enforce_binding_and_preserve_entries
     )
     .unwrap();
     assert_eq!(codes_at(&reopened), codes_before);
+}
+
+#[test]
+#[ignore = "run through the Scala Cloud PostgreSQL integration suite"]
+fn syncs_large_imports_through_scala_cloud() {
+    use astra_ffi::{
+        SyncRequest, SyncTransport, SyncTransportError, pairing_accept, pairing_offer,
+    };
+    use astra_otp::{MAX_TEXT_LEN, OtpUri};
+    use astra_vault::{Unlock, VaultStore};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let server = "https://sync.example.test/astra";
+    let send = scala_cloud(server);
+    let chunks_until_failure = Arc::new(AtomicUsize::new(usize::MAX));
+    let snapshot_reads = Arc::new(AtomicUsize::new(0));
+    let legacy_server = Arc::new(AtomicBool::new(false));
+    let (failure, snapshots, legacy) = (
+        chunks_until_failure.clone(),
+        snapshot_reads.clone(),
+        legacy_server.clone(),
+    );
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
+        if request.url.ends_with("/uploads") && legacy.load(Ordering::SeqCst) {
+            return Ok(astra_ffi::SyncResponse {
+                status: 404,
+                body: Vec::new(),
+            });
+        }
+        if request.url.contains("/uploads/")
+            && failure
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_err()
+        {
+            failure.store(usize::MAX, Ordering::SeqCst);
+            return Err(SyncTransportError::Failed);
+        }
+        if request.url.contains("/snapshot") {
+            snapshots.fetch_add(1, Ordering::SeqCst);
+        }
+        send(request)
+    }));
+
+    let directory = TempDir::new();
+    let sender = directory.store("sender.sqlite");
+    let receiver = directory.store("receiver.sqlite");
+    let protection = || NewProtection::Password {
+        password: SecretBytes::from(b"correct horse battery".to_vec()),
+        profile: PasswordProfile::Constrained,
+    };
+    create(&sender, protection());
+    let vault = sender.vaults().unwrap()[0].id.clone();
+    let import = |issuer: char| {
+        sender.lock();
+        let mut raw = VaultStore::unlock(
+            &directory.0.join("sender.sqlite"),
+            Unlock::Password(b"correct horse battery"),
+        )
+        .unwrap();
+        let issuer = issuer.to_string().repeat(MAX_TEXT_LEN);
+        let secret = "JBSWY3DPEHPK3PXP".repeat(12);
+        let entries = (0..3_000)
+            .map(|index| {
+                let account = format!("{index:04}{}", "a".repeat(MAX_TEXT_LEN - 4));
+                OtpUri::parse(&format!(
+                    "otpauth://totp/{issuer}:{account}?secret={secret}"
+                ))
+                .unwrap()
+            })
+            .collect();
+        let personal = raw.personal_vault();
+        raw.import_entries(personal, entries, None, &mut |_, _| {})
+            .unwrap();
+        drop(raw);
+        sender.unlock(password_credential()).unwrap();
+    };
+
+    import('i');
+    sender
+        .turn_on_sync(server.to_owned(), None, transport.clone())
+        .unwrap();
+
+    let offer = pairing_offer(server.to_owned()).unwrap();
+    let scan = sender.pairing_scan(offer.qr().unwrap()).unwrap();
+    let code = scan.verification_code();
+    sender
+        .pairing_confirm(scan, code.clone(), password_credential(), transport.clone())
+        .unwrap();
+    pairing_accept(
+        offer,
+        code,
+        transport.clone(),
+        receiver.clone(),
+        protection(),
+    )
+    .unwrap();
+    receiver.lock();
+    receiver.unlock(password_credential()).unwrap();
+    assert_eq!(receiver.entries(vault.clone()).unwrap().len(), 3_000);
+    receiver.sync_now(transport.clone()).unwrap();
+
+    import('j');
+    legacy_server.store(true, Ordering::SeqCst);
+    assert_eq!(
+        sender.sync_now(transport.clone()),
+        Err(AstraError::SyncUploadTooLarge)
+    );
+    legacy_server.store(false, Ordering::SeqCst);
+    chunks_until_failure.store(1, Ordering::SeqCst);
+    assert_eq!(
+        sender.sync_now(transport.clone()),
+        Err(AstraError::SyncTransport)
+    );
+    receiver.sync_now(transport.clone()).unwrap();
+    assert_eq!(receiver.entries(vault.clone()).unwrap().len(), 3_000);
+
+    sender.lock();
+    sender.unlock(password_credential()).unwrap();
+    sender.sync_now(transport.clone()).unwrap();
+    snapshot_reads.store(0, Ordering::SeqCst);
+    receiver.sync_now(transport.clone()).unwrap();
+    assert!(snapshot_reads.load(Ordering::SeqCst) > 1);
+    assert_eq!(receiver.entries(vault.clone()).unwrap().len(), 6_000);
+    receiver.lock();
+    receiver.unlock(password_credential()).unwrap();
+    assert_eq!(receiver.entries(vault).unwrap().len(), 6_000);
+    assert!(
+        sender.sync_status().unwrap().vaults[0]
+            .last_synced_ms
+            .is_some()
+    );
 }

@@ -1933,7 +1933,7 @@ function syncErrorText(error, server) {
     case "syncInvite": return "This server requires a valid invite token. Enter the token from your server operator and try again.";
     case "syncRecovery": return "Finish confirming your Recovery Key before turning on sync.";
     case "syncNotReady": return "This vault has an unfinished device update and can't start syncing yet.";
-    case "syncTooLarge": return "The sync request exceeded the server's size limit.";
+    case "syncTooLarge": return "Sync reached the server's size limit. Your codes still work on this device. Check for an Astra update, or ask your sync server's operator to update it.";
     case "syncUnsupported": return "This server isn't compatible with this version of Astra.";
     case "syncMoved": return "The server's vault history changed during the request. Try again.";
     case "syncIntegrity": return `Astra couldn't verify the sync data from ${server}.`;

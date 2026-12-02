@@ -75,6 +75,12 @@
       "type": "heads_response"
     },
     {
+      "cbor_hex": "a2617601677265636f72647380",
+      "error": "invalid_field",
+      "name": "upload_chunk_request: empty chunk",
+      "type": "upload_chunk_request"
+    },
+    {
       "cbor_hex": "a461760166636f6d6d697444a16163026675706c6f61645077777777777777777777777777777777677265636f72647381a3646974656d5011111111111111111111111111111111646c697665f46776657273696f6e01",
       "error": "invalid_field",
       "name": "commit_write_request: upload combined with inline records",
@@ -362,6 +368,63 @@
       },
       "name": "commit write response",
       "type": "commit_write_response"
+    },
+    {
+      "cbor_hex": "a361760167686973746f72798144a1616302677265636f72647382a5646974656d5011111111111111111111111111111111646c697665f56776657273696f6e0268656e76656c6f70655820eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee6b777261707065645f6b657950dddddddddddddddddddddddddddddddda3646974656d5022222222222222222222222222222222646c697665f46776657273696f6e03",
+      "fields": {
+        "history_hex": [
+          "a1616302"
+        ],
+        "records": [
+          {
+            "envelope_hex": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "item_hex": "11111111111111111111111111111111",
+            "live": true,
+            "version": 2,
+            "wrapped_key_hex": "dddddddddddddddddddddddddddddddd"
+          },
+          {
+            "item_hex": "22222222222222222222222222222222",
+            "live": false,
+            "version": 3
+          }
+        ],
+        "v": 1
+      },
+      "name": "upload chunk request (history and records)",
+      "type": "upload_chunk_request"
+    },
+    {
+      "cbor_hex": "a2617601677265636f72647382a5646974656d5011111111111111111111111111111111646c697665f56776657273696f6e0268656e76656c6f70655820eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee6b777261707065645f6b657950dddddddddddddddddddddddddddddddda3646974656d5022222222222222222222222222222222646c697665f46776657273696f6e03",
+      "fields": {
+        "records": [
+          {
+            "envelope_hex": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "item_hex": "11111111111111111111111111111111",
+            "live": true,
+            "version": 2,
+            "wrapped_key_hex": "dddddddddddddddddddddddddddddddd"
+          },
+          {
+            "item_hex": "22222222222222222222222222222222",
+            "live": false,
+            "version": 3
+          }
+        ],
+        "v": 1
+      },
+      "name": "upload chunk request (records only)",
+      "type": "upload_chunk_request"
+    },
+    {
+      "cbor_hex": "a361760162696450777777777777777777777777777777776a657870697265735f61741b0000018bd01c5680",
+      "fields": {
+        "expires_at": 1700003600000,
+        "id_hex": "77777777777777777777777777777777",
+        "v": 1
+      },
+      "name": "upload create response",
+      "type": "upload_create_response"
     },
     {
       "cbor_hex": "a561760166636f6d6d697444a161630267726563656970745901a0a2637369675840d6ca50f6ede136bb6a86edd5b311d69161ac79c23c0cfa1710b7c57aff1eb7465b5d681cbaabcb4f4d9f784de433389525a7cbe246d0830a15d36c35f325030864626f6479590151a7636a7469507c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c6474696d651b0000018bcfe5680066646576696365504444444444444444444444444444444466736572766572781b68747470733a2f2f73796e632e7363616c612e67672f6173747261667661756c747382a46373657104646861736858209191919191919191919191919191919191919191919191919191919191919191657661756c7450a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a067636f756e74657202a46373657101646861736858209292929292929292929292929292929292929292929292929292929292929292657661756c7450a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a367636f756e74657207676163636f756e74500a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a687265676973747279a2637365710d646861736858209393939393939393939393939393939393939393939393939393939393939393677265636f72647382a5646974656d5011111111111111111111111111111111646c697665f56776657273696f6e0268656e76656c6f70655820eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee6b777261707065645f6b657950dddddddddddddddddddddddddddddddda3646974656d5022222222222222222222222222222222646c697665f46776657273696f6e03696e6578745f706167656a637572736f722d303031",

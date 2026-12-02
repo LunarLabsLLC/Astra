@@ -843,7 +843,12 @@ def rebuild_api_message(kind, fields):
         if "read_secret_hash_hex" in fields:
             obj["read_secret_hash"] = unhex(fields["read_secret_hash_hex"])
         return encode(obj)
-    if kind == "mailbox_create_response":
+    if kind == "upload_chunk_request":
+        obj = {"v": fields["v"], "records": rebuild_wire_records(fields["records"])}
+        if "history_hex" in fields:
+            obj["history"] = [unhex(item) for item in fields["history_hex"]]
+        return encode(obj)
+    if kind in ("mailbox_create_response", "upload_create_response"):
         obj = {"v": fields["v"], "id": unhex(fields["id_hex"])}
         if "expires_at" in fields:
             obj["expires_at"] = fields["expires_at"]

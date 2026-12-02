@@ -35,7 +35,7 @@ struct SyncView: View {
                 if model.syncUploadLimited && !model.syncStopped {
                     InfoBox(
                         title: "Sync reached a size limit",
-                        text: "Your codes still work on this iPhone. Keep your original authenticator or its export in a safe place. Keep your saved Recovery Key for this vault. Check for an Astra update before trying sync again."
+                        text: "Your codes still work on this iPhone. Keep your original authenticator or its export in a safe place. Keep your saved Recovery Key for this vault. Check for an Astra update before trying sync again. If sync still stops here, ask your sync server’s operator to update it."
                     )
                     Button("Back to codes") { model.selectedTab = .codes }
                         .astraButton(.secondary)

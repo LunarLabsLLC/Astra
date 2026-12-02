@@ -12,9 +12,9 @@ use astra_sync::{
     PairingPayload, PairingQr, RECOVERY_PROOF_LABEL, REQUEST_PROOF_LABEL, ReceiptVault,
     RecoveryProof, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse, RequestProof,
     SealedPairingPayload, ServerInfo, ServerLimits, ServerReceipt, SignupMode,
-    SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultHead, VaultPin,
-    WIRE_VERSION, WireRecord, WireRecordState, cbor, pairing_aad, pairing_transcript_hash,
-    pairing_verification_code,
+    SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, UploadChunkRequest,
+    UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION, WireRecord, WireRecordState, cbor,
+    pairing_aad, pairing_transcript_hash, pairing_verification_code,
 };
 use astra_vault::{AccountId, DeviceId, ID_LEN, ItemId, VaultId};
 use data_encoding::BASE64URL_NOPAD;
@@ -1286,6 +1286,12 @@ struct RawCommitWrite {
 }
 
 #[derive(Serialize)]
+struct RawUploadChunk {
+    v: u64,
+    records: Vec<RawWireRecord>,
+}
+
+#[derive(Serialize)]
 struct RawSnapshotPage {
     v: u64,
     commit: ByteBuf,
@@ -1449,6 +1455,18 @@ fn render_api() -> Value {
     };
     let commit_write_resp = CommitWriteResponse {
         receipt: receipt_bytes.clone(),
+    };
+    let upload_chunk = UploadChunkRequest {
+        history: vec![commit_bytes.clone()],
+        records: records.clone(),
+    };
+    let upload_chunk_records = UploadChunkRequest {
+        history: Vec::new(),
+        records: records.clone(),
+    };
+    let upload_create_resp = UploadCreateResponse {
+        id: [0x77; ID_LEN],
+        expires_at: Some(1_700_003_600_000),
     };
     let snapshot_page = SnapshotPageResponse {
         commit: commit_bytes.clone(),
@@ -1658,6 +1676,35 @@ fn render_api() -> Value {
                 "receipt_hex": &receipt_hex,
             },
             "cbor_hex": hex::encode(commit_write_resp.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "upload chunk request (history and records)",
+            "type": "upload_chunk_request",
+            "fields": {
+                "v": 1,
+                "history_hex": [&commit_hex],
+                "records": wire_records_json(),
+            },
+            "cbor_hex": hex::encode(upload_chunk.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "upload chunk request (records only)",
+            "type": "upload_chunk_request",
+            "fields": {
+                "v": 1,
+                "records": wire_records_json(),
+            },
+            "cbor_hex": hex::encode(upload_chunk_records.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "upload create response",
+            "type": "upload_create_response",
+            "fields": {
+                "v": 1,
+                "id_hex": hex::encode([0x77u8; ID_LEN]),
+                "expires_at": 1_700_003_600_000u64,
+            },
+            "cbor_hex": hex::encode(upload_create_resp.to_cbor()),
         }),
         json!({
             "name": "snapshot page response (with next_page)",
@@ -1963,6 +2010,15 @@ fn render_api() -> Value {
             "invalid_field",
         ),
         fail(
+            "upload_chunk_request: empty chunk",
+            "upload_chunk_request",
+            cbor::encode(&RawUploadChunk {
+                v: 1,
+                records: Vec::new(),
+            }),
+            "invalid_field",
+        ),
+        fail(
             "commit_write_request: upload combined with inline records",
             "commit_write_request",
             cbor::encode(&RawCommitWrite {
@@ -2160,6 +2216,8 @@ fn decode_api_message(kind: &str, bytes: &[u8]) -> Result<Vec<u8>, SyncError> {
         "snapshot_page_response" => SnapshotPageResponse::from_cbor(bytes)?.to_cbor(),
         "mailbox_create_request" => MailboxCreateRequest::from_cbor(bytes)?.to_cbor(),
         "mailbox_create_response" => Ok(MailboxCreateResponse::from_cbor(bytes)?.to_cbor()),
+        "upload_chunk_request" => UploadChunkRequest::from_cbor(bytes)?.to_cbor(),
+        "upload_create_response" => Ok(UploadCreateResponse::from_cbor(bytes)?.to_cbor()),
         "mailbox_read_response" => MailboxReadResponse::from_cbor(bytes)?.to_cbor(),
         "sync_error_body" => SyncErrorBody::from_cbor(bytes)?.to_cbor(),
         other => panic!("unknown message type: {other}"),
