@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum AddRoute: Identifiable {
-    case menu, scan, manual, review(String)
+    case menu, scan, manual, review(String), importFlow
 
     var id: String {
         switch self {
@@ -9,6 +9,7 @@ enum AddRoute: Identifiable {
         case .scan: "scan"
         case .manual: "manual"
         case .review: "review"
+        case .importFlow: "import"
         }
     }
 }

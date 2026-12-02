@@ -1,11 +1,17 @@
 import SwiftUI
 
+private enum SettingsRoute: Hashable {
+    case importAccounts
+}
+
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
+    @State private var path = NavigationPath()
+    @State private var scanningFromImport = false
 
     var body: some View {
         let data = VaultData.load(model.store)
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
                 VStack(spacing: Space.s4) {
                     Card {
@@ -17,6 +23,12 @@ struct SettingsView: View {
                             ListRow(systemImage: "trash", title: "Trash", detail: data.trash.isEmpty ? nil : "\(data.trash.count)")
                         }
                         .accessibilityIdentifier("settings-trash")
+                    }
+                    Card {
+                        NavigationLink(value: SettingsRoute.importAccounts) {
+                            ListRow(systemImage: "square.and.arrow.down", title: "Import accounts", detail: "From Proton, Bitwarden or Authy")
+                        }
+                        .accessibilityIdentifier("settings-import")
                     }
                     Card {
                         NavigationLink { SecurityView() } label: {
@@ -41,6 +53,24 @@ struct SettingsView: View {
             }
             .background(Palette.canvas.ignoresSafeArea())
             .navigationTitle("Settings")
+            .navigationDestination(for: SettingsRoute.self) { route in
+                switch route {
+                case .importAccounts:
+                    ImportSourceView(
+                        vaultId: nil,
+                        inSheet: false,
+                        onScanQR: { scanningFromImport = true },
+                        onClose: { path = NavigationPath() },
+                        onFinishToCodes: {
+                            path = NavigationPath()
+                            model.selectedTab = .codes
+                        }
+                    )
+                }
+            }
+        }
+        .sheet(isPresented: $scanningFromImport) {
+            AddFlow(route: .scan, vaultId: nil)
         }
     }
 }

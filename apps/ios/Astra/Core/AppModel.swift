@@ -41,6 +41,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var syncError: String?
     @Published private(set) var syncStopped = false
     @Published private(set) var scalaCloudLinked: Bool?
+    enum Tab: Hashable {
+        case codes, settings
+    }
+
+    @Published var selectedTab: Tab = .codes
     @Published var setNewPasswordAfterRecovery = false
     @Published var lockDelay: Int {
         didSet { UserDefaults.standard.set(lockDelay, forKey: "lockDelay") }
