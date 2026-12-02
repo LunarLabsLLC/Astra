@@ -870,6 +870,9 @@ impl Pull<'_> {
             return Err(SyncError::InvalidField);
         }
         let paged = self.paged.as_mut().ok_or(SyncError::StaleResponse)?;
+        if first && paged.commits.last() != Some(&response.commit) {
+            return Err(SyncError::HeadAdvanced);
+        }
         if paged.records.len() + response.records.len() > MAX_RECORDS_PER_VAULT {
             return Err(SyncError::TooLarge);
         }
