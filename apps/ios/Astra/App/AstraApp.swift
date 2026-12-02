@@ -161,3 +161,4 @@ struct ActivityTracker: UIViewRepresentable {
         }
     }
 }
+
