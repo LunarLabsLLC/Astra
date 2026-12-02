@@ -274,4 +274,24 @@ final class ImportFlowTests: XCTestCase {
         XCTAssertFalse(plan.hasImportable)
         XCTAssertTrue(plan.allAlreadyInAstra)
     }
+
+    func testDroppingTheSourceAfterAnImportKeepsTheReviewOnScreen() throws {
+        let (store, personal) = try newStore()
+        let protonAuth = """
+        {"version":1,"entries":[{"id":"1","content":{"uri":"otpauth://totp/Example:mira?secret=JBSWY3DPEHPK3PXP&issuer=Example","entry_type":"Totp","name":"Example"}}]}
+        """
+        let preview = try store.previewImport(vaultId: personal.id, file: Data(protonAuth.utf8), password: nil)
+        var routed: ParsedImportSession? = ParsedImportSession(
+            preview: preview,
+            fileName: "export.json",
+            fileData: Data(protonAuth.utf8),
+            passwordData: Data("secret".utf8)
+        )
+        _ = try store.applyImport(ticket: preview.ticket, selected: [0], folderId: nil, progress: nil)
+        routed?.dropSource()
+        let kept = try XCTUnwrap(routed)
+        XCTAssertTrue(kept.fileData.isEmpty)
+        XCTAssertNil(kept.passwordData)
+        XCTAssertEqual(kept.preview.ticket, preview.ticket)
+    }
 }

@@ -451,3 +451,15 @@ enum ImportFileReader {
         return try (readResult ?? .failure(AstraError.InvalidData)).get()
     }
 }
+
+struct ParsedImportSession {
+    var preview: ImportPreview
+    var fileName: String
+    var fileData: Data
+    var passwordData: Data?
+
+    mutating func dropSource() {
+        fileData = Data()
+        passwordData = nil
+    }
+}

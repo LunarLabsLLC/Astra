@@ -47,13 +47,6 @@ struct ImportSourceView: View {
     }
 }
 
-private struct ParsedImportSession {
-    var preview: ImportPreview
-    var fileName: String
-    var fileData: Data
-    var passwordData: Data?
-}
-
 private struct ImportResultPayload {
     let app: ImportApp
     let fileName: String
@@ -149,7 +142,7 @@ private struct ImportAppView: View {
                     app: app,
                     initialSession: session,
                     defaultVaultId: vaultId,
-                    onClearSource: { clearSensitiveState() },
+                    onClearSource: { self.session?.dropSource() },
                     onFinishToCodes: onFinishToCodes
                 )
             }
@@ -659,8 +652,7 @@ private struct ImportReviewView: View {
                     try store.applyImport(ticket: ticket, selected: ordered, folderId: folderId, progress: nil)
                 }.value
                 model.wrote()
-                session.fileData = Data()
-                session.passwordData = nil
+                session.dropSource()
                 onClearSource()
                 committing = false
                 result = ImportResultPayload(
@@ -682,8 +674,7 @@ private struct ImportReviewView: View {
 
     private func finishWithoutAdding(plan: ImportReviewPlan, data: VaultData) {
         let vaultName = vault?.name ?? data.vault(session.preview.vaultId)?.name ?? ""
-        session.fileData = Data()
-        session.passwordData = nil
+        session.dropSource()
         onClearSource()
         result = ImportResultPayload(
             app: app,
