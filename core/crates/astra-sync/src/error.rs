@@ -5,6 +5,8 @@ use astra_vault::{CounterDrift, VaultError};
 pub enum SyncError {
     #[error("the data exceeds the size limit")]
     TooLarge,
+    #[error("the vault upload exceeds the inline sync limit")]
+    UploadTooLarge,
     #[error("the data is not valid CBOR or misses a field")]
     Malformed,
     #[error("the data is not in deterministic CBOR encoding")]

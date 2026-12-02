@@ -70,6 +70,8 @@ pub enum AstraError {
     RotationRequired,
     #[error("the sync transport failed")]
     SyncTransport,
+    #[error("the vault upload exceeds the inline sync limit")]
+    SyncUploadTooLarge,
     #[error("the sync server returned HTTP {status}")]
     SyncHttp { status: u16 },
     #[error("the sync response failed an integrity check")]
@@ -225,6 +227,7 @@ impl From<RecoveryKeyError> for AstraError {
 impl From<SyncError> for AstraError {
     fn from(error: SyncError) -> Self {
         match error {
+            SyncError::UploadTooLarge => Self::SyncUploadTooLarge,
             SyncError::TooLarge | SyncError::Malformed | SyncError::NonCanonical => {
                 Self::InvalidData
             }

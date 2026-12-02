@@ -16,11 +16,19 @@ enum SyncMessages {
         return nil
     }
 
+    static func isUploadLimit(_ error: AstraError) -> Bool {
+        switch error {
+        case .SyncUploadTooLarge, .SyncHttp(status: 413): true
+        default: false
+        }
+    }
+
     static func failure(_ error: AstraError, server: String) -> String {
         switch error {
         case .SyncTransport: "Astra couldn’t reach \(host(server)). Check your connection and try again."
         case .SyncHttp(status: 429): "Too many requests. Wait a few minutes and try again."
-        case .SyncHttp(status: 413): "The server could not accept the amount of data Astra sent."
+        case .SyncUploadTooLarge, .SyncHttp(status: 413):
+            "Sync reached a size limit. Your codes still work on this iPhone."
         case .SyncHeadMoved: "The sync data changed while Astra was checking it. Try again."
         case .Unsupported: "This server isn’t compatible with this version of Astra."
         case .PairingIncomplete: "Astra couldn’t finish sending the pairing data. The new device may already have been added."

@@ -38,7 +38,15 @@ final class AppModel: ObservableObject {
     @Published private(set) var syncReady = false
     @Published private(set) var syncBusy = false
     @Published private(set) var syncOffline = false
-    @Published private(set) var syncError: String?
+    @Published private var syncFailure: (error: AstraError, server: String)?
+
+    var syncError: String? {
+        syncFailure.map { SyncMessages.failure($0.error, server: $0.server) }
+    }
+
+    var syncUploadLimited: Bool {
+        syncFailure.map { SyncMessages.isUploadLimit($0.error) } ?? false
+    }
     @Published private(set) var syncStopped = false
     @Published private(set) var scalaCloudLinked: Bool?
     enum Tab: Hashable {
@@ -489,7 +497,7 @@ final class AppModel: ObservableObject {
         syncQueued = false
         syncStatus = nil
         syncReady = false
-        syncError = nil
+        syncFailure = nil
         scalaCloudLinked = nil
         shownCounterCodes = [:]
         recoveryCredential = nil
@@ -705,7 +713,7 @@ final class AppModel: ObservableObject {
         let session = sessionGeneration
         let store = store
         syncBusy = true
-        if reportStatus { syncError = nil }
+        if reportStatus { syncFailure = nil }
         defer {
             syncBusy = false
             let queued = syncQueued
@@ -731,7 +739,7 @@ final class AppModel: ObservableObject {
                     if session == sessionGeneration { lock() }
                 default:
                     if reportStatus && phase == .open && session == sessionGeneration {
-                        syncError = SyncMessages.failure(failure, server: server)
+                        syncFailure = (failure, server)
                     }
                 }
             }

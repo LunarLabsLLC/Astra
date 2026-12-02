@@ -1115,13 +1115,17 @@ fn inline_commit_request_accepts_its_byte_limit_and_rejects_the_next_byte() {
     };
     let base_len = request.to_cbor().unwrap().len();
     request.commit.resize(
-        request.commit.len() + MAX_COMMIT_REQUEST_LEN - base_len,
+        request.commit.len() + MAX_COMMIT_REQUEST_LEN - base_len - 1,
         0xab,
     );
+    let below = request.to_cbor().unwrap();
+    assert_eq!(below.len(), MAX_COMMIT_REQUEST_LEN - 1);
+    assert_eq!(CommitWriteRequest::from_cbor(&below).unwrap(), request);
+    request.history[0].push(0xbc);
     let bytes = request.to_cbor().unwrap();
     assert_eq!(bytes.len(), MAX_COMMIT_REQUEST_LEN);
     assert_eq!(CommitWriteRequest::from_cbor(&bytes).unwrap(), request);
-    request.commit.push(0xab);
+    request.history[0].push(0xbc);
     assert_eq!(request.to_cbor(), Err(SyncError::TooLarge));
     let mut oversized = bytes;
     oversized.push(0);
