@@ -32,6 +32,15 @@ struct SyncView: View {
                 if model.syncStopped {
                     SyncSecurityBanner()
                 }
+                if model.syncUploadLimited && !model.syncStopped {
+                    InfoBox(
+                        title: "Sync reached a size limit",
+                        text: "Your codes still work on this iPhone. Keep your original authenticator or its export in a safe place. Keep your saved Recovery Key for this vault. Check for an Astra update before trying sync again."
+                    )
+                    Button("Back to codes") { model.selectedTab = .codes }
+                        .astraButton(.secondary)
+                        .accessibilityIdentifier("sync-upload-limit-codes")
+                }
                 if registered {
                     status
                 } else {
@@ -170,7 +179,7 @@ struct SyncView: View {
             Card {
                 if !model.syncStopped {
                     ListRow(systemImage: model.syncOffline ? "icloud.slash" : "arrow.triangle.2.circlepath",
-                            title: model.syncSummary, detail: model.syncError ?? (model.syncOffline ? "Your codes still work offline." : nil),
+                            title: model.syncSummary, detail: (model.syncUploadLimited ? nil : model.syncError) ?? (model.syncOffline ? "Your codes still work offline." : nil),
                             chevron: false, verticalPadding: Space.s3)
                 }
                 if !model.syncReady && !model.syncBusy && !model.syncStopped {
@@ -281,6 +290,8 @@ struct SyncView: View {
             do {
                 try await model.connectScalaCloud()
                 model.show(linking ? "Linked to Scala Cloud." : "Sync is on.")
+            } catch let error as AstraError where SyncMessages.isUploadLimit(error) {
+                return
             } catch {
                 cloudError = SyncMessages.scalaCloudFailure(error, server: server)
             }
@@ -305,6 +316,8 @@ struct SyncView: View {
                 setupError = token == nil
                     ? "This server requires an invite token from its operator."
                     : "The server refused registration. Check your invite token or ask the server operator for a new one."
+            } catch let error as AstraError where SyncMessages.isUploadLimit(error) {
+                return
             } catch {
                 let detail = (error as? AstraError).map { SyncMessages.failure($0, server: server) }
                 setupError = ["Astra couldn’t finish setting up sync.", detail].compactMap { $0 }.joined(separator: " ")

@@ -700,7 +700,9 @@ fn sync_error(error: AstraError) -> UiError {
     match error {
         AstraError::SyncTransport => UiError::SyncOffline,
         AstraError::SyncHttp { status: 429 } => UiError::SyncRateLimited,
-        AstraError::SyncHttp { status: 413 } => UiError::SyncTooLarge,
+        AstraError::SyncUploadTooLarge | AstraError::SyncHttp { status: 413 } => {
+            UiError::SyncTooLarge
+        }
         AstraError::SyncHttp {
             status: 408 | 500..=599,
         } => UiError::SyncOffline,

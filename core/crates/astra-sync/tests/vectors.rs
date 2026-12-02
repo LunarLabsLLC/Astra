@@ -56,6 +56,7 @@ fn unhex_array<const N: usize>(value: &Value) -> [u8; N] {
 fn error_name(error: SyncError) -> &'static str {
     match error {
         SyncError::TooLarge => "too_large",
+        SyncError::UploadTooLarge => "upload-too-large",
         SyncError::Malformed => "malformed",
         SyncError::NonCanonical => "non_canonical",
         SyncError::UnsupportedVersion => "unsupported_version",

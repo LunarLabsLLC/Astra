@@ -272,7 +272,11 @@ impl Client {
             records,
             upload: None,
         }
-        .to_cbor()?;
+        .to_cbor()
+        .map_err(|error| match error {
+            SyncError::TooLarge => SyncError::UploadTooLarge,
+            error => error,
+        })?;
         let request = self.request(
             Some(signer),
             Operation::WriteVault(vault),

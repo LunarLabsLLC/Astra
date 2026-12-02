@@ -3,7 +3,17 @@ import XCTest
 
 final class PresentationTests: XCTestCase {
     private func entry(issuer: String? = "GitHub", label: String = "mira-okafor", custom: String? = nil, folder: String? = nil) -> EntryView {
-        EntryView(id: "e1", vaultId: "v1", vaultName: "Personal", issuer: issuer, label: label, customName: custom, folderId: folder, favourite: false, kind: .totp(periodSeconds: 30), digits: 6)
+        EntryView(id: "e1", vaultId: "v1", vaultName: "Personal", issuer: issuer, label: label, customName: custom, domains: [], folderId: folder, favourite: false, kind: .totp(periodSeconds: 30), digits: 6)
+    }
+
+    func testSyncUploadLimitsHaveLocalRecoveryCopy() {
+        for error in [AstraError.SyncUploadTooLarge, .SyncHttp(status: 413)] {
+            XCTAssertTrue(SyncMessages.isUploadLimit(error))
+            XCTAssertTrue(SyncMessages.failure(error, server: SyncMessages.defaultServer).contains("Your codes still work"))
+        }
+        XCTAssertFalse(SyncMessages.isUploadLimit(.InvalidData))
+        XCTAssertFalse(SyncMessages.isUploadLimit(.SyncIntegrity))
+        XCTAssertFalse(SyncMessages.isUploadLimit(.SyncHttp(status: 429)))
     }
 
     func testTitleIsTheCustomNameThenTheServiceThenTheAccount() {

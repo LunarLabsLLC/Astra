@@ -79,8 +79,36 @@ final class AstraUITests: XCTestCase {
         XCTAssertTrue(row.label.contains("seconds left"))
         XCTAssertNotNil(row.label.range(of: #"Code \d \d \d, \d \d \d"#, options: .regularExpression))
 
-        row.tap()
+        let quickCopy = app.buttons["quick-copy-GitHub"]
+        XCTAssertEqual(quickCopy.label, "Copy code")
+        quickCopy.tap()
         XCTAssertTrue(app.staticTexts["Copied. Astra clears it after 30 seconds and keeps it off your other devices."].waitForExistence(timeout: 3))
+        XCTAssertTrue(row.isHittable)
+
+        row.tap()
+        XCTAssertTrue(app.buttons["copy-code"].waitForExistence(timeout: 5))
+        let addWebsite = app.buttons["Add website"]
+        if !addWebsite.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(app.staticTexts["No websites added"].exists)
+        addWebsite.tap()
+        type("bad/path", into: "Hostname")
+        app.buttons["Save"].tap()
+        let validation = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Enter a hostname like login.example.com.")).firstMatch
+        XCTAssertTrue(validation.waitForExistence(timeout: 5))
+        let hostname = app.textFields["Hostname"]
+        hostname.tap()
+        hostname.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "bad/path".count))
+        hostname.typeText("LOGIN.Example.com.")
+        app.buttons["Save"].tap()
+        let added = app.buttons["login.example.com"]
+        XCTAssertTrue(added.waitForExistence(timeout: 5))
+        added.tap()
+        XCTAssertEqual(hostname.value as? String, "login.example.com")
+        hostname.tap()
+        hostname.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "login.example.com".count))
+        hostname.typeText("auth.example.com")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.buttons["auth.example.com"].waitForExistence(timeout: 5))
 
         XCUIDevice.shared.press(.home)
         app.activate()
@@ -88,7 +116,14 @@ final class AstraUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["code-row-GitHub"].exists)
 
         unlockWithFace()
-        XCTAssertTrue(app.descendants(matching: .any)["code-row-GitHub"].waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(app.buttons["copy-code"].waitForExistence(timeout: 5))
+        let saved = app.buttons["auth.example.com"]
+        if !saved.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        saved.tap()
+        app.buttons["Remove website"].tap()
+        XCTAssertTrue(app.staticTexts["No websites added"].waitForExistence(timeout: 5))
     }
 
     func testSyncSetupRequiresInviteAndHTTPS() {
@@ -199,7 +234,7 @@ final class AstraUITests: XCTestCase {
         app.buttons["first-account"].tap()
         XCTAssertTrue(app.navigationBars["Codes"].waitForExistence(timeout: 5))
         tour.shot("07-codes")
-        app.descendants(matching: .any)["code-row-GitHub"].firstMatch.tap()
+        app.buttons["quick-copy-GitHub"].firstMatch.tap()
         tour.shot("08-copied")
         type("git", into: "search")
         tour.shot("09-search")
@@ -213,7 +248,7 @@ final class AstraUITests: XCTestCase {
         app.buttons["Move to a folder or vault"].tap()
         tour.shot("12-move")
         app.buttons["Cancel"].tap()
-        app.descendants(matching: .any)["code-row-GitHub"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap()
+        app.buttons["code-row-GitHub"].firstMatch.tap()
         tour.shot("13-account")
         app.buttons["Edit name and account"].tap()
         tour.shot("14-edit")

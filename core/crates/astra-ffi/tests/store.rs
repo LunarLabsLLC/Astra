@@ -372,6 +372,118 @@ fn keystore_failures_keep_their_reason() {
 }
 
 #[test]
+fn website_edits_preserve_entry_fields_and_survive_reopen() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    use astra_vault::{EntryEdit, Unlock, VaultStore};
+
+    let password = b"correct horse battery";
+    let credential = || Credential::Password {
+        password: password.to_vec().into(),
+    };
+    create(
+        &store,
+        NewProtection::Password {
+            password: password.to_vec().into(),
+            profile: PasswordProfile::Constrained,
+        },
+    );
+    let vault = store.vaults().unwrap()[0].id.clone();
+    let entry = added(
+        store
+            .add_from_uri(vault.clone(), uri("GitHub", "luna"), false)
+            .unwrap(),
+    );
+    store
+        .set_favourite(vault.clone(), entry.clone(), true)
+        .unwrap();
+    let original = store.entries(vault.clone()).unwrap().remove(0);
+    assert!(original.domains.is_empty());
+    store.lock();
+
+    let legacy = ["Existing.Example.net.", "https://legacy.example.org/login"];
+    let path = directory.0.join("vault.sqlite");
+    let mut raw = VaultStore::unlock(&path, Unlock::Password(password)).unwrap();
+    let raw_vault = raw.vaults()[0].0;
+    let raw_entry = raw.entries(raw_vault).unwrap()[0].0;
+    raw.edit_entry(
+        raw_vault,
+        raw_entry,
+        EntryEdit::Domains(legacy.map(str::to_owned).to_vec()),
+    )
+    .unwrap();
+    raw.edit_entry(
+        raw_vault,
+        raw_entry,
+        EntryEdit::Tags(vec!["work".to_owned()]),
+    )
+    .unwrap();
+    raw.edit_entry(
+        raw_vault,
+        raw_entry,
+        EntryEdit::Icon(Some("existing-icon".to_owned())),
+    )
+    .unwrap();
+    drop(raw);
+    store.unlock(credential()).unwrap();
+    assert_eq!(store.entries(vault.clone()).unwrap()[0].domains, legacy);
+
+    let edit = |previous: Option<&str>, hostname: Option<&str>| {
+        store.edit_entry(
+            vault.clone(),
+            entry.clone(),
+            EntryChange::Website {
+                previous: previous.map(str::to_owned),
+                hostname: hostname.map(str::to_owned),
+            },
+        )
+    };
+    edit(None, Some("  LOGIN.Example.com.  ")).unwrap();
+    edit(None, Some("example.org")).unwrap();
+    assert_eq!(
+        edit(None, Some("existing.example.net")),
+        Err(AstraError::DuplicateWebsite)
+    );
+    assert_eq!(
+        edit(None, Some("Login.EXAMPLE.COM")),
+        Err(AstraError::DuplicateWebsite)
+    );
+    for invalid in [
+        "",
+        "https://example.com",
+        "user@example.com",
+        "example.com:443",
+        "example.com/path",
+        "*.example.com",
+        "example..com",
+        "-example.com",
+        "127.0.0.1",
+        "127.0.0.0x1",
+        "example.com..",
+    ] {
+        assert_eq!(edit(None, Some(invalid)), Err(AstraError::InvalidWebsite));
+    }
+    edit(Some("login.example.com"), Some("auth.example.com")).unwrap();
+    edit(Some("example.org"), None).unwrap();
+    store.lock();
+
+    let reopened = directory.store("vault.sqlite");
+    reopened.unlock(credential()).unwrap();
+    let mut saved = reopened.entries(vault).unwrap().remove(0);
+    assert_eq!(
+        std::mem::take(&mut saved.domains),
+        [legacy[0], legacy[1], "auth.example.com"]
+    );
+    assert_eq!(saved, original);
+    reopened.lock();
+
+    let raw = VaultStore::unlock(&path, Unlock::Password(password)).unwrap();
+    let saved = raw.entry(raw_vault, raw_entry).unwrap();
+    assert_eq!(saved.tags(), ["work"]);
+    assert_eq!(saved.icon(), Some("existing-icon"));
+}
+
+#[test]
 fn display_models_and_codes_never_carry_the_seed() {
     let directory = TempDir::new();
     let store = directory.store("vault.sqlite");
@@ -2672,7 +2784,138 @@ fn sync_verification_failures_map_to_sync_integrity_and_keep_wrong_credential_di
 }
 
 #[test]
-fn pairing_confirm_preserves_scan_after_wrong_credential() {
+fn oversized_sync_uploads_keep_atomic_imports_and_receipts_after_reopen() {
+    use astra_crypto::{Argon2Profile, SigningKey};
+    use astra_otp::{MAX_TEXT_LEN, OtpUri};
+    use astra_sync::{
+        AccountCreateResponse, Client, CommitWriteRequest, CommitWriteResponse, PushOutcome,
+        RequestProof, RequestStamp, ServerReceipt, SyncError,
+    };
+    use astra_vault::{Protection, ReceiptVault, Unlock, VaultStore};
+
+    let dir = TempDir::new();
+    let password = b"correct horse battery";
+    let server = SigningKey::generate().unwrap();
+    let stamp = |id| RequestStamp {
+        now_secs: 100,
+        jti: [id; 16],
+    };
+
+    for first_upload in [true, false] {
+        let path = dir.0.join(format!("oversized-{first_upload}.sqlite"));
+        let mut store = VaultStore::create(
+            &path,
+            Protection::Password(password, Argon2Profile::Constrained),
+        )
+        .unwrap();
+        let recovery_key = store.create_recovery_key().unwrap();
+        store.mark_recovery_key_displayed().unwrap();
+        let vault = store.personal_vault();
+        store.create_folder(vault, "Local", None).unwrap();
+        let mut client =
+            Client::turn_on_sync(&mut store, SYNC_SERVER, server.verifying_key()).unwrap();
+        let receipt = |client: &Client, jti, vaults| {
+            ServerReceipt::sign(
+                &server,
+                SYNC_SERVER,
+                client.state().account(),
+                client.state().device(),
+                jti,
+                100_000,
+                client.state().registry_head(),
+                vaults,
+            )
+            .unwrap()
+            .to_cbor()
+        };
+        let register = client.register(None, stamp(1)).unwrap();
+        let registration = AccountCreateResponse {
+            receipt: receipt(&client, [1; 16], Vec::new()),
+        };
+        client
+            .accept_registration(&mut store, &register, &registration.to_cbor().unwrap())
+            .unwrap();
+
+        let push = client
+            .push_vault(
+                &store.sync_signer().unwrap(),
+                &store.sync_state().unwrap(),
+                vault,
+                stamp(2),
+            )
+            .unwrap();
+        let inline = CommitWriteRequest::from_cbor(push.request().body()).unwrap();
+        assert!(!inline.history.is_empty());
+        assert_eq!(inline.records.len(), 1);
+        if !first_upload {
+            let (seq, hash, counter) = client.state().vault_head(vault).unwrap();
+            let proof = RequestProof::from_header(push.request().proof().unwrap()).unwrap();
+            let response = CommitWriteResponse {
+                receipt: receipt(
+                    &client,
+                    *proof.jti(),
+                    vec![ReceiptVault {
+                        vault,
+                        seq,
+                        hash,
+                        counter,
+                    }],
+                ),
+            };
+            assert_eq!(
+                client.accept_push(&mut store, push, 201, &response.to_cbor().unwrap()),
+                Ok(PushOutcome::Accepted)
+            );
+        }
+
+        let before = store.sync_state().unwrap().vault_head(vault).unwrap();
+        let last_synced = client.last_synced(vault);
+        let issuer = "i".repeat(MAX_TEXT_LEN);
+        let secret = "JBSWY3DPEHPK3PXP".repeat(12);
+        let entries = (0..3_000)
+            .map(|index| {
+                let account = format!("{index:04}{}", "a".repeat(MAX_TEXT_LEN - 4));
+                OtpUri::parse(&format!(
+                    "otpauth://totp/{issuer}:{account}?secret={secret}"
+                ))
+                .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            store
+                .import_entries(vault, entries, None, &mut |_, _| {})
+                .unwrap()
+                .len(),
+            3_000
+        );
+        let local_head = store.sync_state().unwrap().vault_head(vault).unwrap();
+        assert_eq!(local_head.0, before.0 + 1);
+
+        for attempt in 3..=5 {
+            if attempt == 5 {
+                drop(store);
+                store = VaultStore::unlock(&path, Unlock::Password(password)).unwrap();
+                client = Client::open(&store).unwrap();
+            }
+            let state = store.sync_state().unwrap();
+            let error = client
+                .push_vault(&store.sync_signer().unwrap(), &state, vault, stamp(attempt))
+                .err()
+                .unwrap();
+            assert_eq!(error, SyncError::UploadTooLarge);
+            assert_eq!(AstraError::from(error), AstraError::SyncUploadTooLarge);
+            assert_eq!(state.vault_head(vault), Some(local_head));
+            assert_eq!(client.last_synced(vault), last_synced);
+            assert_eq!(store.entries(vault).unwrap().len(), 3_000);
+        }
+        drop(store);
+        let recovered = VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+        assert_eq!(recovered.entries(vault).unwrap().len(), 3_000);
+    }
+}
+
+#[test]
+fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential() {
     use astra_crypto::{SigningKey, SymmetricKey};
     use astra_ffi::{
         SyncMethod, SyncRequest, SyncResponse, SyncTransport, SyncTransportError, pairing_offer,
@@ -2708,6 +2951,7 @@ fn pairing_confirm_preserves_scan_after_wrong_credential() {
     let (vault_seq, vault_hash, vault_counter) = staged.vault_head(vault_id).unwrap();
     drop(raw);
 
+    let rejected = Mutex::new(false);
     let pushed = Arc::new(Mutex::new(false));
     let pushed_cb = pushed.clone();
     let seen_registry_append = Arc::new(Mutex::new(0usize));
@@ -2799,6 +3043,12 @@ fn pairing_confirm_preserves_scan_after_wrong_credential() {
             });
         }
         if request.url.contains("/v1/vaults/") && request.url.ends_with("/commits") {
+            if !std::mem::replace(&mut *rejected.lock().unwrap(), true) {
+                return Ok(SyncResponse {
+                    status: 413,
+                    body: Vec::new(),
+                });
+            }
             *pushed_cb.lock().unwrap() = true;
             let vaults = current_vaults();
             let receipt = ServerReceipt::sign(
@@ -2827,9 +3077,15 @@ fn pairing_confirm_preserves_scan_after_wrong_credential() {
         }
         panic!("unexpected request: {}", request.url);
     }));
-    store
-        .turn_on_sync(SYNC_SERVER.to_owned(), None, transport.clone())
-        .unwrap();
+    assert_eq!(
+        store.turn_on_sync(SYNC_SERVER.to_owned(), None, transport.clone()),
+        Err(AstraError::SyncHttp { status: 413 })
+    );
+    let status = store.sync_status().unwrap();
+    assert!(status.registered);
+    assert_eq!(status.vaults[0].last_synced_ms, None);
+    assert!(!*pushed.lock().unwrap());
+    store.sync_now(transport.clone()).unwrap();
     assert!(store.sync_status().unwrap().registered);
 
     let offer = pairing_offer(SYNC_SERVER.to_owned()).unwrap();

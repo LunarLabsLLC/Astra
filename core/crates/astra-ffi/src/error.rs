@@ -20,6 +20,12 @@ pub enum AstraError {
     NotFound,
     #[error("the input is invalid")]
     InvalidInput,
+    #[error("enter a valid website hostname")]
+    InvalidWebsite,
+    #[error("this website is already saved for the entry")]
+    DuplicateWebsite,
+    #[error("the entry has reached its website limit")]
+    TooManyWebsites,
     #[error("the otpauth URI or secret is invalid")]
     InvalidOtp,
     #[error("the Recovery Key is mistyped")]
@@ -64,6 +70,8 @@ pub enum AstraError {
     RotationRequired,
     #[error("the sync transport failed")]
     SyncTransport,
+    #[error("the vault upload exceeds the inline sync limit")]
+    SyncUploadTooLarge,
     #[error("the sync server returned HTTP {status}")]
     SyncHttp { status: u16 },
     #[error("the sync response failed an integrity check")]
@@ -219,6 +227,7 @@ impl From<RecoveryKeyError> for AstraError {
 impl From<SyncError> for AstraError {
     fn from(error: SyncError) -> Self {
         match error {
+            SyncError::UploadTooLarge => Self::SyncUploadTooLarge,
             SyncError::TooLarge | SyncError::Malformed | SyncError::NonCanonical => {
                 Self::InvalidData
             }
