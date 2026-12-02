@@ -2,3 +2,5 @@ Generated/
 build/
 *.xcresult
 xcuserdata/
+.swiftpm/
+.build/

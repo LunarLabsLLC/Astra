@@ -21,6 +21,9 @@
 			);
 			mainGroup = A50000000000000000000003;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A50000000000000000000030,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A50000000000000000000004;
 			projectDirPath = "";
@@ -34,6 +37,7 @@
 		A50000000000000000000003 = {
 			isa = PBXGroup;
 			children = (
+				A50000000000000000000033,
 				A50000000000000000000008,
 				A50000000000000000000009,
 				A5000000000000000000000A,
@@ -45,23 +49,9 @@
 		A50000000000000000000009 = {
 			isa = PBXGroup;
 			children = (
-				A5000000000000000000000C,
-				A5000000000000000000000D,
 				A5000000000000000000002C,
 			);
-			path = Generated;
-			sourceTree = "<group>";
-		};
-		A5000000000000000000000C = {
-			isa = PBXFileReference;
-			lastKnownFileType = sourcecode.swift;
-			path = AstraFFI.swift;
-			sourceTree = "<group>";
-		};
-		A5000000000000000000000D = {
-			isa = PBXFileReference;
-			lastKnownFileType = wrapper.xcframework;
-			path = AstraFFI.xcframework;
+			path = AstraKit/Generated;
 			sourceTree = "<group>";
 		};
 		A5000000000000000000002C = {
@@ -70,17 +60,28 @@
 			path = Licences.txt;
 			sourceTree = "<group>";
 		};
+		A50000000000000000000033 = {
+			isa = PBXFileReference;
+			lastKnownFileType = wrapper;
+			path = AstraKit;
+			sourceTree = "<group>";
+		};
+		A50000000000000000000030 = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = AstraKit;
+		};
+		A50000000000000000000031 = {
+			isa = XCSwiftPackageProductDependency;
+			package = A50000000000000000000030;
+			productName = AstraKit;
+		};
+		A50000000000000000000032 = {
+			isa = PBXBuildFile;
+			productRef = A50000000000000000000031;
+		};
 		A5000000000000000000002D = {
 			isa = PBXBuildFile;
 			fileRef = A5000000000000000000002C;
-		};
-		A5000000000000000000000E = {
-			isa = PBXBuildFile;
-			fileRef = A5000000000000000000000C;
-		};
-		A5000000000000000000000F = {
-			isa = PBXBuildFile;
-			fileRef = A5000000000000000000000D;
 		};
 		A50000000000000000000004 = {
 			isa = PBXGroup;
@@ -143,7 +144,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A5000000000000000000000E,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -151,7 +151,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A5000000000000000000000F,
+				A50000000000000000000032,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -221,6 +221,9 @@
 				A50000000000000000000008,
 			);
 			name = Astra;
+			packageProductDependencies = (
+				A50000000000000000000031,
+			);
 			productName = Astra;
 			productReference = A50000000000000000000010;
 			productType = "com.apple.product-type.application";

@@ -1,5 +1,6 @@
 import XCTest
-@testable import Astra
+@testable import AstraCore
+@testable import AstraDesign
 
 final class ServiceIconsTests: XCTestCase {
     private var catalog: ServiceIcons!
