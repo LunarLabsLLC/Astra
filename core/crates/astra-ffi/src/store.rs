@@ -2,8 +2,8 @@ mod import;
 mod sync;
 
 pub use import::{
-    ImportCandidate, ImportFormat, ImportMatch, ImportPreview, ImportSkipReason, ImportSkipped,
-    ImportSummary, ImportWarning,
+    ImportCandidate, ImportFormat, ImportMatch, ImportPreview, ImportProgress, ImportSkipReason,
+    ImportSkipped, ImportSummary, ImportWarning,
 };
 pub use sync::{
     AccountLinkResult, PairingOffer, PairingScan, SyncMethod, SyncRequest, SyncResponse,

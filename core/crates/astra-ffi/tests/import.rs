@@ -1,10 +1,10 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use astra_ffi::{
     AddResult, AstraError, AstraStore, Credential, EntryKind, ExistingEntry, ImportFailure,
-    ImportFormat, ImportMatch, ImportSkipReason, ImportSummary, ImportWarning, NewProtection,
-    PasswordProfile,
+    ImportFormat, ImportMatch, ImportProgress, ImportSkipReason, ImportSummary, ImportWarning,
+    NewProtection, PasswordProfile,
 };
 use data_encoding::BASE32_NOPAD;
 
@@ -127,18 +127,23 @@ fn preview_marks_duplicates_and_apply_commits_the_selection() {
 
     assert_eq!(
         store
-            .apply_import(preview.ticket.clone(), vec![1, 99], None)
+            .apply_import(preview.ticket.clone(), vec![1, 99], None, None)
             .err(),
         Some(AstraError::InvalidInput)
     );
     assert_eq!(
         store
-            .apply_import("not the ticket".to_owned(), vec![1], None)
+            .apply_import("not the ticket".to_owned(), vec![1], None, None)
             .err(),
         Some(AstraError::NoPendingImport)
     );
     let summary = store
-        .apply_import(preview.ticket.clone(), vec![0, 1, 2, 3, 4, 5, 1], None)
+        .apply_import(
+            preview.ticket.clone(),
+            vec![0, 1, 2, 3, 4, 5, 1],
+            None,
+            None,
+        )
         .unwrap();
     assert_eq!(
         summary,
@@ -148,7 +153,9 @@ fn preview_marks_duplicates_and_apply_commits_the_selection() {
         }
     );
     assert_eq!(
-        store.apply_import(preview.ticket, vec![1], None).err(),
+        store
+            .apply_import(preview.ticket, vec![1], None, None)
+            .err(),
         Some(AstraError::NoPendingImport)
     );
     assert_eq!(store.entries(personal.clone()).unwrap().len(), 6);
@@ -251,9 +258,22 @@ fn import_errors_keep_their_reason_and_a_lock_drops_the_preview() {
         })
         .unwrap();
     assert_eq!(
-        store.apply_import(preview.ticket, vec![0], None).err(),
+        store
+            .apply_import(preview.ticket, vec![0], None, None)
+            .err(),
         Some(AstraError::NoPendingImport)
     );
+}
+
+#[derive(Default)]
+struct Recorded {
+    counts: Mutex<Vec<(u32, u32)>>,
+}
+
+impl ImportProgress for Recorded {
+    fn advanced(&self, done: u32, total: u32) {
+        self.counts.lock().unwrap().push((done, total));
+    }
 }
 
 #[test]
@@ -278,13 +298,20 @@ fn apply_import_places_entries_into_the_chosen_folder_and_validates_targets() {
     assert!(preview.without_otp >= 1);
     assert_eq!(
         store
-            .apply_import(preview.ticket.clone(), vec![0], Some("00".repeat(16)))
+            .apply_import(preview.ticket.clone(), vec![0], Some("00".repeat(16)), None)
             .err(),
         Some(AstraError::NotFound)
     );
+    let progress = Arc::new(Recorded::default());
     let summary = store
-        .apply_import(preview.ticket, vec![0, 1], Some(work.clone()))
+        .apply_import(
+            preview.ticket,
+            vec![0, 1],
+            Some(work.clone()),
+            Some(progress.clone()),
+        )
         .unwrap();
+    assert_eq!(*progress.counts.lock().unwrap(), [(1, 2), (2, 2)]);
     assert_eq!(
         summary,
         ImportSummary {
@@ -298,5 +325,71 @@ fn apply_import_places_entries_into_the_chosen_folder_and_validates_targets() {
         entries
             .iter()
             .all(|entry| entry.folder_id.as_deref() == Some(work.as_str()))
+    );
+}
+
+struct LockingProgress(Arc<AstraStore>);
+
+impl ImportProgress for LockingProgress {
+    fn advanced(&self, _: u32, _: u32) {
+        assert_eq!(self.0.vaults().err(), Some(AstraError::Busy));
+        self.0.lock();
+        assert!(self.0.is_locked());
+    }
+}
+
+#[test]
+fn import_progress_can_reenter_and_lock_without_waiting_for_apply() {
+    let directory = TempDir::new();
+    let store = directory.store();
+    let personal = store.vaults().unwrap()[0].id.clone();
+    let preview = store
+        .preview_import(personal.clone(), fixture("bitwarden.json"), None)
+        .unwrap();
+    let ticket = preview.ticket;
+    let summary = store
+        .apply_import(
+            ticket.clone(),
+            vec![0],
+            None,
+            Some(Arc::new(LockingProgress(store.clone()))),
+        )
+        .unwrap();
+    assert_eq!(summary.added, 1);
+    assert!(store.is_locked());
+    store
+        .unlock(Credential::Password {
+            password: PASSWORD.to_vec().into(),
+        })
+        .unwrap();
+    assert_eq!(store.entries(personal).unwrap().len(), 1);
+    assert_eq!(
+        store.apply_import(ticket, vec![0], None, None).err(),
+        Some(AstraError::NoPendingImport)
+    );
+}
+
+#[test]
+fn discarding_a_preview_only_invalidates_the_matching_ticket() {
+    let directory = TempDir::new();
+    let store = directory.store();
+    let personal = store.vaults().unwrap()[0].id.clone();
+    let first = store
+        .preview_import(personal.clone(), fixture("bitwarden.json"), None)
+        .unwrap();
+    let second = store
+        .preview_import(personal, fixture("bitwarden.json"), None)
+        .unwrap();
+    store.discard_import(first.ticket).unwrap();
+    assert_eq!(
+        store
+            .apply_import(second.ticket.clone(), vec![99], None, None)
+            .err(),
+        Some(AstraError::InvalidInput)
+    );
+    store.discard_import(second.ticket.clone()).unwrap();
+    assert_eq!(
+        store.apply_import(second.ticket, vec![0], None, None).err(),
+        Some(AstraError::NoPendingImport)
     );
 }

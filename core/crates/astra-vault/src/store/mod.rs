@@ -35,8 +35,8 @@ use crate::commit::{
 };
 use crate::hlc::Hlc;
 use crate::merge::{
-    FieldClock, LiveEntry, MergeFlag, MetaDelta, MetaSides, OutboxItem, Presence, Rebased,
-    VaultMeta, VaultOutbox, live_from_entry, rebase, rerun_vault_delete, stamp_edit,
+    FieldClock, LiveEntry, MergeFlag, MetaDelta, MetaSides, OUTBOX_LIMIT, OutboxItem, Presence,
+    Rebased, VaultMeta, VaultOutbox, live_from_entry, rebase, rerun_vault_delete, stamp_edit,
     vault_outbox_from_cbor, vault_outbox_to_cbor,
 };
 use crate::model::duplicates::account_key;
@@ -1533,6 +1533,60 @@ impl VaultStore {
         Ok(AddOutcome::Added(id))
     }
 
+    pub fn import_entries(
+        &mut self,
+        vault: VaultId,
+        otps: Vec<OtpUri>,
+        folder: Option<ItemId>,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<Vec<AddOutcome>, VaultError> {
+        if let Some(folder) = folder {
+            self.folder(vault, folder)?;
+        }
+        let total = otps.len();
+        let mut order = self.next_entry_order(vault)?;
+        let mut outcomes = Vec::with_capacity(total);
+        let mut batch: Vec<(ItemId, Box<Entry>)> = Vec::new();
+        let mut by_account: HashMap<(String, String), Vec<usize>> = HashMap::new();
+        for otp in otps {
+            let key = account_key(&otp);
+            let found = match self.match_entry(vault, &otp)? {
+                Some(AddOutcome::Duplicate(existing)) => Some(existing),
+                _ => by_account
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .map(|&index| &batch[index])
+                    .find(|(_, entry)| classify(entry.otp(), &otp) == Match::Duplicate)
+                    .map(|(item, _)| Existing {
+                        item: *item,
+                        in_trash: false,
+                    }),
+            };
+            if let Some(existing) = found {
+                outcomes.push(AddOutcome::Duplicate(existing));
+                continue;
+            }
+            let mut entry = Entry::new(otp, unix_now());
+            entry.set_order(order);
+            order = next_position(order)?;
+            if folder.is_some() {
+                entry.apply(EntryEdit::Folder(folder))?;
+            }
+            let id = ItemId(crate::envelope::random_id()?);
+            outcomes.push(AddOutcome::Added(id));
+            by_account.entry(key).or_default().push(batch.len());
+            batch.push((id, Box::new(entry)));
+        }
+        let skipped = total - batch.len();
+        let changes = batch
+            .into_iter()
+            .map(|(id, entry)| Change::Entry(vault, id, entry))
+            .collect();
+        self.apply_reporting(changes, &mut |written| progress(skipped + written, total))?;
+        Ok(outcomes)
+    }
+
     pub fn edit_entry(
         &mut self,
         vault: VaultId,
@@ -1903,6 +1957,14 @@ impl VaultStore {
     }
 
     pub(crate) fn apply(&mut self, changes: Vec<Change>) -> Result<(), VaultError> {
+        self.apply_reporting(changes, &mut |_| {})
+    }
+
+    fn apply_reporting(
+        &mut self,
+        changes: Vec<Change>,
+        progress: &mut dyn FnMut(usize),
+    ) -> Result<(), VaultError> {
         if changes.is_empty() {
             return Ok(());
         }
@@ -1956,8 +2018,9 @@ impl VaultStore {
         for (seq, entry) in (first..).zip(&entries) {
             db::put_registry(&tx, seq, entry)?;
         }
-        for change in &changes {
+        for (written, change) in (1..).zip(&changes) {
             self.write(&tx, change, &mut staged)?;
+            progress(written);
         }
         let deleted: BTreeSet<VaultId> = changes
             .iter()
@@ -2540,7 +2603,8 @@ impl VaultStore {
 
     fn persist_outbox(&self, connection: &Connection, staged: &Staged) -> Result<(), VaultError> {
         for (vault, outbox) in &staged.outbox {
-            let (nonce, data) = seal_outbox(&self.user_key, *vault, &vault_outbox_to_cbor(outbox))?;
+            let plaintext = vault_outbox_to_cbor(outbox)?;
+            let (nonce, data) = seal_outbox(&self.user_key, *vault, &plaintext)?;
             db::put_outbox(connection, *vault, nonce.as_bytes(), &data)?;
         }
         Ok(())
@@ -2549,7 +2613,7 @@ impl VaultStore {
     fn reseal_outboxes(&self, next: &SymmetricKey) -> Result<(), VaultError> {
         for db::OutboxRow { vault, nonce, data } in db::outbox_rows(&self.connection)? {
             let plain = open_outbox(&self.user_key, vault, &nonce, &data)?;
-            let (nonce, sealed) = seal_outbox(next, vault, &plain)?;
+            let (nonce, sealed) = seal_outbox(next, vault, plain.as_bytes())?;
             db::put_outbox(&self.connection, vault, nonce.as_bytes(), &sealed)?;
         }
         Ok(())
@@ -2964,17 +3028,21 @@ fn open_outbox(
     vault: VaultId,
     nonce: &[u8],
     data: &[u8],
-) -> Result<Vec<u8>, VaultError> {
+) -> Result<astra_crypto::Plaintext, VaultError> {
+    if data.len() > OUTBOX_LIMIT + astra_crypto::TAG_LEN {
+        return Err(VaultError::TooLarge);
+    }
     let nonce = nonce
         .try_into()
         .map(Nonce::from_bytes)
         .map_err(|_| VaultError::Damaged)?;
     let key = user_key.derive(Purpose::VaultManifest);
-    Ok(
-        astra_crypto::decrypt(&key, &nonce, &outbox_aad(vault), data)?
-            .as_bytes()
-            .to_vec(),
-    )
+    Ok(astra_crypto::decrypt(
+        &key,
+        &nonce,
+        &outbox_aad(vault),
+        data,
+    )?)
 }
 
 fn open_outboxes(
@@ -2984,7 +3052,7 @@ fn open_outboxes(
     let mut outbox = BTreeMap::new();
     for db::OutboxRow { vault, nonce, data } in db::outbox_rows(connection)? {
         let plain = open_outbox(user_key, vault, &nonce, &data)?;
-        outbox.insert(vault, vault_outbox_from_cbor(&plain)?);
+        outbox.insert(vault, vault_outbox_from_cbor(plain.as_bytes())?);
     }
     Ok(outbox)
 }
@@ -3626,6 +3694,102 @@ mod tests {
             Some(VaultError::AlreadyExists)
         );
         assert!(fixture.path.exists());
+    }
+
+    #[test]
+    fn an_import_writes_every_entry_in_one_commit_and_reports_counts() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let vault = store.personal_vault();
+        let existing = added(&mut store, vault);
+        let folder = store.create_folder(vault, "Work", None).unwrap();
+        let commits = db::commits(&store.connection, vault).unwrap().len();
+        let first = "otpauth://totp/Example:mira?secret=JBSWY3DPEHPK3PXP&issuer=Example";
+        let mut reported = Vec::new();
+        let outcomes = store
+            .import_entries(
+                vault,
+                vec![
+                    otp("otpauth://totp/GitHub:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub"),
+                    otp(first),
+                    otp(first),
+                    otp("otpauth://totp/Other:mira?secret=KRSXG5CTMVRXEZLU&issuer=Other"),
+                ],
+                Some(folder),
+                &mut |done, total| reported.push((done, total)),
+            )
+            .unwrap();
+        assert!(matches!(outcomes[0], AddOutcome::Duplicate(found) if found.item == existing));
+        let AddOutcome::Added(imported) = outcomes[1] else {
+            panic!("entry was not added");
+        };
+        assert!(matches!(outcomes[2], AddOutcome::Duplicate(found) if found.item == imported));
+        assert!(matches!(outcomes[3], AddOutcome::Added(_)));
+        assert_eq!(reported, [(3, 4), (4, 4)]);
+        assert_eq!(
+            db::commits(&store.connection, vault).unwrap().len(),
+            commits + 1
+        );
+        let entries = store.entries(vault).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|(_, entry)| entry.folder() == Some(folder))
+                .count(),
+            2
+        );
+        assert_eq!(
+            store
+                .import_entries(
+                    vault,
+                    vec![otp(first)],
+                    Some(ItemId([7; 16])),
+                    &mut |_, _| {}
+                )
+                .err(),
+            Some(VaultError::NotFound)
+        );
+    }
+
+    #[test]
+    fn imported_outbox_budget_preserves_the_last_reopenable_batch() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let vault = store.personal_vault();
+        let secret = "JBSWY3DPEHPK3PXP".repeat(12);
+        let batch = |start, end| {
+            (start..end)
+                .map(|index| {
+                    let issuer = "i".repeat(astra_otp::MAX_TEXT_LEN);
+                    let account = format!("{index:04}{}", "a".repeat(astra_otp::MAX_TEXT_LEN - 4));
+                    otp(&format!(
+                        "otpauth://totp/{issuer}:{account}?secret={secret}"
+                    ))
+                })
+                .collect()
+        };
+
+        store
+            .import_entries(vault, batch(0, 32), None, &mut |_, _| {})
+            .unwrap();
+        drop(store);
+        let mut store = VaultStore::unlock(&fixture.path, password_unlock()).unwrap();
+        assert_eq!(store.entries(vault).unwrap().len(), 32);
+        let head = store.vaults[&vault].head.hash();
+        assert_eq!(
+            store
+                .import_entries(vault, batch(32, 9_900), None, &mut |_, _| {})
+                .err(),
+            Some(VaultError::TooLarge)
+        );
+        assert_eq!(store.vaults[&vault].head.hash(), head);
+        assert_eq!(store.entries(vault).unwrap().len(), 32);
+        drop(store);
+        let store = VaultStore::unlock(&fixture.path, password_unlock()).unwrap();
+        assert_eq!(store.vaults[&vault].head.hash(), head);
+        assert_eq!(store.entries(vault).unwrap().len(), 32);
+        assert_eq!(store.outbox[&vault].items.len(), 32);
     }
 
     #[test]

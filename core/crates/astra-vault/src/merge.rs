@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use astra_otp::{Algorithm, Digits, OtpKind};
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
+use zeroize::Zeroizing;
 
-use crate::cbor::{decode_prefix, encode};
+use crate::cbor::{decode_prefix, encode_secret};
 use crate::hlc::Hlc;
 use crate::model::entry::{ConflictField, Entry, MAX_CONFLICTS};
 use crate::{ID_LEN, ItemId, VaultError};
@@ -759,7 +760,7 @@ pub(crate) struct VaultOutbox {
     pub(crate) delete_vault: bool,
 }
 
-const OUTBOX_LIMIT: usize = 8 * 1024 * 1024;
+pub(crate) const OUTBOX_LIMIT: usize = 8 * 1024 * 1024;
 
 pub(crate) fn live_from_entry(
     entry: &Entry,
@@ -912,8 +913,12 @@ impl TextField {
     }
 }
 
-pub(crate) fn vault_outbox_to_cbor(outbox: &VaultOutbox) -> Vec<u8> {
-    encode(&WireVaultOutbox::from_outbox(outbox))
+pub(crate) fn vault_outbox_to_cbor(outbox: &VaultOutbox) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    let bytes = encode_secret(&WireVaultOutbox::from_outbox(outbox), 0);
+    if bytes.len() > OUTBOX_LIMIT {
+        return Err(VaultError::TooLarge);
+    }
+    Ok(bytes)
 }
 
 pub(crate) fn vault_outbox_from_cbor(bytes: &[u8]) -> Result<VaultOutbox, VaultError> {

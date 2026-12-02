@@ -215,6 +215,10 @@ struct LicencesView: View {
                     SectionLabel(text: "Rust crates in the Astra core")
                     Text(text).textStyle(.captionRegular).foregroundStyle(Palette.textSecondary)
                 }
+                if let url = Bundle.main.url(forResource: "ServiceIconsNotice", withExtension: "txt"), let text = try? String(contentsOf: url, encoding: .utf8) {
+                    SectionLabel(text: "Service icons")
+                    Text(text).textStyle(.captionRegular).foregroundStyle(Palette.textSecondary)
+                }
                 SectionLabel(text: "Fonts")
                 ForEach(["Outfit", "DMSans", "DMMono"], id: \.self) { font in
                     if let url = Bundle.main.url(forResource: "OFL-\(font)", withExtension: "txt"), let text = try? String(contentsOf: url, encoding: .utf8) {

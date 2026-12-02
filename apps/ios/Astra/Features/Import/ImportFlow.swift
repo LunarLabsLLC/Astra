@@ -2,6 +2,21 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+private func discardImport(_ ticket: String, in store: AstraStore) {
+    Task.detached {
+        while !store.isLocked() {
+            do {
+                try store.discardImport(ticket: ticket)
+                return
+            } catch AstraError.Busy {
+                try await Task.sleep(for: .milliseconds(100))
+            } catch {
+                return
+            }
+        }
+    }
+}
+
 struct ImportSourceView: View {
     let vaultId: String?
     let inSheet: Bool
@@ -47,13 +62,6 @@ struct ImportSourceView: View {
     }
 }
 
-private struct ParsedImportSession {
-    var preview: ImportPreview
-    var fileName: String
-    var fileData: Data
-    var passwordData: Data?
-}
-
 private struct ImportResultPayload {
     let app: ImportApp
     let fileName: String
@@ -75,6 +83,8 @@ private struct ImportAppView: View {
     @EnvironmentObject private var model: AppModel
     @State private var picking = false
     @State private var reading = false
+    @State private var sourceVisible = false
+    @State private var readGeneration = 0
     @State private var fileName: String?
     @State private var lockedFileData: Data?
     @State private var filePassword = ""
@@ -118,6 +128,12 @@ private struct ImportAppView: View {
                         InlineError(text: wholeFileError)
                     }
                     Button(wholeFileError == nil ? "Choose the export file" : "Choose another file") {
+                        #if DEBUG
+                        if DemoImport.enabled {
+                            handlePickedFile(Result { [try DemoImport.file()] })
+                            return
+                        }
+                        #endif
                         picking = true
                     }
                     .astraButton(.primary, busy: reading)
@@ -149,17 +165,18 @@ private struct ImportAppView: View {
                     app: app,
                     initialSession: session,
                     defaultVaultId: vaultId,
-                    onClearSource: { clearSensitiveState() },
+                    onClearSource: { self.session?.dropSource() },
                     onFinishToCodes: onFinishToCodes
                 )
             }
         }
-        .onChange(of: model.scrub) {
-            if model.phase != .open {
-                clearSensitiveState()
-            }
+        .onAppear { sourceVisible = true }
+        .onChange(of: model.sessionGeneration) { clearSensitiveState() }
+        .onChange(of: showingReview) {
+            if !showingReview { clearSensitiveState() }
         }
         .onDisappear {
+            sourceVisible = false
             if !showingReview {
                 clearSensitiveState()
             }
@@ -253,7 +270,13 @@ private struct ImportAppView: View {
         return vaultId.flatMap(data.vault)?.id ?? data.personal?.id ?? data.vaults.first?.id
     }
 
+    private func canFinishRead(_ read: Int, in generation: Int) -> Bool {
+        sourceVisible && readGeneration == read && model.sessionGeneration == generation
+            && model.phase == .open && !model.store.isLocked()
+    }
+
     private func handlePickedFile(_ result: Result<[URL], Error>) {
+        guard sourceVisible, model.phase == .open, !reading else { return }
         switch result {
         case .failure:
             wholeFileError = ImportText.fileUnreadable
@@ -273,18 +296,27 @@ private struct ImportAppView: View {
                 return
             }
             let store = model.store
+            let generation = model.sessionGeneration
+            readGeneration &+= 1
+            let read = readGeneration
             Task {
                 do {
                     let data = try await Task.detached(priority: .userInitiated) {
                         try ImportFileReader.readInPlace(url: url)
                     }.value
+                    guard canFinishRead(read, in: generation) else { return }
                     do {
                         let preview = try await Task.detached(priority: .userInitiated) {
                             try store.previewImport(vaultId: targetVault, file: data, password: nil)
                         }.value
+                        guard canFinishRead(read, in: generation) else {
+                            discardImport(preview.ticket, in: store)
+                            return
+                        }
                         reading = false
                         finishPreview(preview, fileName: pickedName, fileData: data, passwordData: nil)
                     } catch {
+                        guard canFinishRead(read, in: generation) else { return }
                         reading = false
                         if ImportText.isPasswordRequired(error) {
                             lockedFileData = data
@@ -295,6 +327,7 @@ private struct ImportAppView: View {
                         }
                     }
                 } catch {
+                    guard canFinishRead(read, in: generation) else { return }
                     reading = false
                     wholeFileError = ImportText.wholeFileError(error, app: app)
                 }
@@ -303,7 +336,8 @@ private struct ImportAppView: View {
     }
 
     private func unlockLockedFile() {
-        guard let data = lockedFileData, let pickedName = fileName, !filePassword.isEmpty else { return }
+        guard sourceVisible, model.phase == .open, !reading,
+              let data = lockedFileData, let pickedName = fileName, !filePassword.isEmpty else { return }
         guard let targetVault = defaultTargetVaultId() else {
             wholeFileError = ImportText.fileUnreadable
             return
@@ -312,17 +346,25 @@ private struct ImportAppView: View {
         reading = true
         let passwordBytes = Data(filePassword.utf8)
         let store = model.store
+        let generation = model.sessionGeneration
+        readGeneration &+= 1
+        let read = readGeneration
         Task {
             do {
                 let preview = try await Task.detached(priority: .userInitiated) {
                     try store.previewImport(vaultId: targetVault, file: data, password: passwordBytes)
                 }.value
+                guard canFinishRead(read, in: generation) else {
+                    discardImport(preview.ticket, in: store)
+                    return
+                }
                 reading = false
                 filePassword = ""
                 lockedFileData = nil
                 lockedError = nil
                 finishPreview(preview, fileName: pickedName, fileData: data, passwordData: passwordBytes)
             } catch {
+                guard canFinishRead(read, in: generation) else { return }
                 reading = false
                 if ImportText.isWrongPassword(error) {
                     lockedError = ImportText.wrongPassword
@@ -339,6 +381,7 @@ private struct ImportAppView: View {
 
     private func finishPreview(_ preview: ImportPreview, fileName: String, fileData: Data, passwordData: Data?) {
         if preview.candidates.isEmpty && preview.skipped.isEmpty {
+            discardImport(preview.ticket, in: model.store)
             wholeFileError = ImportText.noCodesInFile
             return
         }
@@ -352,6 +395,11 @@ private struct ImportAppView: View {
     }
 
     private func clearSensitiveState() {
+        readGeneration &+= 1
+        reading = false
+        fileName = nil
+        lockedError = nil
+        wholeFileError = nil
         filePassword = ""
         lockedFileData = nil
         session = nil
@@ -395,8 +443,14 @@ private struct ImportReviewView: View {
     @State private var choosingPlace = false
     @State private var updatingVault = false
     @State private var committing = false
+    @State private var invalidated = false
+    @State private var requiresNewFile = false
     @State private var commitError: String?
     @State private var result: ImportResultPayload?
+    @State private var importing: ImportProgressModel?
+    @State private var importAnimating = false
+    @AccessibilityFocusState private var errorFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         app: ImportApp,
@@ -414,11 +468,42 @@ private struct ImportReviewView: View {
     }
 
     var body: some View {
-        if let result {
-            ImportResultView(result: result, onDone: onFinishToCodes)
-        } else {
-            reviewBody
+        ZStack {
+            if let result {
+                ImportResultView(result: result, onDone: onFinishToCodes)
+                    .transition(.opacity)
+            } else if let importing {
+                ImportProgressView(progress: importing, animating: importAnimating)
+                    .navigationTitle("")
+                    .navigationBarBackButtonHidden(true)
+                    .interactiveDismissDisabled(true)
+                    .toolbar(.hidden, for: .tabBar)
+                    .transition(.opacity)
+            } else {
+                reviewBody
+                    .transition(.opacity)
+            }
         }
+        .onChange(of: model.sessionGeneration) { invalidate() }
+        .onDisappear { invalidate() }
+    }
+
+    private func invalidate() {
+        guard !invalidated else { return }
+        invalidated = true
+        requiresNewFile = true
+        if result == nil { commitError = ImportText.reviewAgain }
+        session.dropSource()
+        onClearSource()
+        discardImport(session.preview.ticket, in: model.store)
+    }
+
+    private func canFinish(in generation: Int) -> Bool {
+        !invalidated && model.phase == .open && model.sessionGeneration == generation && !model.store.isLocked()
+    }
+
+    private var crossFade: Animation {
+        reduceMotion ? Motion.reduced : .timingCurve(0.2, 0, 0, 1, duration: Motion.slow)
     }
 
     private var reviewBody: some View {
@@ -458,7 +543,7 @@ private struct ImportReviewView: View {
                                 )
                             }
                             .buttonStyle(.plain)
-                            .disabled(committing || updatingVault)
+                            .disabled(committing || updatingVault || requiresNewFile)
                             .accessibilityIdentifier("import-save-to")
                         }
                     }
@@ -485,7 +570,7 @@ private struct ImportReviewView: View {
                             }
                             .astraButton(.text, compact: true)
                             .frame(minWidth: Size.touch, minHeight: Size.touch)
-                            .disabled(committing || updatingVault)
+                            .disabled(committing || updatingVault || requiresNewFile)
                             .accessibilityIdentifier("import-select-toggle")
                         }
                         Card {
@@ -536,6 +621,7 @@ private struct ImportReviewView: View {
         } bottom: {
             if let commitError {
                 InlineError(text: commitError)
+                    .accessibilityFocused($errorFocused)
             }
             if !plan.hasImportable {
                 Button("Done") {
@@ -548,7 +634,7 @@ private struct ImportReviewView: View {
                     commit(plan: plan, data: data)
                 }
                 .astraButton(.primary, busy: committing || updatingVault)
-                .disabled(selected.isEmpty)
+                .disabled(selected.isEmpty || requiresNewFile)
                 .accessibilityIdentifier("import-commit")
             }
         }
@@ -596,7 +682,7 @@ private struct ImportReviewView: View {
                 verticalPadding: Space.s2
             )
         }
-        .disabled(committing || updatingVault)
+        .disabled(committing || updatingVault || requiresNewFile)
         .accessibilityLabel(labelParts.joined(separator: ", "))
         .accessibilityAddTraits(ticked ? .isSelected : [])
         .accessibilityHint(ticked ? "Double-tap to leave it out." : "Double-tap to import it.")
@@ -615,36 +701,50 @@ private struct ImportReviewView: View {
         .accessibilityLabel(row.accessibilityLabel)
     }
 
-    private func repreview(for nextVaultId: String) {
-        updatingVault = true
-        commitError = nil
+    private func refreshPreview(for vaultId: String, in generation: Int) async throws -> ImportPreview? {
         let store = model.store
         let fileData = session.fileData
         let passwordData = session.passwordData
+        let preview = try await Task.detached(priority: .userInitiated) {
+            try store.previewImport(vaultId: vaultId, file: fileData, password: passwordData)
+        }.value
+        guard canFinish(in: generation) else {
+            discardImport(preview.ticket, in: store)
+            return nil
+        }
+        return preview
+    }
+
+    private func repreview(for nextVaultId: String) {
+        guard !updatingVault, !requiresNewFile, canFinish(in: model.sessionGeneration) else { return }
+        updatingVault = true
+        commitError = nil
+        let generation = model.sessionGeneration
         Task {
             do {
-                let updated = try await Task.detached(priority: .userInitiated) {
-                    try store.previewImport(vaultId: nextVaultId, file: fileData, password: passwordData)
-                }.value
+                guard let updated = try await refreshPreview(for: nextVaultId, in: generation) else { return }
                 session.preview = updated
                 selected = ImportReviewPlan(preview: updated).defaultSelection
-                updatingVault = false
             } catch {
-                updatingVault = false
+                guard canFinish(in: generation) else { return }
                 vault = VaultData.load(model.store).vault(session.preview.vaultId)
                 folder = nil
-                commitError = ImportText.commitFailed
+                commitError = ImportText.destinationFailed
             }
+            updatingVault = false
         }
     }
 
     private func commit(plan: ImportReviewPlan, data: VaultData) {
-        guard !committing else { return }
+        guard !committing, !updatingVault, !requiresNewFile,
+              canFinish(in: model.sessionGeneration) else { return }
         let ordered = plan.orderedSelection(selected)
         guard !ordered.isEmpty else { return }
         committing = true
         commitError = nil
         let ticket = session.preview.ticket
+        let targetVault = session.preview.vaultId
+        let generation = model.sessionGeneration
         let folderId = folder?.id
         let store = model.store
         let vaultName = vault?.name ?? data.vault(session.preview.vaultId)?.name ?? ""
@@ -653,38 +753,89 @@ private struct ImportReviewView: View {
         let format = session.preview.format
         let leftOut = plan.notImportedAfterApply(selected: selected)
 
+        importing = ImportProgressModel(total: ordered.count, started: Date())
+        importAnimating = true
+        let relay = ImportProgressRelay { value in
+            guard canFinish(in: generation), let line = importing?.advance(to: value, at: Date()) else { return }
+            var announcement = AttributedString(line)
+            announcement.accessibilitySpeechAnnouncementPriority = .low
+            AccessibilityNotification.Announcement(announcement).post()
+        }
+
         Task {
             do {
                 let summary = try await Task.detached(priority: .userInitiated) {
-                    try store.applyImport(ticket: ticket, selected: ordered, folderId: folderId)
+                    try store.applyImport(ticket: ticket, selected: ordered, folderId: folderId, progress: relay)
                 }.value
+                guard canFinish(in: generation) else { return }
                 model.wrote()
-                session.fileData = Data()
-                session.passwordData = nil
+                session.dropSource()
                 onClearSource()
+                importing?.finish()
+                guard await settleProgress(in: generation) else { return }
+                withAnimation(crossFade) {
+                    importing = nil
+                    result = ImportResultPayload(
+                        app: app,
+                        fileName: fileName,
+                        format: format,
+                        added: Int(summary.added),
+                        allAlreadyInAstra: plan.allAlreadyInAstra,
+                        vaultName: vaultName,
+                        folderName: folderName,
+                        notImported: leftOut
+                    )
+                }
                 committing = false
-                result = ImportResultPayload(
-                    app: app,
-                    fileName: fileName,
-                    format: format,
-                    added: Int(summary.added),
-                    allAlreadyInAstra: plan.allAlreadyInAstra,
-                    vaultName: vaultName,
-                    folderName: folderName,
-                    notImported: leftOut
-                )
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
             } catch {
+                guard canFinish(in: generation) else { return }
+                if case AstraError.NotFound = error {
+                    folder = nil
+                }
+                do {
+                    guard let updated = try await refreshPreview(for: targetVault, in: generation) else { return }
+                    session.preview = updated
+                    selected = Set(ImportReviewPlan(preview: updated).orderedSelection(Set(ordered)))
+                    if case AstraError.Import(reason: .tooLarge) = error {
+                        commitError = ImportText.selectionTooLarge
+                    } else {
+                        commitError = ImportText.commitFailed
+                    }
+                } catch {
+                    guard canFinish(in: generation) else { return }
+                    requiresNewFile = true
+                    session.dropSource()
+                    onClearSource()
+                    discardImport(ticket, in: store)
+                    commitError = ImportText.reviewAgain
+                }
+                guard await settleProgress(in: generation) else { return }
+                withAnimation(crossFade) {
+                    importing = nil
+                }
                 committing = false
-                commitError = ImportText.commitFailed
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                errorFocused = true
             }
         }
     }
 
+    private func settleProgress(in generation: Int) async -> Bool {
+        if let floor = importing?.remainingMinimum(at: Date()), floor > 0 {
+            try? await Task.sleep(for: .seconds(floor))
+        }
+        guard canFinish(in: generation) else { return false }
+        importAnimating = false
+        try? await Task.sleep(for: .seconds(ConstellationFrame.liftDuration))
+        return canFinish(in: generation)
+    }
+
     private func finishWithoutAdding(plan: ImportReviewPlan, data: VaultData) {
         let vaultName = vault?.name ?? data.vault(session.preview.vaultId)?.name ?? ""
-        session.fileData = Data()
-        session.passwordData = nil
+        session.dropSource()
         onClearSource()
+        discardImport(session.preview.ticket, in: model.store)
         result = ImportResultPayload(
             app: app,
             fileName: session.fileName,
@@ -702,6 +853,8 @@ private struct ImportResultView: View {
     let result: ImportResultPayload
     let onDone: () -> Void
     @AccessibilityFocusState private var headerFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var arrived = false
 
     var body: some View {
         Scaffold {
@@ -750,6 +903,9 @@ private struct ImportResultView: View {
         .onAppear {
             headerFocused = true
         }
+        .task {
+            if !reduceMotion { arrived = true }
+        }
     }
 
     private var header: some View {
@@ -766,6 +922,7 @@ private struct ImportResultView: View {
                 Image(systemName: "checkmark.circle")
                     .font(.system(size: 48))
                     .foregroundStyle(Palette.success)
+                    .symbolEffect(.bounce, value: arrived)
                     .accessibilityHidden(true)
             }
             Text(title)

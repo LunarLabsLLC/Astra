@@ -10,8 +10,8 @@ Bundle id `gg.scala.astra`, iOS 18 and later, iPhone only.
 - Unlock with Face ID through a device key: a Secure Enclave P-256 agreement key on a device that has one, otherwise a 256-bit key in the Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, not synchronizable, `.userPresence` or `.devicePasscode`). The simulator always uses the Keychain key and never shows the Secure Enclave label.
 - Unlock with the master password or the Recovery Key, then set this iPhone up again when the core asks for it. "Forgot your master password?" opens the vault with the Recovery Key and asks for a new master password.
 - Lock when Astra leaves the screen, and after the Lock after delay without a touch. A cover hides the screen in the app switcher.
-- Codes with the countdown, search, vault filter, Favourites, vaults and folders, account details, edit, move, reorder, Trash and restore, Delete forever.
-- Add an account from the camera QR scanner, a pasted setup link (the system paste control) or a typed setup key.
+- Codes with the countdown, service logos, search, vault filter, Favourites, vaults and folders, account details, edit, move, reorder, Trash and restore, Delete forever.
+- Add an account from the camera QR scanner, a pasted setup link (the system paste control) or a typed setup key, or import Proton Authenticator, Proton Pass and Bitwarden exports in one atomic commit with a progress screen.
 - Copy puts the code on the clipboard for this iPhone only (`localOnly`) with a 30 second expiry.
 
 The vault folder is excluded from device and iCloud backups and uses `NSFileProtectionComplete`.
@@ -29,6 +29,18 @@ open apps/ios/Astra.xcodeproj
 `build-core.sh` builds `astra-ffi` as a static library for `aarch64-apple-ios` and `aarch64-apple-ios-sim`, wraps both in `Generated/AstraFFI.xcframework`, and generates the Swift bindings into `Generated/AstraFFI.swift` with UniFFI's `uniffi-bindgen` from the same library. Run it again after any change in `core/`.
 
 The bindings are generated, not committed. UniFFI checks at startup that the Swift file and the library came from the same API, so a committed file that falls behind the core fails at runtime. Generating both in one run keeps them in step. Rust is needed for the library anyway.
+
+## Service icons
+
+Code rows show a service's logo when the issuer, or the custom name, matches a bundled icon exactly by name or alias, or the issuer contains a listed domain. Nothing is fetched: the glyphs, brand colours and the name and domain tables ship in `Astra/Resources/ServiceIcons/service-icons.json`, and matching runs in memory. Anything else keeps the letter avatar.
+
+The icons come from Simple Icons, pinned in `scripts/service-icons/package.json`. `scripts/service-icons/catalog.json` lists the curated services, their domains and aliases, the brand-guideline review for each icon that links guidelines, and why the rest were left out. To regenerate after a catalog change or a pin bump:
+
+```sh
+python3 -I apps/ios/scripts/service-icons/generate.py
+```
+
+The script downloads the pinned package from npm, checks its integrity, keeps only icons with no licence entry, CC0, MIT or Apache-2.0, converts each SVG path to move, line and curve commands, and stores a brand colour per theme only where it reaches 3:1 against the row tile. A pin bump also needs the guideline review in `catalog.json` redone and its `simpleIcons` version raised, or the script stops.
 
 ## Test
 

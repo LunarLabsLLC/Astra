@@ -27,4 +27,35 @@ extension AppModel {
         changed()
     }
 }
+
+enum DemoImport {
+    static var enabled: Bool {
+        ProcessInfo.processInfo.arguments.contains("-astra-import-demo")
+    }
+
+    static let services = [
+        "GitHub", "Discord", "Cloudflare", "Dropbox", "Reddit", "Twitch", "PayPal", "Coinbase",
+        "Bitwarden", "Proton", "Google", "Twitter", "Epic Games", "Namecheap", "Hetzner", "npm",
+        "GitLab", "Docker", "DigitalOcean", "Figma", "Notion", "Nordwind VPN", "Calder Works", "Steam",
+    ]
+
+    static func file() throws -> URL {
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+        let entries = services.enumerated().map { index, service -> [String: Any] in
+            let secret = String((0..<16).map { alphabet[(index * 7 + $0 * 3) % 32] })
+            let issuer = service.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? service
+            return [
+                "id": "demo-\(index)",
+                "content": [
+                    "uri": "otpauth://totp/\(issuer):mira-okafor?secret=\(secret)&issuer=\(issuer)",
+                    "entry_type": "Totp",
+                    "name": "mira-okafor",
+                ],
+            ]
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("proton-authenticator-demo.json")
+        try JSONSerialization.data(withJSONObject: ["version": 1, "entries": entries]).write(to: url)
+        return url
+    }
+}
 #endif

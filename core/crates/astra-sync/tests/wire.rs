@@ -1093,3 +1093,40 @@ fn account_link_messages_round_trip_and_validate_strictly() {
         );
     }
 }
+
+#[test]
+fn inline_commit_request_accepts_its_byte_limit_and_rejects_the_next_byte() {
+    use astra_sync::MAX_COMMIT_REQUEST_LEN;
+
+    let mut request = CommitWriteRequest {
+        commit: vec![0xab; 16_384],
+        history: vec![vec![0xbc; 128]],
+        records: (0..32)
+            .map(|index| WireRecord {
+                item: ItemId([index; ID_LEN]),
+                version: 1,
+                state: WireRecordState::Live {
+                    envelope: vec![0xcd; 64_000],
+                    wrapped_key: vec![0xde; 64],
+                },
+            })
+            .collect(),
+        upload: None,
+    };
+    let base_len = request.to_cbor().unwrap().len();
+    request.commit.resize(
+        request.commit.len() + MAX_COMMIT_REQUEST_LEN - base_len,
+        0xab,
+    );
+    let bytes = request.to_cbor().unwrap();
+    assert_eq!(bytes.len(), MAX_COMMIT_REQUEST_LEN);
+    assert_eq!(CommitWriteRequest::from_cbor(&bytes).unwrap(), request);
+    request.commit.push(0xab);
+    assert_eq!(request.to_cbor(), Err(SyncError::TooLarge));
+    let mut oversized = bytes;
+    oversized.push(0);
+    assert_eq!(
+        CommitWriteRequest::from_cbor(&oversized),
+        Err(SyncError::TooLarge)
+    );
+}

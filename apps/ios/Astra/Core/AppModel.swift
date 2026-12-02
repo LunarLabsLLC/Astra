@@ -58,7 +58,7 @@ final class AppModel: ObservableObject {
     let keys: DeviceKeys
     private let vaultURL: URL
     private let syncReachability = NWPathMonitor()
-    private var syncSession = 0
+    private(set) var sessionGeneration = 0
     private var syncQueued = false
     private var lastActivity = Date()
     private var scene: ScenePhase = .active
@@ -485,7 +485,7 @@ final class AppModel: ObservableObject {
     }
 
     private func clearSession() {
-        syncSession &+= 1
+        sessionGeneration &+= 1
         syncQueued = false
         syncStatus = nil
         syncReady = false
@@ -607,13 +607,13 @@ final class AppModel: ObservableObject {
     func refreshScalaCloudLink(config: ScalaCloudConfig = .production) async {
         guard phase == .open, !syncBusy, !syncOffline, !syncStopped,
               syncStatus?.registered == true, syncStatus?.serverUrl == config.syncURL else { return }
-        let session = syncSession
+        let session = sessionGeneration
         let store = store
         let server = config.syncURL
         let linked = try? await Task.detached {
             try store.accountLinkStatus(transport: SyncSessionTransport(server: server))
         }.value
-        guard phase == .open, session == syncSession else { return }
+        guard phase == .open, session == sessionGeneration else { return }
         scalaCloudLinked = linked
     }
 
@@ -638,7 +638,7 @@ final class AppModel: ObservableObject {
         guard let callbackHost = config.returnHost, let callbackPath = config.returnPath else {
             throw ScalaCloudConnectError.unsupportedServer
         }
-        let session = syncSession
+        let session = sessionGeneration
         let info = try await Task.detached {
             try syncServerInfo(serverUrl: server, transport: SyncSessionTransport(server: server))
         }.value
@@ -653,14 +653,14 @@ final class AppModel: ObservableObject {
             callback = try await (authorizer ?? SystemBrowserAuthorizer())
                 .authorize(url: url, callbackHost: callbackHost, callbackPath: callbackPath)
         }
-        guard phase == .open, session == syncSession else { throw AstraError.Locked }
+        guard phase == .open, session == sessionGeneration else { throw AstraError.Locked }
         let code = try ScalaCloudConnect.parseCallback(callback, expectedReturnURL: config.returnURL)
         switch flow {
         case .enroll:
             let grant = try await ScalaCloudConnect.exchangeEnrollCode(
                 config: config, code: code, verifier: pkce.verifier, expectedServer: server, transport: gateway
             )
-            guard phase == .open, session == syncSession else { throw AstraError.Locked }
+            guard phase == .open, session == sessionGeneration else { throw AstraError.Locked }
             try await enableSync(server: server, invite: grant.token)
             scalaCloudLinked = true
         case .linkExisting(let accountId):
@@ -668,7 +668,7 @@ final class AppModel: ObservableObject {
                 config: config, code: code, verifier: pkce.verifier, expectedAccountId: accountId,
                 expectedServer: server, transport: gateway
             )
-            guard phase == .open, session == syncSession else { throw AstraError.Locked }
+            guard phase == .open, session == sessionGeneration else { throw AstraError.Locked }
             try await performSync(server: server) { store, transport in
                 _ = try store.linkAccount(
                     expectedServerUrl: server, expectedAccountId: accountId, token: grant.token, transport: transport
@@ -682,7 +682,7 @@ final class AppModel: ObservableObject {
         guard phase == .open, !syncBusy, !syncStopped, !syncOffline, methods.deviceKey else {
             throw AstraError.NotAllowed
         }
-        let session = syncSession
+        let session = sessionGeneration
         systemPromptOpen = true
         defer {
             systemPromptOpen = false
@@ -690,7 +690,7 @@ final class AppModel: ObservableObject {
         }
         let context = try await keys.authenticate(reason: "Approve pairing a new device")
         defer { context.invalidate() }
-        guard phase == .open, session == syncSession else { throw AstraError.Locked }
+        guard phase == .open, session == sessionGeneration else { throw AstraError.Locked }
         let key = try keys.load(context: context)
         try await performSync(server: server, reportStatus: false) { store, transport in
             try store.pairingConfirm(scan: scan, confirmedCode: code, credential: .device(key: key), transport: transport)
@@ -702,7 +702,7 @@ final class AppModel: ObservableObject {
         guard phase == .open else { throw AstraError.Locked }
         guard !syncBusy else { throw AstraError.Busy }
         guard !syncStopped, !syncOffline else { throw AstraError.NotAllowed }
-        let session = syncSession
+        let session = sessionGeneration
         let store = store
         syncBusy = true
         if reportStatus { syncError = nil }
@@ -718,7 +718,7 @@ final class AppModel: ObservableObject {
             try await Task.detached {
                 try operation(store, SyncSessionTransport(server: server))
             }.value
-            guard phase == .open, session == syncSession else { throw AstraError.Locked }
+            guard phase == .open, session == sessionGeneration else { throw AstraError.Locked }
         } catch {
             if let failure = error as? AstraError {
                 switch failure {
@@ -728,9 +728,9 @@ final class AppModel: ObservableObject {
                         UIAccessibility.post(notification: .announcement, argument: "Sync stopped")
                     }
                 case .Stale, .Locked:
-                    if session == syncSession { lock() }
+                    if session == sessionGeneration { lock() }
                 default:
-                    if reportStatus && phase == .open && session == syncSession {
+                    if reportStatus && phase == .open && session == sessionGeneration {
                         syncError = SyncMessages.failure(failure, server: server)
                     }
                 }

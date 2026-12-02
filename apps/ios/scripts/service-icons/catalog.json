@@ -1,0 +1,1206 @@
+{
+  "simpleIcons": "16.39.0",
+  "checked": "2026-12-01",
+  "services": {
+    "adguard": {
+      "domains": [
+        "adguard.com"
+      ],
+      "colour": "any"
+    },
+    "aegisauthenticator": {
+      "domains": [],
+      "colour": "any"
+    },
+    "airbnb": {
+      "domains": [
+        "airbnb.com"
+      ],
+      "colour": "any"
+    },
+    "airtable": {
+      "domains": [
+        "airtable.com"
+      ],
+      "colour": "any"
+    },
+    "akamai": {
+      "domains": [
+        "akamai.com"
+      ],
+      "colour": "any"
+    },
+    "americanexpress": {
+      "domains": [
+        "americanexpress.com"
+      ],
+      "colour": "any"
+    },
+    "anilist": {
+      "domains": [
+        "anilist.co"
+      ],
+      "colour": "any"
+    },
+    "anthropic": {
+      "domains": [
+        "anthropic.com",
+        "claude.ai"
+      ],
+      "colour": "any"
+    },
+    "anydesk": {
+      "domains": [
+        "anydesk.com"
+      ],
+      "colour": "any"
+    },
+    "apple": {
+      "domains": [
+        "apple.com",
+        "appleid.apple.com"
+      ],
+      "colour": "any"
+    },
+    "auth0": {
+      "domains": [
+        "auth0.com"
+      ],
+      "colour": "any"
+    },
+    "authentik": {
+      "domains": [
+        "goauthentik.io"
+      ],
+      "colour": "any"
+    },
+    "barclays": {
+      "domains": [
+        "barclays.co.uk",
+        "barclays.com"
+      ],
+      "colour": "any"
+    },
+    "basecamp": {
+      "domains": [
+        "basecamp.com"
+      ],
+      "colour": "any"
+    },
+    "battledotnet": {
+      "domains": [
+        "battle.net",
+        "blizzard.com"
+      ],
+      "colour": "any"
+    },
+    "binance": {
+      "domains": [
+        "binance.com"
+      ],
+      "colour": "any"
+    },
+    "bitwarden": {
+      "domains": [
+        "bitwarden.com",
+        "bitwarden.eu"
+      ],
+      "colour": "any",
+      "guidelines": "Brand page sets composition and spacing; no colour restriction for referential use."
+    },
+    "brave": {
+      "domains": [
+        "brave.com"
+      ],
+      "colour": "any",
+      "guidelines": "Logo package and colours provided; no stated restriction."
+    },
+    "brex": {
+      "domains": [
+        "brex.com"
+      ],
+      "colour": "any"
+    },
+    "buildkite": {
+      "domains": [
+        "buildkite.com"
+      ],
+      "colour": "any",
+      "guidelines": "Use the assets without altering them."
+    },
+    "bunq": {
+      "domains": [
+        "bunq.com"
+      ],
+      "colour": "any"
+    },
+    "buymeacoffee": {
+      "domains": [
+        "buymeacoffee.com"
+      ],
+      "colour": "any"
+    },
+    "cashapp": {
+      "domains": [
+        "cash.app"
+      ],
+      "colour": "any"
+    },
+    "circleci": {
+      "domains": [
+        "circleci.com"
+      ],
+      "colour": "any"
+    },
+    "clerk": {
+      "domains": [
+        "clerk.com",
+        "clerk.dev"
+      ],
+      "colour": "any"
+    },
+    "clickup": {
+      "domains": [
+        "clickup.com"
+      ],
+      "colour": "any"
+    },
+    "cockroachlabs": {
+      "domains": [
+        "cockroachlabs.com",
+        "cockroachlabs.cloud"
+      ],
+      "colour": "any"
+    },
+    "coda": {
+      "domains": [
+        "coda.io"
+      ],
+      "colour": "any"
+    },
+    "codeberg": {
+      "domains": [
+        "codeberg.org"
+      ],
+      "colour": "any",
+      "guidelines": "Palette with black and white variants; no stated restriction."
+    },
+    "codecov": {
+      "domains": [
+        "codecov.io"
+      ],
+      "colour": "any"
+    },
+    "coinmarketcap": {
+      "domains": [
+        "coinmarketcap.com"
+      ],
+      "colour": "any"
+    },
+    "commerzbank": {
+      "domains": [
+        "commerzbank.de"
+      ],
+      "colour": "any"
+    },
+    "contabo": {
+      "domains": [
+        "contabo.com"
+      ],
+      "colour": "any"
+    },
+    "crunchyroll": {
+      "domains": [
+        "crunchyroll.com"
+      ],
+      "colour": "any"
+    },
+    "dailymotion": {
+      "domains": [
+        "dailymotion.com"
+      ],
+      "colour": "any"
+    },
+    "dashlane": {
+      "domains": [
+        "dashlane.com"
+      ],
+      "colour": "any"
+    },
+    "datadog": {
+      "domains": [
+        "datadoghq.com",
+        "datadoghq.eu"
+      ],
+      "colour": "any",
+      "guidelines": "Purple on light, white on dark; no inversion or modification."
+    },
+    "deutschebank": {
+      "domains": [
+        "deutsche-bank.de",
+        "db.com"
+      ],
+      "colour": "any"
+    },
+    "discord": {
+      "domains": [
+        "discord.com",
+        "discord.gg"
+      ],
+      "colour": "any",
+      "guidelines": "Logo may be used in colour, black or white; no recolouring beyond those."
+    },
+    "docker": {
+      "domains": [
+        "docker.com"
+      ],
+      "colour": "any",
+      "guidelines": "Approved colourways only, sufficient contrast, no effects or distortion."
+    },
+    "dropbox": {
+      "domains": [
+        "dropbox.com"
+      ],
+      "colour": "any"
+    },
+    "ea": {
+      "domains": [
+        "ea.com"
+      ],
+      "colour": "any"
+    },
+    "ebay": {
+      "domains": [
+        "ebay.com"
+      ],
+      "colour": "any"
+    },
+    "elastic": {
+      "domains": [
+        "elastic.co"
+      ],
+      "colour": "any"
+    },
+    "ente": {
+      "domains": [
+        "ente.io"
+      ],
+      "colour": "any"
+    },
+    "etsy": {
+      "domains": [
+        "etsy.com"
+      ],
+      "colour": "any"
+    },
+    "fastly": {
+      "domains": [
+        "fastly.com"
+      ],
+      "colour": "any"
+    },
+    "figma": {
+      "domains": [
+        "figma.com"
+      ],
+      "colour": "mono",
+      "guidelines": "Black and white logo or full-colour logo: shown in the primary text colour only."
+    },
+    "fitbit": {
+      "domains": [
+        "fitbit.com"
+      ],
+      "colour": "any"
+    },
+    "flydotio": {
+      "domains": [
+        "fly.io"
+      ],
+      "colour": "any",
+      "guidelines": "Colour and monochrome logos for low-contrast contexts, under the Fly.io trademark usage terms."
+    },
+    "gandi": {
+      "domains": [
+        "gandi.net"
+      ],
+      "colour": "any"
+    },
+    "ghost": {
+      "domains": [
+        "ghost.org"
+      ],
+      "colour": "any",
+      "guidelines": "Logos and colours provided; no stated restriction."
+    },
+    "gitea": {
+      "domains": [
+        "gitea.com"
+      ],
+      "colour": "any"
+    },
+    "gitee": {
+      "domains": [
+        "gitee.com"
+      ],
+      "colour": "any"
+    },
+    "github": {
+      "domains": [
+        "github.com"
+      ],
+      "colour": "any",
+      "guidelines": "Allowed in white, black, grey or green; integration and social use permitted; no colour mixing or alteration."
+    },
+    "gitkraken": {
+      "domains": [
+        "gitkraken.com"
+      ],
+      "colour": "any"
+    },
+    "gmx": {
+      "domains": [
+        "gmx.net",
+        "gmx.com"
+      ],
+      "colour": "any"
+    },
+    "gogdotcom": {
+      "domains": [
+        "gog.com"
+      ],
+      "colour": "any"
+    },
+    "grafana": {
+      "domains": [
+        "grafana.com"
+      ],
+      "colour": "any"
+    },
+    "gumroad": {
+      "domains": [
+        "gumroad.com"
+      ],
+      "colour": "any"
+    },
+    "gusto": {
+      "domains": [
+        "gusto.com"
+      ],
+      "colour": "any"
+    },
+    "hetzner": {
+      "domains": [
+        "hetzner.com"
+      ],
+      "colour": "any"
+    },
+    "hey": {
+      "domains": [
+        "hey.com"
+      ],
+      "colour": "any"
+    },
+    "huggingface": {
+      "domains": [
+        "huggingface.co"
+      ],
+      "colour": "any",
+      "guidelines": "Logos and colours provided; no stated restriction."
+    },
+    "humblebundle": {
+      "domains": [
+        "humblebundle.com"
+      ],
+      "colour": "any"
+    },
+    "icloud": {
+      "domains": [
+        "icloud.com"
+      ],
+      "colour": "any"
+    },
+    "instagram": {
+      "domains": [
+        "instagram.com"
+      ],
+      "colour": "mono",
+      "guidelines": "Glyph is gradient, black or white: shown in the primary text colour only."
+    },
+    "itchdotio": {
+      "domains": [
+        "itch.io"
+      ],
+      "colour": "any",
+      "guidelines": "Choose the logo colour with the best contrast against the background; no distortion."
+    },
+    "kagi": {
+      "domains": [
+        "kagi.com"
+      ],
+      "colour": "any"
+    },
+    "kakaotalk": {
+      "domains": [
+        "kakao.com"
+      ],
+      "colour": "any"
+    },
+    "keepassxc": {
+      "domains": [
+        "keepassxc.org"
+      ],
+      "colour": "any"
+    },
+    "keeper": {
+      "domains": [
+        "keepersecurity.com"
+      ],
+      "colour": "brand",
+      "guidelines": "Logo colours may not be altered: brand colour only."
+    },
+    "kickstarter": {
+      "domains": [
+        "kickstarter.com"
+      ],
+      "colour": "any"
+    },
+    "klarna": {
+      "domains": [
+        "klarna.com"
+      ],
+      "colour": "any"
+    },
+    "kofi": {
+      "domains": [
+        "ko-fi.com"
+      ],
+      "colour": "any",
+      "guidelines": "Logos and colours provided for spreading the word; no stated restriction."
+    },
+    "kucoin": {
+      "domains": [
+        "kucoin.com"
+      ],
+      "colour": "any"
+    },
+    "leagueoflegends": {
+      "domains": [
+        "leagueoflegends.com"
+      ],
+      "colour": "any"
+    },
+    "linear": {
+      "domains": [
+        "linear.app"
+      ],
+      "colour": "any"
+    },
+    "lyft": {
+      "domains": [
+        "lyft.com"
+      ],
+      "colour": "any"
+    },
+    "mailbox": {
+      "domains": [
+        "mailbox.org"
+      ],
+      "colour": "any"
+    },
+    "mailgun": {
+      "domains": [
+        "mailgun.com"
+      ],
+      "colour": "any"
+    },
+    "mastodon": {
+      "domains": [
+        "joinmastodon.org",
+        "mastodon.social"
+      ],
+      "colour": "any",
+      "guidelines": "Main logo or one-colour black or white version on a contrasting background."
+    },
+    "mega": {
+      "domains": [
+        "mega.nz",
+        "mega.io"
+      ],
+      "colour": "any"
+    },
+    "messenger": {
+      "domains": [
+        "messenger.com"
+      ],
+      "colour": "any",
+      "guidelines": "Facebook Blue, or mono black or white where the primary cannot render."
+    },
+    "miro": {
+      "domains": [
+        "miro.com"
+      ],
+      "colour": "any"
+    },
+    "mongodb": {
+      "domains": [
+        "mongodb.com"
+      ],
+      "colour": "any"
+    },
+    "monzo": {
+      "domains": [
+        "monzo.com"
+      ],
+      "colour": "any"
+    },
+    "myanimelist": {
+      "domains": [
+        "myanimelist.net"
+      ],
+      "colour": "any"
+    },
+    "n26": {
+      "domains": [
+        "n26.com"
+      ],
+      "colour": "any"
+    },
+    "namecheap": {
+      "domains": [
+        "namecheap.com"
+      ],
+      "colour": "any"
+    },
+    "namesilo": {
+      "domains": [
+        "namesilo.com"
+      ],
+      "colour": "any"
+    },
+    "neon": {
+      "domains": [
+        "neon.tech",
+        "neon.com"
+      ],
+      "colour": "any",
+      "guidelines": "Full colour by default, monochrome when the context requires it; no recolouring."
+    },
+    "netlify": {
+      "domains": [
+        "netlify.com"
+      ],
+      "colour": "any",
+      "guidelines": "Light, dark or black single-colour variant; no modification."
+    },
+    "newrelic": {
+      "domains": [
+        "newrelic.com"
+      ],
+      "colour": "brand",
+      "guidelines": "Marks may not be modified: brand colour only."
+    },
+    "nextdns": {
+      "domains": [
+        "nextdns.io"
+      ],
+      "colour": "any"
+    },
+    "notion": {
+      "domains": [
+        "notion.so",
+        "notion.com"
+      ],
+      "colour": "any"
+    },
+    "nuget": {
+      "domains": [
+        "nuget.org"
+      ],
+      "colour": "any"
+    },
+    "nvidia": {
+      "domains": [
+        "nvidia.com"
+      ],
+      "colour": "any"
+    },
+    "obsidian": {
+      "domains": [
+        "obsidian.md"
+      ],
+      "colour": "mono",
+      "guidelines": "Single-colour applications must be black or white: shown in the primary text colour only."
+    },
+    "okx": {
+      "domains": [
+        "okx.com"
+      ],
+      "colour": "any"
+    },
+    "opensea": {
+      "domains": [
+        "opensea.io"
+      ],
+      "colour": "any"
+    },
+    "opnsense": {
+      "domains": [
+        "opnsense.org"
+      ],
+      "colour": "any"
+    },
+    "ovh": {
+      "domains": [
+        "ovh.com",
+        "ovhcloud.com"
+      ],
+      "colour": "any"
+    },
+    "patreon": {
+      "domains": [
+        "patreon.com"
+      ],
+      "colour": "any",
+      "guidelines": "No altering or distorting the marks."
+    },
+    "payoneer": {
+      "domains": [
+        "payoneer.com"
+      ],
+      "colour": "any"
+    },
+    "paypal": {
+      "domains": [
+        "paypal.com"
+      ],
+      "colour": "any",
+      "guidelines": "Primary logo provided in white and black plus monogram; no stated restriction for referential use."
+    },
+    "pfsense": {
+      "domains": [
+        "pfsense.org",
+        "netgate.com"
+      ],
+      "colour": "any"
+    },
+    "pinterest": {
+      "domains": [
+        "pinterest.com"
+      ],
+      "colour": "any",
+      "guidelines": "Primary red, or black or white when colour is limited; no other colour."
+    },
+    "planetscale": {
+      "domains": [
+        "planetscale.com"
+      ],
+      "colour": "any"
+    },
+    "playstation": {
+      "domains": [
+        "playstation.com"
+      ],
+      "colour": "any"
+    },
+    "privateinternetaccess": {
+      "domains": [
+        "privateinternetaccess.com"
+      ],
+      "colour": "any"
+    },
+    "proton": {
+      "domains": [
+        "proton.me"
+      ],
+      "colour": "any"
+    },
+    "protoncalendar": {
+      "domains": [
+        "calendar.proton.me"
+      ],
+      "colour": "any"
+    },
+    "protondrive": {
+      "domains": [
+        "drive.proton.me"
+      ],
+      "colour": "any"
+    },
+    "protonmail": {
+      "domains": [
+        "protonmail.com"
+      ],
+      "colour": "any"
+    },
+    "protonvpn": {
+      "domains": [
+        "protonvpn.com"
+      ],
+      "colour": "any"
+    },
+    "pypi": {
+      "domains": [
+        "pypi.org"
+      ],
+      "colour": "any"
+    },
+    "railway": {
+      "domains": [
+        "railway.com",
+        "railway.app"
+      ],
+      "colour": "any"
+    },
+    "reddit": {
+      "domains": [
+        "reddit.com"
+      ],
+      "colour": "any",
+      "guidelines": "Brand page describes the logo; no restriction on referential use found."
+    },
+    "render": {
+      "domains": [
+        "render.com"
+      ],
+      "colour": "any"
+    },
+    "revolut": {
+      "domains": [
+        "revolut.com"
+      ],
+      "colour": "any"
+    },
+    "riotgames": {
+      "domains": [
+        "riotgames.com"
+      ],
+      "colour": "any"
+    },
+    "robinhood": {
+      "domains": [
+        "robinhood.com"
+      ],
+      "colour": "any"
+    },
+    "rockstargames": {
+      "domains": [
+        "rockstargames.com"
+      ],
+      "colour": "any"
+    },
+    "rubygems": {
+      "domains": [
+        "rubygems.org"
+      ],
+      "colour": "any"
+    },
+    "sentry": {
+      "domains": [
+        "sentry.io"
+      ],
+      "colour": "any"
+    },
+    "shopify": {
+      "domains": [
+        "shopify.com"
+      ],
+      "colour": "mono",
+      "guidelines": "Monotone black or white when full colour is not an option: shown in the primary text colour only."
+    },
+    "signal": {
+      "domains": [
+        "signal.org"
+      ],
+      "colour": "brand",
+      "guidelines": "No alteration other than proportional scaling: brand colour only."
+    },
+    "snyk": {
+      "domains": [
+        "snyk.io"
+      ],
+      "colour": "any"
+    },
+    "soundcloud": {
+      "domains": [
+        "soundcloud.com"
+      ],
+      "colour": "any"
+    },
+    "sourceforge": {
+      "domains": [
+        "sourceforge.net"
+      ],
+      "colour": "any"
+    },
+    "sourcehut": {
+      "domains": [
+        "sr.ht",
+        "sourcehut.org"
+      ],
+      "colour": "any",
+      "guidelines": "Logo dedicated to the public domain (CC0) in black and white."
+    },
+    "square": {
+      "domains": [
+        "squareup.com"
+      ],
+      "colour": "any"
+    },
+    "squareenix": {
+      "domains": [
+        "square-enix.com"
+      ],
+      "colour": "any"
+    },
+    "squarespace": {
+      "domains": [
+        "squarespace.com"
+      ],
+      "colour": "brand",
+      "guidelines": "Colour, shape and proportion may not be modified: brand colour only."
+    },
+    "stackexchange": {
+      "domains": [
+        "stackexchange.com"
+      ],
+      "colour": "brand",
+      "guidelines": "Logos may label the sites inside a product; no alteration: brand colour only."
+    },
+    "stackoverflow": {
+      "domains": [
+        "stackoverflow.com"
+      ],
+      "colour": "brand",
+      "guidelines": "Logos may label the sites inside a product; no alteration: brand colour only."
+    },
+    "steam": {
+      "domains": [
+        "steampowered.com",
+        "steamcommunity.com"
+      ],
+      "colour": "any",
+      "guidelines": "No implied endorsement by Valve."
+    },
+    "strava": {
+      "domains": [
+        "strava.com"
+      ],
+      "colour": "any"
+    },
+    "stripe": {
+      "domains": [
+        "stripe.com"
+      ],
+      "colour": "any"
+    },
+    "substack": {
+      "domains": [
+        "substack.com"
+      ],
+      "colour": "any"
+    },
+    "supabase": {
+      "domains": [
+        "supabase.com"
+      ],
+      "colour": "any"
+    },
+    "surfshark": {
+      "domains": [
+        "surfshark.com"
+      ],
+      "colour": "any"
+    },
+    "tailscale": {
+      "domains": [
+        "tailscale.com"
+      ],
+      "colour": "any"
+    },
+    "target": {
+      "domains": [
+        "target.com"
+      ],
+      "colour": "any"
+    },
+    "teamviewer": {
+      "domains": [
+        "teamviewer.com"
+      ],
+      "colour": "any"
+    },
+    "telegram": {
+      "domains": [
+        "telegram.org"
+      ],
+      "colour": "any"
+    },
+    "threads": {
+      "domains": [
+        "threads.net",
+        "threads.com"
+      ],
+      "colour": "any",
+      "guidelines": "Permission only needed for broadcast, out-of-home or large print."
+    },
+    "tidal": {
+      "domains": [
+        "tidal.com"
+      ],
+      "colour": "any"
+    },
+    "tiktok": {
+      "domains": [
+        "tiktok.com"
+      ],
+      "colour": "any"
+    },
+    "todoist": {
+      "domains": [
+        "todoist.com"
+      ],
+      "colour": "any"
+    },
+    "tradingview": {
+      "domains": [
+        "tradingview.com"
+      ],
+      "colour": "any"
+    },
+    "travisci": {
+      "domains": [
+        "travis-ci.com"
+      ],
+      "colour": "any"
+    },
+    "trezor": {
+      "domains": [
+        "trezor.io"
+      ],
+      "colour": "any"
+    },
+    "truenas": {
+      "domains": [
+        "truenas.com"
+      ],
+      "colour": "any"
+    },
+    "tryhackme": {
+      "domains": [
+        "tryhackme.com"
+      ],
+      "colour": "any"
+    },
+    "ubiquiti": {
+      "domains": [
+        "ui.com",
+        "ubnt.com"
+      ],
+      "colour": "any"
+    },
+    "ubisoft": {
+      "domains": [
+        "ubisoft.com",
+        "ubi.com"
+      ],
+      "colour": "any"
+    },
+    "unraid": {
+      "domains": [
+        "unraid.net"
+      ],
+      "colour": "any"
+    },
+    "valorant": {
+      "domains": [
+        "playvalorant.com"
+      ],
+      "colour": "any"
+    },
+    "vaultwarden": {
+      "domains": [],
+      "colour": "any"
+    },
+    "vercel": {
+      "domains": [
+        "vercel.com"
+      ],
+      "colour": "any",
+      "guidelines": "No modification or implied endorsement; light and dark variants provided."
+    },
+    "wasabi": {
+      "domains": [
+        "wasabi.com"
+      ],
+      "colour": "any"
+    },
+    "whatsapp": {
+      "domains": [
+        "whatsapp.com"
+      ],
+      "colour": "brand",
+      "guidelines": "Logo colours may not be modified: brand colour only."
+    },
+    "wix": {
+      "domains": [
+        "wix.com"
+      ],
+      "colour": "any",
+      "guidelines": "Logo and colour palette provided; no stated restriction."
+    },
+    "wordpress": {
+      "domains": [
+        "wordpress.com"
+      ],
+      "colour": "any",
+      "guidelines": "Name and logo may be used to refer to WordPress; not as part of a product name."
+    },
+    "xero": {
+      "domains": [
+        "xero.com"
+      ],
+      "colour": "any"
+    },
+    "zerotier": {
+      "domains": [
+        "zerotier.com"
+      ],
+      "colour": "any",
+      "guidelines": "Light and dark background logos provided; no stated restriction."
+    },
+    "zoho": {
+      "domains": [
+        "zoho.com",
+        "zoho.eu"
+      ],
+      "colour": "any"
+    }
+  },
+  "aliases": {
+    "1and1": "ionos",
+    "amex": "americanexpress",
+    "appleaccount": "apple",
+    "appleid": "apple",
+    "blizzard": "battledotnet",
+    "dockerhub": "docker",
+    "eaapp": "ea",
+    "electronicarts": "ea",
+    "githubcom": "github",
+    "githubinc": "github",
+    "gmxnet": "gmx",
+    "gog": "gogdotcom",
+    "hetznercloud": "hetzner",
+    "kakao": "kakaotalk",
+    "keepersecurity": "keeper",
+    "mailboxorg": "mailbox",
+    "mastodonsocial": "mastodon",
+    "ovhcloud": "ovh",
+    "playstationnetwork": "playstation",
+    "protonag": "proton",
+    "protonauthenticator": "proton",
+    "protonmailcom": "protonmail",
+    "protonpass": "proton",
+    "psn": "playstation",
+    "pythonpackageindex": "pypi",
+    "riot": "riotgames",
+    "squarecash": "cashapp",
+    "srht": "sourcehut",
+    "steamcommunity": "steam",
+    "steampowered": "steam",
+    "telegrammessenger": "telegram",
+    "ubisoftconnect": "ubisoft",
+    "unifi": "ubiquiti",
+    "wordpresscom": "wordpress"
+  },
+  "excluded": {
+    "1password": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "aliexpress": "Wide wordmark, unreadable as a 20 pt glyph.",
+    "asana": "Coral symbol only on white, light grey or black backgrounds.",
+    "atlassian": "Third-party integration logos are internal only; tile colours tied to collections.",
+    "backblaze": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "bitbucket": "Atlassian logo guidelines: third-party integration logos are internal only.",
+    "blockchaindotcom": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "bluesky": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "bookingdotcom": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "box": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "calendly": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "cloudflare": "Guidelines require written permission for any logo use.",
+    "coinbase": "Wide wordmark, unreadable as a 20 pt glyph.",
+    "confluence": "Atlassian logo guidelines: third-party integration logos are internal only.",
+    "cpanel": "Wide wordmark, unreadable as a 20 pt glyph.",
+    "deezer": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "digitalocean": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "duolingo": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "epicgames": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "evernote": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "expedia": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "expressvpn": "Icon colours tied to specific backgrounds.",
+    "facebook": "The f must always be white, which a knocked-out glyph on a dark tile breaks.",
+    "firebase": "May not be used in a product.",
+    "firefox": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "forgejo": "Licence: CC-BY-SA-4.0.",
+    "garmin": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "githubactions": "Not a sign-in issuer.",
+    "gitlab": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "gmail": "Google brand guidelines: logos may not be modified; no approved one-colour variant.",
+    "godaddy": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "google": "The single-colour G is not an approved variant; the logo may not be modified.",
+    "googlecloud": "Google brand guidelines: logos may not be modified; no approved one-colour variant.",
+    "googledrive": "Google brand guidelines: logos may not be modified; no approved one-colour variant.",
+    "googlegemini": "Google brand guidelines: logos may not be modified; no approved one-colour variant.",
+    "hashicorp": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "homeassistant": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "hostinger": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "hubspot": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "intercom": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "ionos": "Wide wordmark, unreadable as a 20 pt glyph.",
+    "jenkins": "Licence: CC-BY-SA-3.0.",
+    "jetbrains": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "jira": "Atlassian logo guidelines: third-party integration logos are internal only.",
+    "kaggle": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "lastpass": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "launchpad": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "mailchimp": "No combination with other graphics without written consent.",
+    "medium": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "meta": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "mintlify": "Not commonly protected with 2FA.",
+    "mozilla": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "mullvad": "Logos offered for editorial use only.",
+    "nextcloud": "Marks restricted to unmodified Nextcloud distribution; referential app use unclear.",
+    "nordvpn": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "npm": "Logos may only be used with npm permission.",
+    "okta": "Use implying endorsement needs written permission; scope for referential use unclear.",
+    "origin": "Service discontinued; generic name.",
+    "pagerduty": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "plesk": "Wide wordmark, unreadable as a 20 pt glyph.",
+    "plex": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "porkbun": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "proxmox": "Artwork use requires prior written permission when unsure.",
+    "redis": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "roblox": "Commercial use requires approval.",
+    "samsung": "Wide wordmark, unreadable as a 20 pt glyph.",
+    "snapchat": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "spotify": "Integrations must use the full logo; the icon alone only as an app icon.",
+    "starlingbank": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "synology": "Logo use limited to Synology marketing or compatibility claims.",
+    "terraform": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "trello": "Atlassian logo guidelines: third-party integration logos are internal only.",
+    "tumblr": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "tuta": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "twitch": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "uber": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "uphold": "Mono variant only for low-reproduction environments.",
+    "valve": "Wide wordmark, unreadable as a 20 pt glyph.",
+    "vault": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "venmo": "The V monogram is reserved for Venmo social identity.",
+    "vimeo": "Only permitted colours; the Simple Icons hex is not one of them.",
+    "vultr": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "webex": "Licence: custom.",
+    "wise": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "x": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "ycombinator": "Not commonly protected with 2FA.",
+    "youtube": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "zendesk": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission.",
+    "zoom": "Guidelines could not be confirmed to allow a one-colour glyph identifying the account, or require permission."
+  }
+}
