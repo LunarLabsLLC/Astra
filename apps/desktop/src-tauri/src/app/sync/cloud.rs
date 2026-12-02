@@ -224,10 +224,15 @@ pub(in crate::app) fn await_callback(
 
 fn answer(mut stream: TcpStream, connect: &ConnectSession) -> Option<Outcome<Zeroizing<String>>> {
     stream.set_nonblocking(false).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
     let mut request = Zeroizing::new(Vec::new());
     let mut chunk = [0u8; 1024];
-    while !request.contains(&b'\n') && request.len() < MAX_CALLBACK_REQUEST {
+    while !request.windows(4).any(|end| end == b"\r\n\r\n") && request.len() < MAX_CALLBACK_REQUEST
+    {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
         match stream.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(read) => request.extend_from_slice(&chunk[..read]),

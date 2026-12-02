@@ -1661,6 +1661,42 @@ fn the_browser_wait_stops_on_cancel_lock_or_timeout() {
 }
 
 #[test]
+fn a_slow_browser_request_cannot_hold_the_wait_open() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connect = astra_sync::ConnectSession::loopback(
+        astra_sync::ConnectFlow::Enrol,
+        Some(astra_sync::SCALA_CLOUD_CONNECT_URL),
+        port,
+    )
+    .unwrap();
+    let trickle = std::thread::spawn(move || {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        for _ in 0..20 {
+            if stream.write_all(b"G").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+    let started = Instant::now();
+    assert_eq!(
+        super::sync::cloud::await_callback(
+            &listener,
+            &connect,
+            &|| true,
+            Instant::now() + Duration::from_secs(3)
+        )
+        .err(),
+        Some(UiError::CloudTimeout)
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    trickle.join().unwrap();
+}
+
+#[test]
 fn scala_cloud_needs_an_open_vault_and_one_attempt_at_a_time() {
     let fixture = fixture(false);
     assert_eq!(fixture.desktop.cloud_status(), Err(UiError::Locked));
