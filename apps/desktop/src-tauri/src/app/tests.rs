@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use astra_crypto::KEY_LEN;
 use zeroize::Zeroizing;
@@ -1569,4 +1570,162 @@ fn unsupported_vault_reports_status_and_only_resets_when_unsupported() {
     let after = fixture.desktop.status().unwrap();
     assert!(!after.exists && !after.unsupported);
     assert!(!fixture.desktop.binding_path.exists());
+}
+
+fn callback(requests: &'static [&'static [u8]]) -> (Result<String, UiError>, Vec<String>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connect = astra_sync::ConnectSession::loopback(
+        astra_sync::ConnectFlow::Enrol,
+        Some(astra_sync::SCALA_CLOUD_CONNECT_URL),
+        port,
+    )
+    .unwrap();
+    let browser = std::thread::spawn(move || {
+        requests
+            .iter()
+            .map(|request| {
+                let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                stream.write_all(request).unwrap();
+                stream.shutdown(std::net::Shutdown::Write).unwrap();
+                let mut reply = String::new();
+                let _ = stream.read_to_string(&mut reply);
+                reply
+            })
+            .collect::<Vec<_>>()
+    });
+    let result = super::sync::cloud::await_callback(
+        &listener,
+        &connect,
+        &|| true,
+        Instant::now() + Duration::from_secs(20),
+    )
+    .map(|code| code.to_string());
+    (result, browser.join().unwrap())
+}
+
+#[test]
+fn the_browser_return_hands_back_one_code_and_ignores_other_requests() {
+    let (code, replies) = callback(&[
+        b"",
+        b"GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        b"POST /?code=abc HTTP/1.1\r\n\r\n",
+        b"GET /?code=one-time%2Bcode HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    ]);
+    assert_eq!(code.unwrap(), "one-time+code");
+    assert_eq!(replies[0], "");
+    assert!(replies[1].starts_with("HTTP/1.1 404"));
+    assert!(replies[2].starts_with("HTTP/1.1 404"));
+    assert!(replies[3].starts_with("HTTP/1.1 200 OK"));
+    assert!(replies[3].contains("Cache-Control: no-store"));
+    assert!(replies[3].contains("Return to Astra"));
+    assert!(!replies[3].contains("one-time"));
+}
+
+#[test]
+fn a_cancelled_or_forged_browser_return_ends_the_attempt() {
+    let (cancelled, replies) = callback(&[b"GET /?error=access_denied HTTP/1.1\r\n\r\n"]);
+    assert_eq!(cancelled, Err(UiError::CloudCancelled));
+    assert!(replies[0].contains("Sign-in cancelled"));
+    const FORGED: [&[&[u8]]; 3] = [
+        &[b"GET /?code=a&code=b HTTP/1.1\r\n\r\n"],
+        &[b"GET /?error=server_error HTTP/1.1\r\n\r\n"],
+        &[b"GET /?state=x HTTP/1.1\r\n\r\n"],
+    ];
+    for forged in FORGED {
+        assert_eq!(callback(forged).0, Err(UiError::CloudFailed));
+    }
+}
+
+#[test]
+fn the_browser_wait_stops_on_cancel_lock_or_timeout() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let connect = astra_sync::ConnectSession::loopback(
+        astra_sync::ConnectFlow::Enrol,
+        Some(astra_sync::SCALA_CLOUD_CONNECT_URL),
+        listener.local_addr().unwrap().port(),
+    )
+    .unwrap();
+    let later = Instant::now() + Duration::from_secs(20);
+    assert_eq!(
+        super::sync::cloud::await_callback(&listener, &connect, &|| false, later).err(),
+        Some(UiError::Locked)
+    );
+    assert_eq!(
+        super::sync::cloud::await_callback(&listener, &connect, &|| true, Instant::now()).err(),
+        Some(UiError::CloudTimeout)
+    );
+}
+
+#[test]
+fn a_slow_browser_request_cannot_hold_the_wait_open() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connect = astra_sync::ConnectSession::loopback(
+        astra_sync::ConnectFlow::Enrol,
+        Some(astra_sync::SCALA_CLOUD_CONNECT_URL),
+        port,
+    )
+    .unwrap();
+    let trickle = std::thread::spawn(move || {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        for _ in 0..20 {
+            if stream.write_all(b"G").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+    let started = Instant::now();
+    assert_eq!(
+        super::sync::cloud::await_callback(
+            &listener,
+            &connect,
+            &|| true,
+            Instant::now() + Duration::from_secs(3)
+        )
+        .err(),
+        Some(UiError::CloudTimeout)
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    trickle.join().unwrap();
+}
+
+#[test]
+fn scala_cloud_needs_an_open_vault_and_one_attempt_at_a_time() {
+    let fixture = fixture(false);
+    assert_eq!(fixture.desktop.cloud_status(), Err(UiError::Locked));
+    assert_eq!(
+        fixture.desktop.cloud_connect(|_| unreachable!()),
+        Err(UiError::Locked)
+    );
+    fixture.desktop.create_vault(password()).unwrap();
+    assert_eq!(fixture.desktop.cloud_status(), Ok(None));
+    let running = Arc::new(AtomicBool::new(false));
+    *fixture.desktop.cloud.lock().unwrap() = Some(running.clone());
+    assert_eq!(
+        fixture.desktop.cloud_connect(|_| unreachable!()),
+        Err(UiError::SyncBusy)
+    );
+    fixture.desktop.cloud_cancel();
+    assert!(running.load(Ordering::SeqCst));
+}
+
+#[test]
+fn gateway_refusals_map_to_their_own_messages() {
+    use astra_sync::ConnectError;
+    for (error, expected) in [
+        (ConnectError::InvalidGrant, UiError::CloudExpired),
+        (ConnectError::AccountLimit, UiError::CloudLimit),
+        (ConnectError::RateLimited, UiError::SyncRateLimited),
+        (ConnectError::Gateway(502), UiError::CloudFailed),
+        (ConnectError::Cancelled, UiError::CloudCancelled),
+    ] {
+        assert_eq!(super::sync::cloud::cloud_error(error), expected);
+    }
 }

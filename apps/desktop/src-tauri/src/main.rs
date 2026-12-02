@@ -56,6 +56,9 @@ macro_rules! commands {
             shell::ipc::sync_status,
             shell::ipc::sync_now,
             shell::ipc::turn_on_sync,
+            shell::ipc::cloud_status,
+            shell::ipc::cloud_connect,
+            shell::ipc::cloud_cancel,
             $($extra),*
         ]
     };

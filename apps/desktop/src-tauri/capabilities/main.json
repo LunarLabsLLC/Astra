@@ -50,6 +50,9 @@
     "allow-pairing-receive",
     "allow-sync-status",
     "allow-sync-now",
-    "allow-turn-on-sync"
+    "allow-turn-on-sync",
+    "allow-cloud-status",
+    "allow-cloud-connect",
+    "allow-cloud-cancel"
   ]
 }

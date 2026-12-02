@@ -106,7 +106,7 @@ input::placeholder{color:var(--text-tertiary)}
 .btn .kbd{background:none;border-color:currentColor;color:inherit}
 .btn.busy,.pfoot .busy{position:relative;color:transparent}
 .btn.busy::after,.pfoot .busy::after{content:"";position:absolute;width:16px;height:16px;border-radius:999px;border:2px solid var(--btn-fg);border-right-color:transparent;animation:spin 1000ms linear infinite}
-.btn.sec.busy::after,.pfoot .busy::after{border-color:var(--text-primary);border-right-color:transparent}
+.btn.sec.busy::after,.btn.busy:disabled::after,.pfoot .busy::after{border-color:var(--text-primary);border-right-color:transparent}
 @keyframes spin{to{transform:rotate(360deg)}}
 .meta{margin-top:24px}
 .meta div{min-height:40px;display:flex;align-items:center;border-top:1px solid var(--border-subtle)}
