@@ -57,6 +57,14 @@ struct AddFlow: View {
                 case .scan: ScannerView(route: $route)
                 case .manual: ManualEntryView(vaultId: vaultId)
                 case .review(let uri): ReviewView(link: SetupLink(uri), vaultId: vaultId)
+                case .importFlow:
+                    ImportSourceView(
+                        vaultId: vaultId,
+                        inSheet: true,
+                        onScanQR: { route = .scan },
+                        onClose: { dismiss() },
+                        onFinishToCodes: { dismiss() }
+                    )
                 }
             }
             .background(Palette.canvas.ignoresSafeArea())
@@ -103,6 +111,11 @@ struct AddMenu: View {
                 if let error {
                     InlineError(text: error).padding(.horizontal, Space.s4).padding(.top, Space.s2)
                 }
+                RowDivider()
+                Button { route = .importFlow } label: {
+                    ListRow(systemImage: "square.and.arrow.down", title: "Import from another app", chevron: false)
+                }
+                .accessibilityIdentifier("import-from-app")
                 Spacer()
             }
             .buttonStyle(.plain)

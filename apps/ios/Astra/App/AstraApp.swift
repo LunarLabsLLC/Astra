@@ -62,12 +62,16 @@ struct RootView: View {
 }
 
 struct MainTabs: View {
+    @EnvironmentObject private var model: AppModel
+
     var body: some View {
-        TabView {
+        TabView(selection: $model.selectedTab) {
             CodesView()
                 .tabItem { Label { Text("Codes") } icon: { Image("Mark") } }
+                .tag(AppModel.Tab.codes)
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "slider.horizontal.3") }
+                .tag(AppModel.Tab.settings)
         }
     }
 }

@@ -157,6 +157,7 @@ struct SecureInput: View {
     var invalid = false
     var newPassword = false
     var mono = false
+    var autofill = true
     @State private var revealed = false
     @FocusState private var focused: Bool
 
@@ -176,7 +177,7 @@ struct SecureInput: View {
                 .foregroundStyle(Palette.textPrimary)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .textContentType(mono ? nil : newPassword ? .newPassword : .password)
+                .textContentType(!autofill || mono ? nil : newPassword ? .newPassword : .password)
                 .focused($focused)
                 .accessibilityLabel(label)
                 Button {
@@ -342,13 +343,15 @@ struct ListRow: View {
     let title: String
     var detail: String?
     var tint: Color = Palette.textPrimary
+    var iconTint: Color? = nil
     var chevron = true
     var verticalPadding: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: Space.s3) {
+        HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: Space.s3) {
             if let systemImage {
-                Image(systemName: systemImage).foregroundStyle(tint == Palette.textPrimary ? Palette.textSecondary : tint)
+                Image(systemName: systemImage).foregroundStyle(iconTint ?? (tint == Palette.textPrimary ? Palette.textSecondary : tint))
                     .frame(width: Size.iconLg).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 2) {
