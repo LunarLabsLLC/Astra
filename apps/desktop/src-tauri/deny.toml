@@ -20,6 +20,10 @@ crate = "foldhash@0.2.0"
 allow = ["Zlib"]
 
 [[licenses.exceptions]]
+crate = "zlib-rs@0.6.9"
+allow = ["Zlib"]
+
+[[licenses.exceptions]]
 crate = "cssparser"
 allow = ["MPL-2.0"]
 
