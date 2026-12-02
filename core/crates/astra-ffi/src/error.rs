@@ -1,4 +1,5 @@
 use astra_crypto::{CryptoError, RecoveryKeyError};
+use astra_import::ImportError;
 use astra_otp::{SecretError, UriError};
 use astra_sync::{CounterDrift, SyncError};
 use astra_vault::{EnvelopeError, VaultError};
@@ -85,8 +86,43 @@ pub enum AstraError {
     LinkTokenInvalid,
     #[error("the device enrolment may have been appended without publishing the pairing mailbox")]
     PairingIncomplete,
+    #[error("the import file could not be read")]
+    Import { reason: ImportFailure },
+    #[error("no import preview with this ticket is waiting")]
+    NoPendingImport,
     #[error("an internal error occurred")]
     Internal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ImportFailure {
+    TooLarge,
+    TooManyItems,
+    UnknownFormat,
+    Malformed,
+    PasswordRequired,
+    WrongPassword,
+    UnsupportedKdf,
+    EncryptedUnsupported,
+    AccountEncrypted,
+}
+
+impl From<ImportError> for AstraError {
+    fn from(error: ImportError) -> Self {
+        Self::Import {
+            reason: match error {
+                ImportError::TooLarge => ImportFailure::TooLarge,
+                ImportError::TooManyItems => ImportFailure::TooManyItems,
+                ImportError::UnknownFormat => ImportFailure::UnknownFormat,
+                ImportError::Malformed => ImportFailure::Malformed,
+                ImportError::PasswordRequired => ImportFailure::PasswordRequired,
+                ImportError::WrongPassword => ImportFailure::WrongPassword,
+                ImportError::UnsupportedKdf => ImportFailure::UnsupportedKdf,
+                ImportError::EncryptedUnsupported => ImportFailure::EncryptedUnsupported,
+                ImportError::AccountEncrypted => ImportFailure::AccountEncrypted,
+            },
+        }
+    }
 }
 
 impl From<VaultError> for AstraError {

@@ -4,8 +4,8 @@ title = "project gitleaks config"
 useDefault = true
 
 [[allowlists]]
-description = "RFC 4226 and RFC 6238 public test seed 12345678901234567890 in base32 inside otpauth test vectors, otp tests and fuzz seeds, not a credential; owner engineering, no ticket, review by 2027-05-28"
-paths = ['''^(spec/vectors/otp/otpauth\.json|core/fuzz/seeds/otpauth_parse/[^/]+|core/crates/astra-otp/tests/[a-z_]+\.rs)$''']
+description = "RFC 4226 and RFC 6238 public test seed 12345678901234567890 in base32 inside otpauth test vectors, otp tests, import fixtures and fuzz seeds, not a credential; owner engineering, no ticket, review by 2027-05-28"
+paths = ['''^(spec/vectors/otp/otpauth\.json|core/fuzz/seeds/(otpauth_parse|import_parse)/[^/]+|core/crates/astra-otp/tests/[a-z_]+\.rs|core/crates/astra-import/tests/fixtures/[a-z0-9.-]+)$''']
 regexes = ['''(?i)GEZDGNBVGY3TQOJQ''']
 condition = "AND"
 

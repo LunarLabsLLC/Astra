@@ -19,6 +19,7 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 astra-crypto = { version = "0.0.0", path = "../astra-crypto" }
+astra-import = { version = "0.0.0", path = "../astra-import" }
 astra-otp = { version = "0.0.0", path = "../astra-otp" }
 astra-sync = { version = "0.0.0", path = "../astra-sync" }
 astra-vault = { version = "0.0.0", path = "../astra-vault" }
