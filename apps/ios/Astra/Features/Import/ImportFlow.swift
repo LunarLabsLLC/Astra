@@ -656,7 +656,7 @@ private struct ImportReviewView: View {
         Task {
             do {
                 let summary = try await Task.detached(priority: .userInitiated) {
-                    try store.applyImport(ticket: ticket, selected: ordered, folderId: folderId)
+                    try store.applyImport(ticket: ticket, selected: ordered, folderId: folderId, progress: nil)
                 }.value
                 model.wrote()
                 session.fileData = Data()

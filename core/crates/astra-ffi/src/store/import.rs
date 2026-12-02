@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use astra_import::{Candidate, Format, SkipReason, Skipped, Warning};
 use astra_otp::{Algorithm, OtpKind, OtpUri};
-use astra_vault::{AddOutcome, EntryEdit, Match, VaultId, classify};
+use astra_vault::{AddOutcome, Match, VaultId, classify};
 use zeroize::Zeroizing;
 
 use super::{existing, hex, item, vault};
@@ -82,6 +84,11 @@ pub struct ImportSummary {
     pub duplicates: u32,
 }
 
+#[uniffi::export(with_foreign)]
+pub trait ImportProgress: Send + Sync {
+    fn advanced(&self, done: u32, total: u32);
+}
+
 #[uniffi::export]
 impl AstraStore {
     pub fn preview_import(
@@ -142,6 +149,7 @@ impl AstraStore {
         ticket: String,
         selected: Vec<u32>,
         folder_id: Option<String>,
+        progress: Option<Arc<dyn ImportProgress>>,
     ) -> Result<ImportSummary, AstraError> {
         self.with(|session| {
             let folder = folder_id.as_deref().map(item).transpose()?;
@@ -169,31 +177,26 @@ impl AstraStore {
                     return Err(AstraError::NotFound);
                 }
             }
-            let mut summary = ImportSummary {
-                added: 0,
-                duplicates: 0,
-            };
-            for index in selected {
-                let Some(otp) = pending.entries[index as usize].take() else {
-                    continue;
-                };
-                match session.store.add_entry(pending.vault, otp, true)? {
-                    AddOutcome::Added(entry_id) => {
-                        if folder.is_some() {
-                            session.store.edit_entry(
-                                pending.vault,
-                                entry_id,
-                                EntryEdit::Folder(folder),
-                            )?;
+            let otps: Vec<OtpUri> = selected
+                .into_iter()
+                .filter_map(|index| pending.entries[index as usize].take())
+                .collect();
+            let outcomes =
+                session
+                    .store
+                    .import_entries(pending.vault, otps, folder, &mut |done, total| {
+                        if let Some(progress) = &progress {
+                            progress.advanced(done as u32, total as u32);
                         }
-                        summary.added += 1;
-                    }
-                    AddOutcome::Duplicate(_) | AddOutcome::PossibleSeedSwap(_) => {
-                        summary.duplicates += 1;
-                    }
-                }
-            }
-            Ok(summary)
+                    })?;
+            let added = outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, AddOutcome::Added(_)))
+                .count() as u32;
+            Ok(ImportSummary {
+                added,
+                duplicates: outcomes.len() as u32 - added,
+            })
         })
     }
 }

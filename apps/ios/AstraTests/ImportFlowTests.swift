@@ -232,7 +232,8 @@ final class ImportFlowTests: XCTestCase {
         let summary = try store.applyImport(
             ticket: preview.ticket,
             selected: plan.orderedSelection(plan.defaultSelection),
-            folderId: workFolder
+            folderId: workFolder,
+            progress: nil
         )
         XCTAssertEqual(summary.added, 1)
 
