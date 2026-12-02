@@ -48,3 +48,4 @@ In the repository:
 Private and proprietary. Copyright Scala Studios. No license is granted to use, copy or distribute this code. A license will be chosen if that changes.
 
 Astra is developed, published and copyrighted by Scala Studios.
+
