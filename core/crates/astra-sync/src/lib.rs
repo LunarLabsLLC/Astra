@@ -1,6 +1,7 @@
 pub mod api;
 pub mod cbor;
 mod client;
+mod connect;
 mod error;
 pub mod pairing;
 mod pairing_session;
@@ -24,6 +25,11 @@ pub use astra_vault::{
     ServerReceipt, counter_drift,
 };
 pub use client::{Client, ClientRequest, Pull, PushOutcome, RequestStamp, VaultPush};
+pub use connect::{
+    ConnectError, ConnectFlow, ConnectSession, MAX_CONNECT_TOKEN_LEN, MAX_GATEWAY_RESPONSE_LEN,
+    SCALA_CLOUD_CONNECT_URL, SCALA_CLOUD_ENROL_TOKEN_URL, SCALA_CLOUD_LINK_TOKEN_URL,
+    SCALA_CLOUD_SYNC_URL,
+};
 pub use error::SyncError;
 pub use pairing::{
     MAX_PAIRING_PAYLOAD_LEN, MAX_PAIRING_QR_LEN, MAX_PAIRING_RECEIPTS, PAIRING_BLOB_INFO,

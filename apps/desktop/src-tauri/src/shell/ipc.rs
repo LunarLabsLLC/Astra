@@ -389,3 +389,28 @@ pub async fn turn_on_sync(
     super::state_changed(&app);
     result
 }
+
+#[tauri::command]
+pub async fn cloud_status(desktop: Shared<'_>) -> Reply<Option<bool>> {
+    run(&desktop, |desktop| desktop.cloud_status()).await
+}
+
+#[tauri::command]
+pub async fn cloud_connect(app: AppHandle, desktop: Shared<'_>) -> Reply<()> {
+    let opener = app.clone();
+    let result = run(&desktop, move |desktop| {
+        desktop.cloud_connect(|url| crate::platform::linux::browser::open(&opener, url))
+    })
+    .await;
+    if result != Err(UiError::CloudCancelled) {
+        super::show_main(&app);
+    }
+    super::state_changed(&app);
+    result
+}
+
+#[tauri::command]
+pub async fn cloud_cancel(desktop: Shared<'_>) -> Reply<()> {
+    desktop.cloud_cancel();
+    Ok(())
+}
