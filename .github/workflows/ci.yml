@@ -24,6 +24,44 @@ env:
   CARGO_DENY_SHA256: 9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      verify: ${{ steps.filter.outputs.verify }}
+      desktop: ${{ steps.filter.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          if [ "$EVENT_NAME" != pull_request ]; then
+            echo "verify=true" >> "$GITHUB_OUTPUT"
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          verify=false
+          desktop=false
+          files="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+          while IFS= read -r file; do
+            case "$file" in
+              *.md | assets/* | spikes/* | .claude/*) ;;
+              apps/ios/*) ;;
+              apps/desktop/*) desktop=true ;;
+              *) verify=true; desktop=true ;;
+            esac
+          done <<< "$files"
+          echo "verify=$verify" | tee -a "$GITHUB_OUTPUT"
+          echo "desktop=$desktop" | tee -a "$GITHUB_OUTPUT"
+
   conventional-commits:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -70,6 +108,8 @@ jobs:
         run: gitleaks git --redact --no-banner .
 
   verify:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.verify == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -142,6 +182,8 @@ jobs:
         run: gradle --no-daemon test
 
   desktop:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.desktop == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
