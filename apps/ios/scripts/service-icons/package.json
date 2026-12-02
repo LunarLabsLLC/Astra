@@ -1,0 +1,7 @@
+{
+  "name": "astra-service-icons",
+  "private": true,
+  "devDependencies": {
+    "simple-icons": "16.39.0"
+  }
+}

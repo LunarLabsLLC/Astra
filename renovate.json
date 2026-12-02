@@ -87,6 +87,17 @@
         "dependencies",
         "security-review"
       ]
+    },
+    {
+      "matchFileNames": [
+        "apps/ios/scripts/service-icons/package.json"
+      ],
+      "automerge": false,
+      "groupName": "service icons",
+      "labels": [
+        "dependencies",
+        "brand-review"
+      ]
     }
   ],
   "customManagers": [
