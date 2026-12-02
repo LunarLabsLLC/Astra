@@ -26,9 +26,27 @@ apps/ios/scripts/build-core.sh
 open apps/ios/Astra.xcodeproj
 ```
 
-`build-core.sh` builds `astra-ffi` as a static library for `aarch64-apple-ios` and `aarch64-apple-ios-sim`, wraps both in `Generated/AstraFFI.xcframework`, and generates the Swift bindings into `Generated/AstraFFI.swift` with UniFFI's `uniffi-bindgen` from the same library. Run it again after any change in `core/`.
+`build-core.sh` builds `astra-ffi` as a static library for `aarch64-apple-ios` and `aarch64-apple-ios-sim`, wraps both in `AstraKit/Generated/AstraFFIRust.xcframework`, and generates the Swift bindings into `AstraKit/Generated/AstraFFI/AstraFFI.swift` with UniFFI's `uniffi-bindgen` from the same library. Run it again after any change in `core/`.
 
 The bindings are generated, not committed. UniFFI checks at startup that the Swift file and the library came from the same API, so a committed file that falls behind the core fails at runtime. Generating both in one run keeps them in step. Rust is needed for the library anyway.
+
+## Layout
+
+The app target in `Astra.xcodeproj` is a thin shell: the `@main` entry in `Astra/App`, the asset catalog, fonts, service icon data, privacy manifest, `Info.plist` and entitlements. Everything else lives in the local Swift package `AstraKit`, one module per area. Each module depends only on the ones below it:
+
+| Module | Holds | Depends on |
+| --- | --- | --- |
+| `AstraRoot` | root view, tabs, privacy cover | Onboarding, Codes, Settings, Design, Core |
+| `AstraOnboarding` | create vault, Recovery Key, unlock | Design, Core, FFI |
+| `AstraCodes` | codes list, rows, account details, countdown | Sync, Add, Design, Core, FFI |
+| `AstraSettings` | settings, vaults, Trash, licences | Sync, Add, Design, Core, FFI |
+| `AstraSync` | sync setup and pairing | Add, Design, Core, FFI |
+| `AstraAdd` | add, scan, import | Design, Core, FFI |
+| `AstraDesign` | tokens, type, shared components | Core, FFI |
+| `AstraCore` | `AppModel`, device keys, vault data, sync transport, Scala Cloud, copy | FFI |
+| `AstraFFI` | generated bindings over `AstraFFIRust.xcframework` | |
+
+Cross-module API uses `package` access. Only what the app target touches is `public`. Resources stay in the app bundle and are read through `Bundle.main`.
 
 ## Service icons
 
@@ -49,7 +67,7 @@ apps/ios/scripts/test.sh
 apps/ios/scripts/test.sh --screenshots
 ```
 
-The script creates its own simulator, enrols simulated Face ID with `notifyutil`, runs the unit tests (`AstraTests`, hosted in the app) and the end-to-end UI test, then deletes the simulator. The UI test creates a vault, adds an account by typing its setup key, checks that a code is shown, copies it, locks by leaving the app and unlocks with a simulated Face ID match. `--screenshots` also runs the screenshot tour in light and dark and exports the images to `build/screenshots/`.
+The script creates its own simulator, enrols simulated Face ID with `notifyutil`, runs the unit tests (`AstraCoreTests`, `AstraAddTests` and `AstraCodesTests` in the package, and `AstraTests`, hosted in the app for the tests that read the Keychain or the bundled resources) and the end-to-end UI test, then deletes the simulator. The UI test creates a vault, adds an account by typing its setup key, checks that a code is shown, copies it, locks by leaving the app and unlocks with a simulated Face ID match. `--screenshots` also runs the screenshot tour in light and dark and exports the images to `build/screenshots/`.
 
 There is no macOS runner in CI yet. Until there is, run the two commands above on a Mac before merging a change under `apps/ios/` or `core/crates/astra-ffi/`.
 

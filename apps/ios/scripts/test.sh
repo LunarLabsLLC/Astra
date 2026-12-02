@@ -26,6 +26,9 @@ run() {
 rm -rf "$build/tests.xcresult"
 run -resultBundlePath "$build/tests.xcresult" \
   -only-testing:AstraTests \
+  -only-testing:AstraCoreTests \
+  -only-testing:AstraAddTests \
+  -only-testing:AstraCodesTests \
   -only-testing:AstraUITests/AstraUITests/testCreateAddCopyLockAndUnlock \
   -only-testing:AstraUITests/AstraUITests/testSyncSetupRequiresInviteAndHTTPS \
   -only-testing:AstraUITests/AstraUITests/testImportShowsProgressThenImported \

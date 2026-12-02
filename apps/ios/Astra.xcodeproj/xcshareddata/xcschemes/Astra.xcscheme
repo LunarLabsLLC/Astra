@@ -15,6 +15,18 @@
             </BuildableReference>
          </TestableReference>
          <TestableReference skipped = "NO">
+            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "AstraCoreTests" BuildableName = "AstraCoreTests" BlueprintName = "AstraCoreTests" ReferencedContainer = "container:AstraKit">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference skipped = "NO">
+            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "AstraAddTests" BuildableName = "AstraAddTests" BlueprintName = "AstraAddTests" ReferencedContainer = "container:AstraKit">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference skipped = "NO">
+            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "AstraCodesTests" BuildableName = "AstraCodesTests" BlueprintName = "AstraCodesTests" ReferencedContainer = "container:AstraKit">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference skipped = "NO">
             <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "A50000000000000000000007" BuildableName = "AstraUITests.xctest" BlueprintName = "AstraUITests" ReferencedContainer = "container:Astra.xcodeproj">
             </BuildableReference>
          </TestableReference>

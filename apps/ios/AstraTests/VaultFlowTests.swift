@@ -1,7 +1,8 @@
+import AstraFFI
 import CryptoKit
 import SQLite3
 import XCTest
-@testable import Astra
+@testable import AstraCore
 
 final class VaultFlowTests: XCTestCase {
     private var directory: URL!
