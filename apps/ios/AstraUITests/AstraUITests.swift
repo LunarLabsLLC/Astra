@@ -124,6 +124,37 @@ final class AstraUITests: XCTestCase {
         XCTAssertFalse(turnOn.isEnabled)
     }
 
+    func testImportShowsProgressThenImported() {
+        app.launchArguments = ["-astra-reset", "-astra-import-demo"]
+        app.launch()
+        app.buttons["create-vault"].tap()
+        app.buttons["use-biometry"].tap()
+        app.buttons["Skip"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["saved-key"].firstMatch.waitForExistence(timeout: 20))
+        app.descendants(matching: .any)["saved-key"].firstMatch.tap()
+        app.buttons["continue"].tap()
+        app.buttons["first-account"].tap()
+        XCTAssertTrue(app.navigationBars["Codes"].waitForExistence(timeout: 5))
+        let tour = Tour(app: app, scheme: ProcessInfo.processInfo.environment["ASTRA_APPEARANCE"] ?? "light")
+        app.buttons["add-account"].tap()
+        app.buttons["import-from-app"].tap()
+        app.buttons["import-source-protonAuthenticator"].tap()
+        app.buttons["import-choose-file"].tap()
+        let commit = app.buttons["import-commit"]
+        XCTAssertTrue(commit.waitForExistence(timeout: 10))
+        commit.tap()
+        XCTAssertTrue(app.staticTexts["Importing 24 accounts"].waitForExistence(timeout: 2))
+        tour.shot("28-import-progress")
+        XCTAssertTrue(app.buttons["import-done"].waitForExistence(timeout: 10))
+        let header = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "24 accounts imported")).firstMatch
+        XCTAssertTrue(header.exists)
+        tour.shot("29-imported")
+        app.buttons["import-done"].tap()
+        XCTAssertTrue(app.navigationBars["Codes"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["code-row-GitHub"].firstMatch.waitForExistence(timeout: 5))
+        tour.shot("30-codes-imported")
+    }
+
     func testScreenshotTour() {
         let tour = Tour(app: app, scheme: ProcessInfo.processInfo.environment["ASTRA_APPEARANCE"] ?? "light")
         app.launchArguments = ["-astra-reset", "-astra-seed"]

@@ -29,11 +29,12 @@ struct Mark: View {
     var size: CGFloat = 24
     var fill: Color = Palette.markBody
     var point: Color = Palette.markPoint
+    var lift: CGFloat = 0
 
     var body: some View {
         ZStack {
             MarkBody().fill(fill)
-            MarkPoint().fill(point)
+            MarkPoint().fill(point).offset(y: -lift)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
@@ -384,8 +385,34 @@ struct Card<Content: View>: View {
 }
 
 struct RowDivider: View {
+    var inset: CGFloat = Space.s4
+
     var body: some View {
-        Rectangle().fill(Palette.borderSubtle).frame(height: 1).padding(.leading, Space.s4)
+        Rectangle().fill(Palette.borderSubtle).frame(height: 1).padding(.leading, inset)
+    }
+}
+
+struct TrackBar: View {
+    let fraction: Double
+    var tone: Color = Palette.accent
+
+    var body: some View {
+        Capsule()
+            .fill(Palette.countdownTrack)
+            .overlay(alignment: .leading) {
+                GeometryReader { geometry in
+                    Capsule()
+                        .fill(tone)
+                        .frame(width: geometry.size.width * min(max(fraction, 0), 1))
+                }
+            }
+            .frame(height: Size.track)
+    }
+}
+
+struct TrackBarProgressStyle: ProgressViewStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        TrackBar(fraction: configuration.fractionCompleted ?? 0)
     }
 }
 

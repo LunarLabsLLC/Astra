@@ -201,6 +201,22 @@ enum ImportText {
         "\(Messages.accounts(count)) imported"
     }
 
+    static let keepOpen = "Keep Astra open until this finishes."
+    static let closesFirst = "If Astra closes first, nothing is imported and you can try again."
+    static let progressLabel = "Import progress"
+
+    static func importingTitle(_ count: Int) -> String {
+        "Importing \(Messages.accounts(count))"
+    }
+
+    static func progressCount(done: Int, total: Int) -> String {
+        "\(done) of \(total)"
+    }
+
+    static func progressAnnouncement(done: Int, total: Int) -> String {
+        "\(done) of \(total) imported"
+    }
+
     static func importButtonTitle(selected: Int) -> String {
         guard selected > 0 else { return "Choose accounts to import" }
         return "Import \(Messages.accounts(selected))"

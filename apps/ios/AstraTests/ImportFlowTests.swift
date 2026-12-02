@@ -294,4 +294,39 @@ final class ImportFlowTests: XCTestCase {
         XCTAssertNil(kept.passwordData)
         XCTAssertEqual(kept.preview.ticket, preview.ticket)
     }
+
+    func testProgressCountsAndFloorAndCopy() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        var progress = ImportProgressModel(total: 24, started: start)
+        XCTAssertEqual(progress.count, "0 of 24")
+        XCTAssertNil(progress.advance(to: 12, at: start.addingTimeInterval(0.2)))
+        XCTAssertEqual(progress.count, "12 of 24")
+        XCTAssertEqual(progress.fraction, 0.5)
+        XCTAssertNil(progress.advance(to: 3, at: start.addingTimeInterval(0.3)))
+        XCTAssertEqual(progress.done, 12)
+        XCTAssertEqual(progress.remainingMinimum(at: start.addingTimeInterval(0.25)), 0.75, accuracy: 0.0001)
+        XCTAssertEqual(progress.remainingMinimum(at: start.addingTimeInterval(2)), 0)
+        progress.finish()
+        XCTAssertEqual(progress.fraction, 1)
+        XCTAssertEqual(ImportText.importingTitle(1), "Importing 1 account")
+        XCTAssertEqual(ImportText.importingTitle(24), "Importing 24 accounts")
+        XCTAssertEqual(ImportText.progressAnnouncement(done: 6, total: 24), "6 of 24 imported")
+    }
+
+    func testQuarterAnnouncementsWaitThreeSecondsAndNeverQueue() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        var progress = ImportProgressModel(total: 24, started: start)
+        XCTAssertNil(progress.advance(to: 6, at: start.addingTimeInterval(1)))
+        XCTAssertEqual(progress.advance(to: 12, at: start.addingTimeInterval(3.5)), "12 of 24 imported")
+        XCTAssertNil(progress.advance(to: 18, at: start.addingTimeInterval(4)))
+        XCTAssertNil(progress.advance(to: 20, at: start.addingTimeInterval(7)))
+        XCTAssertNil(progress.advance(to: 24, at: start.addingTimeInterval(8)))
+    }
+
+    func testQuarterAnnouncementsSkipToTheLatestQuarter() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        var progress = ImportProgressModel(total: 8, started: start)
+        XCTAssertEqual(progress.advance(to: 7, at: start.addingTimeInterval(5)), "7 of 8 imported")
+        XCTAssertNil(progress.advance(to: 8, at: start.addingTimeInterval(9)))
+    }
 }

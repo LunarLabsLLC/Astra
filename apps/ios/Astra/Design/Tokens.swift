@@ -90,6 +90,7 @@ enum Size {
     static let iconLg: CGFloat = 24
     static let monogram: CGFloat = 40
     static let monogramDetail: CGFloat = 48
+    static let track: CGFloat = 4
 }
 
 enum Motion {

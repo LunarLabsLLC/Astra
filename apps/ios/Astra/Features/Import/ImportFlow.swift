@@ -111,6 +111,12 @@ private struct ImportAppView: View {
                         InlineError(text: wholeFileError)
                     }
                     Button(wholeFileError == nil ? "Choose the export file" : "Choose another file") {
+                        #if DEBUG
+                        if DemoImport.enabled {
+                            handlePickedFile(Result { [try DemoImport.file()] })
+                            return
+                        }
+                        #endif
                         picking = true
                     }
                     .astraButton(.primary, busy: reading)
@@ -390,6 +396,10 @@ private struct ImportReviewView: View {
     @State private var committing = false
     @State private var commitError: String?
     @State private var result: ImportResultPayload?
+    @State private var importing: ImportProgressModel?
+    @State private var importAnimating = false
+    @AccessibilityFocusState private var errorFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         app: ImportApp,
@@ -407,11 +417,26 @@ private struct ImportReviewView: View {
     }
 
     var body: some View {
-        if let result {
-            ImportResultView(result: result, onDone: onFinishToCodes)
-        } else {
-            reviewBody
+        ZStack {
+            if let result {
+                ImportResultView(result: result, onDone: onFinishToCodes)
+                    .transition(.opacity)
+            } else if let importing {
+                ImportProgressView(progress: importing, animating: importAnimating)
+                    .navigationTitle("")
+                    .navigationBarBackButtonHidden(true)
+                    .interactiveDismissDisabled(true)
+                    .toolbar(.hidden, for: .tabBar)
+                    .transition(.opacity)
+            } else {
+                reviewBody
+                    .transition(.opacity)
+            }
         }
+    }
+
+    private var crossFade: Animation {
+        reduceMotion ? Motion.reduced : .timingCurve(0.2, 0, 0, 1, duration: Motion.slow)
     }
 
     private var reviewBody: some View {
@@ -529,6 +554,7 @@ private struct ImportReviewView: View {
         } bottom: {
             if let commitError {
                 InlineError(text: commitError)
+                    .accessibilityFocused($errorFocused)
             }
             if !plan.hasImportable {
                 Button("Done") {
@@ -646,30 +672,59 @@ private struct ImportReviewView: View {
         let format = session.preview.format
         let leftOut = plan.notImportedAfterApply(selected: selected)
 
+        importing = ImportProgressModel(total: ordered.count, started: Date())
+        importAnimating = true
+        let relay = ImportProgressRelay { value in
+            guard let line = importing?.advance(to: value, at: Date()) else { return }
+            var announcement = AttributedString(line)
+            announcement.accessibilitySpeechAnnouncementPriority = .low
+            AccessibilityNotification.Announcement(announcement).post()
+        }
+
         Task {
             do {
                 let summary = try await Task.detached(priority: .userInitiated) {
-                    try store.applyImport(ticket: ticket, selected: ordered, folderId: folderId, progress: nil)
+                    try store.applyImport(ticket: ticket, selected: ordered, folderId: folderId, progress: relay)
                 }.value
                 model.wrote()
                 session.dropSource()
                 onClearSource()
+                importing?.finish()
+                await settleProgress()
+                withAnimation(crossFade) {
+                    importing = nil
+                    result = ImportResultPayload(
+                        app: app,
+                        fileName: fileName,
+                        format: format,
+                        added: Int(summary.added),
+                        allAlreadyInAstra: plan.allAlreadyInAstra,
+                        vaultName: vaultName,
+                        folderName: folderName,
+                        notImported: leftOut
+                    )
+                }
                 committing = false
-                result = ImportResultPayload(
-                    app: app,
-                    fileName: fileName,
-                    format: format,
-                    added: Int(summary.added),
-                    allAlreadyInAstra: plan.allAlreadyInAstra,
-                    vaultName: vaultName,
-                    folderName: folderName,
-                    notImported: leftOut
-                )
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
             } catch {
+                await settleProgress()
+                withAnimation(crossFade) {
+                    importing = nil
+                }
                 committing = false
                 commitError = ImportText.commitFailed
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                errorFocused = true
             }
         }
+    }
+
+    private func settleProgress() async {
+        if let floor = importing?.remainingMinimum(at: Date()), floor > 0 {
+            try? await Task.sleep(for: .seconds(floor))
+        }
+        importAnimating = false
+        try? await Task.sleep(for: .seconds(ConstellationFrame.liftDuration))
     }
 
     private func finishWithoutAdding(plan: ImportReviewPlan, data: VaultData) {
@@ -693,6 +748,8 @@ private struct ImportResultView: View {
     let result: ImportResultPayload
     let onDone: () -> Void
     @AccessibilityFocusState private var headerFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var arrived = false
 
     var body: some View {
         Scaffold {
@@ -741,6 +798,9 @@ private struct ImportResultView: View {
         .onAppear {
             headerFocused = true
         }
+        .task {
+            if !reduceMotion { arrived = true }
+        }
     }
 
     private var header: some View {
@@ -757,6 +817,7 @@ private struct ImportResultView: View {
                 Image(systemName: "checkmark.circle")
                     .font(.system(size: 48))
                     .foregroundStyle(Palette.success)
+                    .symbolEffect(.bounce, value: arrived)
                     .accessibilityHidden(true)
             }
             Text(title)

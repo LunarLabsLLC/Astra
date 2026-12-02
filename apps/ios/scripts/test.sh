@@ -27,7 +27,8 @@ rm -rf "$build/tests.xcresult"
 run -resultBundlePath "$build/tests.xcresult" \
   -only-testing:AstraTests \
   -only-testing:AstraUITests/AstraUITests/testCreateAddCopyLockAndUnlock \
-  -only-testing:AstraUITests/AstraUITests/testSyncSetupRequiresInviteAndHTTPS
+  -only-testing:AstraUITests/AstraUITests/testSyncSetupRequiresInviteAndHTTPS \
+  -only-testing:AstraUITests/AstraUITests/testImportShowsProgressThenImported
 
 if [ "${1:-}" = "--screenshots" ]; then
   for appearance in light dark; do
@@ -35,7 +36,8 @@ if [ "${1:-}" = "--screenshots" ]; then
     rm -rf "$build/tour-$appearance.xcresult" "$build/screenshots/$appearance"
     mkdir -p "$build/screenshots/$appearance"
     TEST_RUNNER_ASTRA_APPEARANCE="$appearance" run -resultBundlePath "$build/tour-$appearance.xcresult" \
-      -only-testing:AstraUITests/AstraUITests/testScreenshotTour
+      -only-testing:AstraUITests/AstraUITests/testScreenshotTour \
+      -only-testing:AstraUITests/AstraUITests/testImportShowsProgressThenImported
     xcrun xcresulttool export attachments --path "$build/tour-$appearance.xcresult" \
       --output-path "$build/screenshots/$appearance"
   done
