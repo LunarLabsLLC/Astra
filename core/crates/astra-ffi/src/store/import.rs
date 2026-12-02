@@ -2,11 +2,13 @@ use std::sync::Arc;
 
 use astra_import::{Candidate, Format, SkipReason, Skipped, Warning};
 use astra_otp::{Algorithm, OtpKind, OtpUri};
-use astra_vault::{AddOutcome, Match, VaultId, classify};
+use astra_vault::{AddOutcome, Match, VaultError, VaultId, classify};
 use zeroize::Zeroizing;
 
 use super::{existing, hex, item, vault};
-use crate::{AstraError, AstraStore, EntryKind, ExistingEntry, OtpAlgorithm, SecretBytes};
+use crate::{
+    AstraError, AstraStore, EntryKind, ExistingEntry, ImportFailure, OtpAlgorithm, SecretBytes,
+};
 
 pub(super) struct PendingImport {
     ticket: String,
@@ -99,14 +101,10 @@ impl AstraStore {
     ) -> Result<ImportPreview, AstraError> {
         let file = Zeroizing::new(file);
         let target = vault(&vault_id)?;
-        self.with(|session| {
-            session.pending_import = None;
+        self.with_released(|session| {
             session.store.vault(target).ok_or(AstraError::NotFound)?;
-            Ok(())
-        })?;
-        let import = astra_import::parse(&file, password.as_ref().map(SecretBytes::bytes))?;
-        let ticket = hex(&astra_crypto::random_bytes::<16>()?);
-        self.with(|session| {
+            let import = astra_import::parse(&file, password.as_ref().map(SecretBytes::bytes))?;
+            let ticket = hex(&astra_crypto::random_bytes::<16>()?);
             let mut candidates = Vec::with_capacity(import.candidates.len());
             for (index, candidate) in import.candidates.iter().enumerate() {
                 let found = session.store.match_entry(target, &candidate.otp)?;
@@ -144,6 +142,15 @@ impl AstraStore {
         })
     }
 
+    pub fn discard_import(&self, ticket: String) -> Result<(), AstraError> {
+        self.with(|session| {
+            session
+                .pending_import
+                .take_if(|pending| pending.ticket == ticket);
+            Ok(())
+        })
+    }
+
     pub fn apply_import(
         &self,
         ticket: String,
@@ -151,7 +158,7 @@ impl AstraStore {
         folder_id: Option<String>,
         progress: Option<Arc<dyn ImportProgress>>,
     ) -> Result<ImportSummary, AstraError> {
-        self.with(|session| {
+        self.with_released_write(|session| {
             let folder = folder_id.as_deref().map(item).transpose()?;
             let Some(mut pending) = session
                 .pending_import
@@ -181,14 +188,19 @@ impl AstraStore {
                 .into_iter()
                 .filter_map(|index| pending.entries[index as usize].take())
                 .collect();
-            let outcomes =
-                session
-                    .store
-                    .import_entries(pending.vault, otps, folder, &mut |done, total| {
-                        if let Some(progress) = &progress {
-                            progress.advanced(done as u32, total as u32);
-                        }
-                    })?;
+            let outcomes = session
+                .store
+                .import_entries(pending.vault, otps, folder, &mut |done, total| {
+                    if let Some(progress) = &progress {
+                        progress.advanced(done as u32, total as u32);
+                    }
+                })
+                .map_err(|error| match error {
+                    VaultError::TooLarge => AstraError::Import {
+                        reason: ImportFailure::TooLarge,
+                    },
+                    other => other.into(),
+                })?;
             let added = outcomes
                 .iter()
                 .filter(|outcome| matches!(outcome, AddOutcome::Added(_)))

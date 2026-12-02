@@ -327,3 +327,69 @@ fn apply_import_places_entries_into_the_chosen_folder_and_validates_targets() {
             .all(|entry| entry.folder_id.as_deref() == Some(work.as_str()))
     );
 }
+
+struct LockingProgress(Arc<AstraStore>);
+
+impl ImportProgress for LockingProgress {
+    fn advanced(&self, _: u32, _: u32) {
+        assert_eq!(self.0.vaults().err(), Some(AstraError::Busy));
+        self.0.lock();
+        assert!(self.0.is_locked());
+    }
+}
+
+#[test]
+fn import_progress_can_reenter_and_lock_without_waiting_for_apply() {
+    let directory = TempDir::new();
+    let store = directory.store();
+    let personal = store.vaults().unwrap()[0].id.clone();
+    let preview = store
+        .preview_import(personal.clone(), fixture("bitwarden.json"), None)
+        .unwrap();
+    let ticket = preview.ticket;
+    let summary = store
+        .apply_import(
+            ticket.clone(),
+            vec![0],
+            None,
+            Some(Arc::new(LockingProgress(store.clone()))),
+        )
+        .unwrap();
+    assert_eq!(summary.added, 1);
+    assert!(store.is_locked());
+    store
+        .unlock(Credential::Password {
+            password: PASSWORD.to_vec().into(),
+        })
+        .unwrap();
+    assert_eq!(store.entries(personal).unwrap().len(), 1);
+    assert_eq!(
+        store.apply_import(ticket, vec![0], None, None).err(),
+        Some(AstraError::NoPendingImport)
+    );
+}
+
+#[test]
+fn discarding_a_preview_only_invalidates_the_matching_ticket() {
+    let directory = TempDir::new();
+    let store = directory.store();
+    let personal = store.vaults().unwrap()[0].id.clone();
+    let first = store
+        .preview_import(personal.clone(), fixture("bitwarden.json"), None)
+        .unwrap();
+    let second = store
+        .preview_import(personal, fixture("bitwarden.json"), None)
+        .unwrap();
+    store.discard_import(first.ticket).unwrap();
+    assert_eq!(
+        store
+            .apply_import(second.ticket.clone(), vec![99], None, None)
+            .err(),
+        Some(AstraError::InvalidInput)
+    );
+    store.discard_import(second.ticket.clone()).unwrap();
+    assert_eq!(
+        store.apply_import(second.ticket, vec![0], None, None).err(),
+        Some(AstraError::NoPendingImport)
+    );
+}

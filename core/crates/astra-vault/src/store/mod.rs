@@ -35,8 +35,8 @@ use crate::commit::{
 };
 use crate::hlc::Hlc;
 use crate::merge::{
-    FieldClock, LiveEntry, MergeFlag, MetaDelta, MetaSides, OutboxItem, Presence, Rebased,
-    VaultMeta, VaultOutbox, live_from_entry, rebase, rerun_vault_delete, stamp_edit,
+    FieldClock, LiveEntry, MergeFlag, MetaDelta, MetaSides, OUTBOX_LIMIT, OutboxItem, Presence,
+    Rebased, VaultMeta, VaultOutbox, live_from_entry, rebase, rerun_vault_delete, stamp_edit,
     vault_outbox_from_cbor, vault_outbox_to_cbor,
 };
 use crate::model::duplicates::account_key;
@@ -2603,7 +2603,8 @@ impl VaultStore {
 
     fn persist_outbox(&self, connection: &Connection, staged: &Staged) -> Result<(), VaultError> {
         for (vault, outbox) in &staged.outbox {
-            let (nonce, data) = seal_outbox(&self.user_key, *vault, &vault_outbox_to_cbor(outbox))?;
+            let plaintext = vault_outbox_to_cbor(outbox)?;
+            let (nonce, data) = seal_outbox(&self.user_key, *vault, &plaintext)?;
             db::put_outbox(connection, *vault, nonce.as_bytes(), &data)?;
         }
         Ok(())
@@ -2612,7 +2613,7 @@ impl VaultStore {
     fn reseal_outboxes(&self, next: &SymmetricKey) -> Result<(), VaultError> {
         for db::OutboxRow { vault, nonce, data } in db::outbox_rows(&self.connection)? {
             let plain = open_outbox(&self.user_key, vault, &nonce, &data)?;
-            let (nonce, sealed) = seal_outbox(next, vault, &plain)?;
+            let (nonce, sealed) = seal_outbox(next, vault, plain.as_bytes())?;
             db::put_outbox(&self.connection, vault, nonce.as_bytes(), &sealed)?;
         }
         Ok(())
@@ -3027,17 +3028,21 @@ fn open_outbox(
     vault: VaultId,
     nonce: &[u8],
     data: &[u8],
-) -> Result<Vec<u8>, VaultError> {
+) -> Result<astra_crypto::Plaintext, VaultError> {
+    if data.len() > OUTBOX_LIMIT + astra_crypto::TAG_LEN {
+        return Err(VaultError::TooLarge);
+    }
     let nonce = nonce
         .try_into()
         .map(Nonce::from_bytes)
         .map_err(|_| VaultError::Damaged)?;
     let key = user_key.derive(Purpose::VaultManifest);
-    Ok(
-        astra_crypto::decrypt(&key, &nonce, &outbox_aad(vault), data)?
-            .as_bytes()
-            .to_vec(),
-    )
+    Ok(astra_crypto::decrypt(
+        &key,
+        &nonce,
+        &outbox_aad(vault),
+        data,
+    )?)
 }
 
 fn open_outboxes(
@@ -3047,7 +3052,7 @@ fn open_outboxes(
     let mut outbox = BTreeMap::new();
     for db::OutboxRow { vault, nonce, data } in db::outbox_rows(connection)? {
         let plain = open_outbox(user_key, vault, &nonce, &data)?;
-        outbox.insert(vault, vault_outbox_from_cbor(&plain)?);
+        outbox.insert(vault, vault_outbox_from_cbor(plain.as_bytes())?);
     }
     Ok(outbox)
 }
@@ -3745,6 +3750,46 @@ mod tests {
                 .err(),
             Some(VaultError::NotFound)
         );
+    }
+
+    #[test]
+    fn imported_outbox_budget_preserves_the_last_reopenable_batch() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let vault = store.personal_vault();
+        let secret = "JBSWY3DPEHPK3PXP".repeat(12);
+        let batch = |start, end| {
+            (start..end)
+                .map(|index| {
+                    let issuer = "i".repeat(astra_otp::MAX_TEXT_LEN);
+                    let account = format!("{index:04}{}", "a".repeat(astra_otp::MAX_TEXT_LEN - 4));
+                    otp(&format!(
+                        "otpauth://totp/{issuer}:{account}?secret={secret}"
+                    ))
+                })
+                .collect()
+        };
+
+        store
+            .import_entries(vault, batch(0, 32), None, &mut |_, _| {})
+            .unwrap();
+        drop(store);
+        let mut store = VaultStore::unlock(&fixture.path, password_unlock()).unwrap();
+        assert_eq!(store.entries(vault).unwrap().len(), 32);
+        let head = store.vaults[&vault].head.hash();
+        assert_eq!(
+            store
+                .import_entries(vault, batch(32, 9_900), None, &mut |_, _| {})
+                .err(),
+            Some(VaultError::TooLarge)
+        );
+        assert_eq!(store.vaults[&vault].head.hash(), head);
+        assert_eq!(store.entries(vault).unwrap().len(), 32);
+        drop(store);
+        let store = VaultStore::unlock(&fixture.path, password_unlock()).unwrap();
+        assert_eq!(store.vaults[&vault].head.hash(), head);
+        assert_eq!(store.entries(vault).unwrap().len(), 32);
+        assert_eq!(store.outbox[&vault].items.len(), 32);
     }
 
     #[test]

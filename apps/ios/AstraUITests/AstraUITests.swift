@@ -35,8 +35,9 @@ final class AstraUITests: XCTestCase {
         field.typeText(text)
     }
 
-    private func createVault(seed: Bool = false) {
+    private func createVault(seed: Bool = false, importDemo: Bool = false) {
         app.launchArguments = ["-astra-reset"] + (seed ? ["-astra-seed"] : [])
+            + (importDemo ? ["-astra-import-demo"] : [])
         app.launch()
         app.buttons["create-vault"].tap()
         app.buttons["use-biometry"].tap()
@@ -124,24 +125,21 @@ final class AstraUITests: XCTestCase {
         XCTAssertFalse(turnOn.isEnabled)
     }
 
-    func testImportShowsProgressThenImported() {
-        app.launchArguments = ["-astra-reset", "-astra-import-demo"]
-        app.launch()
-        app.buttons["create-vault"].tap()
-        app.buttons["use-biometry"].tap()
-        app.buttons["Skip"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["saved-key"].firstMatch.waitForExistence(timeout: 20))
-        app.descendants(matching: .any)["saved-key"].firstMatch.tap()
-        app.buttons["continue"].tap()
-        app.buttons["first-account"].tap()
-        XCTAssertTrue(app.navigationBars["Codes"].waitForExistence(timeout: 5))
-        let tour = Tour(app: app, scheme: ProcessInfo.processInfo.environment["ASTRA_APPEARANCE"] ?? "light")
+    private func openImportReview() -> XCUIElement {
         app.buttons["add-account"].tap()
         app.buttons["import-from-app"].tap()
         app.buttons["import-source-protonAuthenticator"].tap()
         app.buttons["import-choose-file"].tap()
         let commit = app.buttons["import-commit"]
         XCTAssertTrue(commit.waitForExistence(timeout: 10))
+        return commit
+    }
+
+    func testImportShowsProgressThenImported() {
+        createVault(importDemo: true)
+        XCTAssertTrue(app.navigationBars["Codes"].waitForExistence(timeout: 5))
+        let tour = Tour(app: app, scheme: ProcessInfo.processInfo.environment["ASTRA_APPEARANCE"] ?? "light")
+        let commit = openImportReview()
         commit.tap()
         XCTAssertTrue(app.staticTexts["Importing 24 accounts"].waitForExistence(timeout: 2))
         tour.shot("28-import-progress")
@@ -153,6 +151,27 @@ final class AstraUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Codes"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["code-row-GitHub"].firstMatch.waitForExistence(timeout: 5))
         tour.shot("30-codes-imported")
+    }
+
+    func testLeavingReviewAndLockingDuringImportClearsTheFlow() {
+        createVault(importDemo: true)
+        let commit = openImportReview()
+
+        app.navigationBars["Review import"].buttons.firstMatch.tap()
+        let choose = app.buttons["import-choose-file"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 5))
+        XCTAssertTrue(commit.waitForNonExistence(timeout: 5))
+        choose.tap()
+        XCTAssertTrue(commit.waitForExistence(timeout: 10))
+        commit.tap()
+        XCTAssertTrue(app.staticTexts["Importing 24 accounts"].waitForExistence(timeout: 2))
+
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.staticTexts["Vault locked"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["import-done"].exists)
+        unlockWithFace()
+        XCTAssertFalse(app.buttons["import-done"].exists)
     }
 
     func testScreenshotTour() {

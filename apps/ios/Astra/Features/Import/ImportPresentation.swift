@@ -143,7 +143,10 @@ enum ImportText {
     static let authyKeepTitle = "Keep Authy until you're done"
     static let authyKeepBody = "The site may stop accepting Authy's code once you set up the new one. Do one account at a time."
     static let differentKeyNote = "Ticking one adds a second account. It never replaces the one you have."
-    static let commitFailed = "Astra couldn't save these accounts. Nothing was imported."
+    static let selectionTooLarge = "This vault can’t save that many accounts at once. Choose fewer accounts or try another vault."
+    static let commitFailed = "Astra couldn’t confirm the import. Review the updated list before trying again."
+    static let reviewAgain = "Astra couldn’t refresh the review. Go back and choose the export file again."
+    static let destinationFailed = "Astra couldn’t check the selected vault. Try choosing it again."
     static let allAlreadyInAstraBanner = "Every account in this file is already in Astra. Nothing was added."
     static let noneImportableBanner = "None of the accounts in this file can be imported. Nothing was added."
     static let nothingToImportTitle = "Nothing to import"
@@ -202,7 +205,7 @@ enum ImportText {
     }
 
     static let keepOpen = "Keep Astra open until this finishes."
-    static let closesFirst = "If Astra closes first, nothing is imported and you can try again."
+    static let closesFirst = "If Astra closes, check Codes after unlocking before you import again."
     static let progressLabel = "Import progress"
 
     static func importingTitle(_ count: Int) -> String {
