@@ -11,7 +11,8 @@ jobs:
   conventional-commits:
     runner:
       os: linux
-      docker: true
+      labels:
+        - linux
     steps:
       - uses: shipyard/checkout@v1
       - name: fetch history
@@ -22,7 +23,8 @@ jobs:
   secrets:
     runner:
       os: linux
-      docker: true
+      labels:
+        - linux
     steps:
       - uses: shipyard/checkout@v1
       - name: fetch history
@@ -33,7 +35,8 @@ jobs:
   scan:
     runner:
       os: linux
-      docker: true
+      labels:
+        - linux
     steps:
       - uses: shipyard/checkout@v1
       - name: trivy and sbom
@@ -42,7 +45,8 @@ jobs:
   verify:
     runner:
       os: linux
-      docker: true
+      labels:
+        - linux
     steps:
       - uses: shipyard/checkout@v1
       - name: fetch history
@@ -53,7 +57,8 @@ jobs:
   desktop:
     runner:
       os: linux
-      docker: true
+      labels:
+        - linux
     steps:
       - uses: shipyard/checkout@v1
       - name: fetch history
