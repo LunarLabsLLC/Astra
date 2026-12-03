@@ -26,47 +26,12 @@ impl AstraStore {
         transport: Arc<dyn SyncTransport>,
     ) -> Result<Vec<SyncedDevice>, AstraError> {
         self.with_released(|session| {
-            let store = &session.store;
-            if !store.is_synced() {
-                return Err(AstraError::NotAllowed);
-            }
-            let client = Client::open(store)?;
-            let request = client.devices(&store.sync_signer()?, stamp()?)?;
-            let response = self.send_sync(transport.as_ref(), (&request).into())?;
-            let seen = client.accept_devices(&request, response.body_for(&[200])?)?;
-            let this = store.device_id();
-            Ok(store
-                .registry_devices()
-                .into_iter()
-                .map(|device| {
-                    let seen = seen.devices.iter().find(|seen| seen.device == device);
-                    SyncedDevice {
-                        device_id: hex(&device.0),
-                        this_device: device == this,
-                        enrolled_ms: seen.and_then(|seen| seen.added),
-                        last_seen_ms: seen.and_then(|seen| seen.last_seen),
-                    }
-                })
-                .collect())
+            SyncLink::new(transport.as_ref(), &|| self.is_locked()).devices(&session.store)
         })
     }
 
     pub fn rotation_status(&self) -> Result<RotationStatus, AstraError> {
-        self.with(|session| {
-            let store = &session.store;
-            if let Some(outgoing) = store.outgoing_rotation()? {
-                return Ok(RotationStatus::Unconfirmed {
-                    revoking_device_id: outgoing.revoking.map(|device| hex(&device.0)),
-                });
-            }
-            if !store.rotation_deliveries()?.is_empty() {
-                return Ok(RotationStatus::Delivering);
-            }
-            if store.rotation_pending()? {
-                return Ok(RotationStatus::Local);
-            }
-            Ok(RotationStatus::Idle)
-        })
+        self.with(|session| rotation_status(&session.store))
     }
 
     pub fn revoke_synced_device(
@@ -93,8 +58,8 @@ impl AstraStore {
                 .as_ref()
                 .map(|password| RotationPassword::Current(password.bytes()));
             let store = &mut session.store;
-            let mut client = Client::open(store)?;
-            self.run_sync(store, &mut client, transport.as_ref(), None)?;
+            let locked = || self.is_locked();
+            let link = SyncLink::new(transport.as_ref(), &locked);
             with_credential(credential, |unlock| {
                 let (device_key, typed) = match &unlock {
                     Unlock::Device(key) => (Some(*key), None),
@@ -105,7 +70,8 @@ impl AstraStore {
                     Some(recovery_key) => RotationRecovery::Entered(recovery_key),
                     None => RotationRecovery::None,
                 };
-                store.revoke_device_synced(
+                link.revoke(
+                    store,
                     device,
                     unlock,
                     Rotation {
@@ -113,8 +79,7 @@ impl AstraStore {
                         device_key,
                         password,
                     },
-                )?;
-                self.complete_rotation(store, transport.as_ref(), device_key, password)
+                )
             })
             .map(|_| ())
             .map_err(
@@ -143,7 +108,9 @@ impl AstraStore {
             let password = password
                 .as_ref()
                 .map(|password| RotationPassword::Current(password.bytes()));
-            self.complete_rotation(&mut session.store, transport.as_ref(), device_key, password)
+            SyncLink::new(transport.as_ref(), &|| self.is_locked())
+                .complete_rotation(&mut session.store, device_key, password)
+                .map(|_| ())
                 .map_err(
                     |error| match platform.as_ref().and_then(PlatformKey::failure) {
                         Some(reason) => AstraError::DeviceKey { reason },
@@ -154,25 +121,81 @@ impl AstraStore {
     }
 }
 
-impl AstraStore {
-    fn complete_rotation(
+pub fn rotation_status(store: &VaultStore) -> Result<RotationStatus, AstraError> {
+    if let Some(outgoing) = store.outgoing_rotation()? {
+        return Ok(RotationStatus::Unconfirmed {
+            revoking_device_id: outgoing.revoking.map(|device| hex(&device.0)),
+        });
+    }
+    if !store.rotation_deliveries()?.is_empty() {
+        return Ok(RotationStatus::Delivering);
+    }
+    if store.rotation_pending()? {
+        return Ok(RotationStatus::Local);
+    }
+    Ok(RotationStatus::Idle)
+}
+
+impl SyncLink<'_> {
+    pub fn devices(&self, store: &VaultStore) -> Result<Vec<SyncedDevice>, AstraError> {
+        if !store.is_synced() {
+            return Err(AstraError::NotAllowed);
+        }
+        let client = Client::open(store)?;
+        let request = client.devices(&store.sync_signer()?, stamp()?)?;
+        let response = self.send((&request).into())?;
+        let seen = client.accept_devices(&request, response.body_for(&[200])?)?;
+        let this = store.device_id();
+        Ok(store
+            .registry_devices()
+            .into_iter()
+            .map(|device| {
+                let seen = seen.devices.iter().find(|seen| seen.device == device);
+                SyncedDevice {
+                    device_id: hex(&device.0),
+                    this_device: device == this,
+                    enrolled_ms: seen.and_then(|seen| seen.added),
+                    last_seen_ms: seen.and_then(|seen| seen.last_seen),
+                }
+            })
+            .collect())
+    }
+
+    pub fn revoke(
         &self,
         store: &mut VaultStore,
-        transport: &dyn SyncTransport,
+        device: DeviceId,
+        unlock: Unlock<'_>,
+        rotation: Rotation<'_>,
+    ) -> Result<(), AstraError> {
+        if !store.is_synced() {
+            return Err(AstraError::NotAllowed);
+        }
+        let mut client = Client::open(store)?;
+        self.run_sync(store, &mut client, None)?;
+        let (device_key, password) = (rotation.device_key, rotation.password);
+        store.revoke_device_synced(device, unlock, rotation)?;
+        self.complete_rotation(store, device_key, password)
+            .map(|_| ())
+    }
+
+    pub fn complete_rotation(
+        &self,
+        store: &mut VaultStore,
         device_key: Option<&dyn DeviceWrappingKey>,
         password: Option<RotationPassword<'_>>,
-    ) -> Result<(), AstraError> {
+    ) -> Result<bool, AstraError> {
         if store.outgoing_rotation()?.is_some() {
-            self.install_outgoing(store, transport, device_key, password)?;
+            self.install_outgoing(store, device_key, password)?;
         }
-        self.deliver_rotation(store, transport)?;
+        self.deliver_rotation(store)?;
         let mut client = Client::open(store)?;
-        match self.run_sync(store, &mut client, transport, None) {
+        match self.run_sync(store, &mut client, None) {
             Err(AstraError::KeyUpdateRequired) => {
                 let blob = self
-                    .read_mailbox(store, &client, transport, false)?
+                    .read_mailbox(store, &client, false)?
                     .ok_or(AstraError::RekeyPending)?;
-                let recovery_blob = self.read_mailbox(store, &client, transport, true)?;
+                let recovery_blob = self.read_mailbox(store, &client, true)?;
                 let keys = EpochKeys {
                     blob: &blob,
                     recovery_blob: recovery_blob.as_deref(),
@@ -180,23 +203,23 @@ impl AstraStore {
                     password,
                 };
                 let mut client = Client::open(store)?;
-                self.run_sync(store, &mut client, transport, Some(&keys))
+                self.run_sync(store, &mut client, Some(&keys))
+                    .map(|()| true)
             }
-            result => result,
+            result => result.map(|()| false),
         }
     }
 
     fn install_outgoing(
         &self,
         store: &mut VaultStore,
-        transport: &dyn SyncTransport,
         device_key: Option<&dyn DeviceWrappingKey>,
         password: Option<RotationPassword<'_>>,
     ) -> Result<(), AstraError> {
         let outgoing = store.outgoing_rotation()?.ok_or(AstraError::NotFound)?;
         let client = Client::open(store)?;
         let request = client.append_rotation(&store.sync_signer()?, &outgoing, stamp()?)?;
-        let response = self.send_sync(transport, (&request).into())?;
+        let response = self.send((&request).into())?;
         let receipt = match (response.status, response.error_code()) {
             (200 | 201, _) => {
                 client.accept_rotation_append(&request, response.body_for(&[200, 201])?)?
@@ -205,7 +228,7 @@ impl AstraStore {
                 let fresh = store.outgoing_signer()?;
                 let request =
                     client.rotation_heads(&fresh.signer(store), fresh.device(), stamp()?)?;
-                let response = self.send_sync(transport, (&request).into())?;
+                let response = self.send((&request).into())?;
                 if response.status == 401 {
                     store.cancel_rotation()?;
                     return Err(AstraError::DeviceRevoked);
@@ -245,11 +268,7 @@ impl AstraStore {
         Ok(store.install_outgoing(device_key, password, &receipt)?)
     }
 
-    fn deliver_rotation(
-        &self,
-        store: &mut VaultStore,
-        transport: &dyn SyncTransport,
-    ) -> Result<(), AstraError> {
+    fn deliver_rotation(&self, store: &mut VaultStore) -> Result<(), AstraError> {
         let deliveries = store.rotation_deliveries()?;
         if deliveries.is_empty() {
             return Ok(());
@@ -263,7 +282,7 @@ impl AstraStore {
                     None => MailboxKind::Recovery,
                 };
                 let request = client.rotation_mailbox(&signer, kind, delivery.blob, stamp()?)?;
-                let response = self.send_sync(transport, (&request).into())?;
+                let response = self.send((&request).into())?;
                 if response.status != 409 {
                     response.body_for(&[200, 201, 204])?;
                 }
@@ -276,11 +295,10 @@ impl AstraStore {
         &self,
         store: &VaultStore,
         client: &Client,
-        transport: &dyn SyncTransport,
         recovery: bool,
     ) -> Result<Option<Vec<u8>>, AstraError> {
         let request = client.read_rotation_mailbox(&store.sync_signer()?, recovery, stamp()?)?;
-        let response = self.send_sync(transport, (&request).into())?;
+        let response = self.send((&request).into())?;
         if response.status == 404 {
             return Ok(None);
         }
