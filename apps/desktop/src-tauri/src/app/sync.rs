@@ -587,9 +587,24 @@ impl Desktop {
                     .as_ref()
                     .map(|password| RotationPassword::Current(password.as_bytes())),
             };
-            transport
+            let listed = store.registry_devices().contains(&device);
+            match transport
                 .link(|link| link.revoke(store, device, unlock, rotation))
                 .map_err(sync_error)
+            {
+                Err(
+                    UiError::SyncOffline
+                    | UiError::SyncRateLimited
+                    | UiError::SyncMoved
+                    | UiError::SyncFailed,
+                ) if listed
+                    && !store.registry_devices().contains(&device)
+                    && matches!(rotation_status(store), Ok(RotationStatus::Idle)) =>
+                {
+                    Ok(())
+                }
+                result => result,
+            }
         })?;
         revoked.ok_or(UiError::SyncNotReady)
     }
