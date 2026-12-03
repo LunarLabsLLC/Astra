@@ -12,8 +12,8 @@ package struct DeviceInfo: Equatable, Identifiable {
 
     package init(_ device: SyncedDevice, thisPlatform: String) {
         id = device.deviceId
-        name = Self.name(id: device.deviceId)
-        platform = device.thisDevice ? thisPlatform : nil
+        name = device.label?.name ?? Self.name(id: device.deviceId)
+        platform = device.label?.platform ?? (device.thisDevice ? thisPlatform : nil)
         thisDevice = device.thisDevice
         enrolled = device.enrolledMs.map(Self.date)
         lastSeen = device.lastSeenMs.map(Self.date)
@@ -25,7 +25,7 @@ package struct DeviceInfo: Equatable, Identifiable {
 
     package var systemImage: String {
         switch platform {
-        case "iPhone": "iphone"
+        case "iPhone", "iOS": "iphone"
         case "iPad": "ipad"
         case "Linux", "macOS", "Windows": "laptopcomputer"
         default: "desktopcomputer"

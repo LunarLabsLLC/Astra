@@ -208,16 +208,16 @@ final class AstraUITests: XCTestCase {
         let laptop = element(Self.laptop)
         reveal(laptop)
         XCTAssertTrue(app.staticTexts["Last seen times come from sync.scala.gg and are approximate."].exists)
-        XCTAssertTrue(laptop.label.contains("last seen 10 minutes ago"))
+        XCTAssertTrue(laptop.label.hasPrefix("Linux laptop, Linux, last seen 10 minutes ago"))
         XCTAssertFalse(element("device-5c1e0a7d93b24f6e8a10c2d4e6f80a1b").exists)
         laptop.tap()
         app.buttons["revoke-device"].tap()
-        XCTAssertTrue(app.alerts["Revoke Device 9b3f4c2a?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.alerts["Revoke Linux laptop?"].waitForExistence(timeout: 5))
         confirmRevoke()
-        let progress = app.staticTexts["Revoking Device 9b3f4c2a"]
+        let progress = app.staticTexts["Revoking Linux laptop"]
         approveFace(until: progress)
         XCTAssertTrue(progress.exists)
-        XCTAssertTrue(app.staticTexts["Device 9b3f4c2a revoked. Encryption keys updated."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Linux laptop revoked. Encryption keys updated."].waitForExistence(timeout: 10))
         XCTAssertTrue(app.navigationBars["Sync"].waitForExistence(timeout: 5))
         XCTAssertTrue(element(Self.laptop).waitForNonExistence(timeout: 5))
     }
@@ -258,10 +258,10 @@ final class AstraUITests: XCTestCase {
         app.secureTextFields["Master password"].tap()
         app.secureTextFields["Master password"].typeText(Self.demoPassword)
         app.buttons["Continue"].tap()
-        let progress = app.staticTexts["Revoking Device 9b3f4c2a"]
+        let progress = app.staticTexts["Revoking Linux laptop"]
         approveFace(until: progress)
         tour.shot("47-revoke-progress")
-        XCTAssertTrue(app.staticTexts["Device 9b3f4c2a revoked. Encryption keys updated."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Linux laptop revoked. Encryption keys updated."].waitForExistence(timeout: 10))
         tour.shot("48-revoke-success")
 
         launch("fail")
@@ -269,7 +269,7 @@ final class AstraUITests: XCTestCase {
         element(Self.laptop).tap()
         app.buttons["revoke-device"].tap()
         confirmRevoke()
-        let failure = app.alerts["Couldn’t revoke Device 9b3f4c2a"]
+        let failure = app.alerts["Couldn’t revoke Linux laptop"]
         approveFace(until: failure)
         XCTAssertTrue(failure.waitForExistence(timeout: 10))
         tour.shot("49-revoke-failed")

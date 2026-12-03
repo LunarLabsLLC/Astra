@@ -79,12 +79,15 @@ package final class DemoDevices {
         self.scenario = scenario
         let now = UInt64(Date().timeIntervalSince1970 * 1000)
         let day: UInt64 = 86_400_000
-        let this = SyncedDevice(deviceId: Self.thisId, thisDevice: true, enrolledMs: now - 3 * day, lastSeenMs: now)
+        let this = SyncedDevice(deviceId: Self.thisId, thisDevice: true, enrolledMs: now - 3 * day, lastSeenMs: now,
+                                label: DeviceLabel(name: "Demo iPhone", platform: "iPhone"))
         devices = scenario == "one" ? [this] : [
             this,
-            SyncedDevice(deviceId: Self.laptopId, thisDevice: false, enrolledMs: now - 40 * day, lastSeenMs: now - 600_000),
-            SyncedDevice(deviceId: "e07a6d1c3b5f4a2896c1d0b7e3f5a842", thisDevice: false, enrolledMs: now - 20 * day, lastSeenMs: now - day - 3_600_000),
-            SyncedDevice(deviceId: "2d8c5e1f0a4b4c7d9e3f6a1b2c5d8e0f", thisDevice: false, enrolledMs: now - 2 * day, lastSeenMs: nil),
+            SyncedDevice(deviceId: Self.laptopId, thisDevice: false, enrolledMs: now - 40 * day, lastSeenMs: now - 600_000,
+                         label: DeviceLabel(name: "Linux laptop", platform: "Linux")),
+            SyncedDevice(deviceId: "e07a6d1c3b5f4a2896c1d0b7e3f5a842", thisDevice: false, enrolledMs: now - 20 * day,
+                         lastSeenMs: now - day - 3_600_000, label: DeviceLabel(name: "Demo iPad", platform: "iPad")),
+            SyncedDevice(deviceId: "2d8c5e1f0a4b4c7d9e3f6a1b2c5d8e0f", thisDevice: false, enrolledMs: now - 2 * day, lastSeenMs: nil, label: nil),
         ]
         rotation = scenario == "interrupted" ? .unconfirmed(revokingDeviceId: Self.laptopId) : .idle
     }

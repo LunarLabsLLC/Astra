@@ -70,10 +70,10 @@ final class DevicesModelTests: XCTestCase {
         service = FakeDeviceService()
         let ms = UInt64(now.timeIntervalSince1970 * 1000)
         service.devices = [
-            SyncedDevice(deviceId: "ccccccccdddd", thisDevice: false, enrolledMs: ms - 200_000_000, lastSeenMs: nil),
-            SyncedDevice(deviceId: "aaaaaaaabbbb", thisDevice: false, enrolledMs: ms - 900_000_000, lastSeenMs: ms - 600_000),
-            SyncedDevice(deviceId: "1111111122223333", thisDevice: true, enrolledMs: ms - 300_000_000, lastSeenMs: ms),
-            SyncedDevice(deviceId: "eeeeeeeeffff", thisDevice: false, enrolledMs: ms - 900_000_000, lastSeenMs: ms - 7_200_000),
+            SyncedDevice(deviceId: "ccccccccdddd", thisDevice: false, enrolledMs: ms - 200_000_000, lastSeenMs: nil, label: nil),
+            SyncedDevice(deviceId: "aaaaaaaabbbb", thisDevice: false, enrolledMs: ms - 900_000_000, lastSeenMs: ms - 600_000, label: nil),
+            SyncedDevice(deviceId: "1111111122223333", thisDevice: true, enrolledMs: ms - 300_000_000, lastSeenMs: ms, label: nil),
+            SyncedDevice(deviceId: "eeeeeeeeffff", thisDevice: false, enrolledMs: ms - 900_000_000, lastSeenMs: ms - 7_200_000, label: nil),
         ]
         model = DevicesModel(service: service, thisPlatform: "iPhone")
     }

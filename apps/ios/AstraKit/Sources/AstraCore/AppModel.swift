@@ -632,7 +632,7 @@ public final class AppModel: ObservableObject {
     }
 
     package func enableSync(server: String, invite: Data?) async throws {
-        let label = DeviceLabel(name: UIDevice.current.name, platform: "iOS")
+        let label = DeviceLabel(name: UIDevice.current.name, platform: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone")
         try await performSync(server: server) { store, transport in
             try store.turnOnSync(serverUrl: server, invite: invite, transport: transport)
             try? store.setDeviceLabel(label: label, transport: transport)
@@ -877,7 +877,7 @@ extension AppModel: DeviceService {
         #endif
         try await whenSyncIdle()
         try await performSync(server: syncedServer(), reportStatus: false) { store, transport in
-            try store.continueRotation(key: key, password: nil, transport: transport)
+            try store.continueRotation(key: key, password: nil, newPasswordProfile: nil, transport: transport)
         }
     }
 
