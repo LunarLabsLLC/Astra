@@ -53,6 +53,10 @@
     "allow-turn-on-sync",
     "allow-cloud-status",
     "allow-cloud-connect",
-    "allow-cloud-cancel"
+    "allow-cloud-cancel",
+    "allow-sync-devices",
+    "allow-revoke-device",
+    "allow-continue-rotation",
+    "allow-dismiss-key-update"
   ]
 }

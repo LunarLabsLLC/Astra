@@ -653,11 +653,36 @@ impl AstraStore {
         transport: &dyn SyncTransport,
         request: SyncRequest,
     ) -> Result<SyncResponse, AstraError> {
-        if self.is_locked() {
+        SyncLink::new(transport, &|| self.is_locked()).send(request)
+    }
+
+    pub(super) fn run_sync(
+        &self,
+        store: &mut VaultStore,
+        client: &mut Client,
+        transport: &dyn SyncTransport,
+        keys: Option<&astra_vault::EpochKeys<'_>>,
+    ) -> Result<(), AstraError> {
+        SyncLink::new(transport, &|| self.is_locked()).run_sync(store, client, keys)
+    }
+}
+
+pub struct SyncLink<'a> {
+    transport: &'a dyn SyncTransport,
+    locked: &'a dyn Fn() -> bool,
+}
+
+impl<'a> SyncLink<'a> {
+    pub fn new(transport: &'a dyn SyncTransport, locked: &'a dyn Fn() -> bool) -> Self {
+        Self { transport, locked }
+    }
+
+    pub(super) fn send(&self, request: SyncRequest) -> Result<SyncResponse, AstraError> {
+        if (self.locked)() {
             return Err(AstraError::Locked);
         }
-        let response = send(transport, request)?;
-        if self.is_locked() {
+        let response = send(self.transport, request)?;
+        if (self.locked)() {
             return Err(AstraError::Locked);
         }
         Ok(response)
@@ -667,7 +692,6 @@ impl AstraStore {
         &self,
         store: &mut VaultStore,
         client: &mut Client,
-        transport: &dyn SyncTransport,
         keys: Option<&astra_vault::EpochKeys<'_>>,
     ) -> Result<(), AstraError> {
         if client.state().registry_receipt().is_none() {
@@ -683,17 +707,17 @@ impl AstraStore {
             .filter(|vault| client.latest_receipt(*vault).is_none())
             .collect();
         for vault in first_uploads {
-            if self.push_sync(store, client, transport, vault)? == PushOutcome::HeadMoved {
+            if self.push_sync(store, client, vault)? == PushOutcome::HeadMoved {
                 break;
             }
         }
         for _ in 0..2 {
-            self.pull_sync(store, client, transport, keys)?;
+            self.pull_sync(store, client, keys)?;
             let local = store.sync_state()?;
             let mut needs_pull = false;
             for vault in local.vault_ids() {
                 if local.vault_head(vault) != client.state().vault_head(vault)
-                    && self.push_sync(store, client, transport, vault)? == PushOutcome::HeadMoved
+                    && self.push_sync(store, client, vault)? == PushOutcome::HeadMoved
                 {
                     needs_pull = true;
                     break;
@@ -710,14 +734,13 @@ impl AstraStore {
         &self,
         store: &mut VaultStore,
         client: &mut Client,
-        transport: &dyn SyncTransport,
         vault: VaultId,
     ) -> Result<PushOutcome, AstraError> {
         let push = {
             let signer = store.sync_signer()?;
             let mut push = client.push_vault(&signer, &store.sync_state()?, vault, stamp()?)?;
             while let Some(request) = client.next_upload(&signer, &mut push, stamp()?)? {
-                let response = self.send_sync(transport, (&request).into())?;
+                let response = self.send((&request).into())?;
                 if request.starts_upload() && matches!(response.status, 404 | 405) {
                     return Err(AstraError::SyncUploadTooLarge);
                 }
@@ -726,7 +749,7 @@ impl AstraStore {
             push
         };
         let request = push.request().ok_or(AstraError::Internal)?;
-        let response = self.send_sync(transport, request.into())?;
+        let response = self.send(request.into())?;
         let statuses: &[_] = if response.head_moved() {
             &[409]
         } else {
@@ -739,16 +762,15 @@ impl AstraStore {
         &self,
         store: &mut VaultStore,
         client: &mut Client,
-        transport: &dyn SyncTransport,
         keys: Option<&astra_vault::EpochKeys<'_>>,
     ) -> Result<(), AstraError> {
         'retry: for _ in 0..2 {
             let signer = store.sync_signer()?;
             let request = client.heads(&signer, stamp()?)?;
-            let response = self.send_sync(transport, (&request).into())?;
+            let response = self.send((&request).into())?;
             let mut pull = client.begin_pull(store, &request, response.body_for(&[200])?)?;
             while let Some(request) = pull.registry(&signer, stamp()?)? {
-                let response = self.send_sync(transport, (&request).into())?;
+                let response = self.send((&request).into())?;
                 match pull.accept_registry(&request, response.body_for(&[200])?) {
                     Err(astra_sync::SyncError::HeadAdvanced) => continue 'retry,
                     result => result?,
@@ -756,7 +778,7 @@ impl AstraStore {
             }
             for vault in pull.vault_ids().collect::<Vec<_>>() {
                 while let Some(request) = pull.vault(&signer, vault, stamp()?)? {
-                    let response = self.send_sync(transport, (&request).into())?;
+                    let response = self.send((&request).into())?;
                     if response.status == 413 && pull.page_vault(&request)? {
                         continue;
                     }
