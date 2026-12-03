@@ -14,12 +14,12 @@ let package = Package(
         .target(name: "AstraDesign", dependencies: ["AstraCore", "AstraFFI"]),
         .target(name: "AstraOnboarding", dependencies: ["AstraCore", "AstraDesign", "AstraFFI"]),
         .target(name: "AstraAdd", dependencies: ["AstraCore", "AstraDesign", "AstraFFI"]),
-        .target(name: "AstraSync", dependencies: ["AstraCore", "AstraDesign", "AstraAdd", "AstraFFI"]),
+        .target(name: "AstraSync", dependencies: ["AstraCore", "AstraDesign", "AstraAdd", "AstraOnboarding", "AstraFFI"]),
         .target(name: "AstraCodes", dependencies: ["AstraCore", "AstraDesign", "AstraAdd", "AstraSync", "AstraFFI"]),
         .target(name: "AstraSettings", dependencies: ["AstraCore", "AstraDesign", "AstraAdd", "AstraSync", "AstraFFI"]),
         .target(
             name: "AstraRoot",
-            dependencies: ["AstraCore", "AstraDesign", "AstraOnboarding", "AstraCodes", "AstraSettings"]
+            dependencies: ["AstraCore", "AstraDesign", "AstraOnboarding", "AstraCodes", "AstraSettings", "AstraSync"]
         ),
         .testTarget(name: "AstraCoreTests", dependencies: ["AstraCore", "AstraFFI"]),
         .testTarget(name: "AstraAddTests", dependencies: ["AstraAdd", "AstraCore", "AstraFFI"]),

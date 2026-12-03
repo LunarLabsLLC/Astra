@@ -210,22 +210,54 @@ package struct UnsupportedVaultView: View {
     }
 }
 
-struct PasswordSheet: View {
+package struct PasswordSheet: View {
+    var intro: (String, String)?
+    var button = "Unlock"
+    var alternative: (String, () -> Void)?
+    var submit: ((Data) async -> String?)?
     @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
     @State private var password = ""
     @State private var error: String?
     @State private var busy = false
 
-    var body: some View {
+    package init(intro: (String, String)? = nil, button: String = "Unlock", error: String? = nil,
+                 alternative: (String, () -> Void)? = nil, submit: ((Data) async -> String?)? = nil) {
+        self.intro = intro
+        self.button = button
+        self.alternative = alternative
+        self.submit = submit
+        _error = State(initialValue: error)
+    }
+
+    package var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: Space.s4) {
+                if let intro {
+                    Text(intro.0).textStyle(.title2).foregroundStyle(Palette.textPrimary).accessibilityAddTraits(.isHeader)
+                    Text(intro.1).textStyle(.body).foregroundStyle(Palette.textSecondary)
+                }
                 SecureInput(label: "Master password", text: $password, invalid: error != nil)
                 if let error { InlineError(text: error) }
                 Spacer()
-                Button("Unlock") {
+                if let alternative {
+                    Button(alternative.0) {
+                        password = ""
+                        alternative.1()
+                    }
+                    .astraButton(.text)
+                }
+                Button(button) {
                     Task {
                         busy = true
-                        error = await model.unlock(password: Data(password.utf8))
+                        let typed = Data(password.utf8)
+                        if let submit {
+                            error = await submit(typed)
+                            password = ""
+                            if error == nil { dismiss() }
+                        } else {
+                            error = await model.unlock(password: typed)
+                        }
                         busy = false
                     }
                 }
@@ -234,10 +266,11 @@ struct PasswordSheet: View {
             }
             .padding(Space.s4)
             .background(Palette.canvas.ignoresSafeArea())
-            .navigationTitle("Master password")
+            .navigationTitle(intro == nil ? "Master password" : "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { CloseButton() }
         }
+        .onDisappear { password = "" }
         .onChange(of: model.scrub) { password = "" }
     }
 }
@@ -251,15 +284,26 @@ struct ForgotPasswordSheet: View {
     }
 }
 
-struct RecoveryKeySheet: View {
+package struct RecoveryKeySheet: View {
     let intro: (String, String)?
+    var button = "Use your Recovery Key"
+    var submit: ((Data) async -> String?)?
     @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
     @State private var key = ""
     @State private var error: String?
     @State private var busy = false
     @FocusState private var focused: Bool
 
-    var body: some View {
+    package init(intro: (String, String)?, button: String = "Use your Recovery Key", error: String? = nil,
+                 submit: ((Data) async -> String?)? = nil) {
+        self.intro = intro
+        self.button = button
+        self.submit = submit
+        _error = State(initialValue: error)
+    }
+
+    package var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
@@ -282,16 +326,24 @@ struct RecoveryKeySheet: View {
                         .accessibilityLabel("Recovery Key")
                     Text("Capitals, spaces and hyphens don't matter.").textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
                     if let error { InlineError(text: error) }
-                    Text(intro == nil || !model.methods.password ? Messages.noRecoveryKeyWayBack : Messages.noSecretWayBack)
-                        .textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
+                    if submit == nil {
+                        Text(intro == nil || !model.methods.password ? Messages.noRecoveryKeyWayBack : Messages.noSecretWayBack)
+                            .textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
+                    }
                 }
                 .padding(Space.s4)
             }
             .safeAreaInset(edge: .bottom) {
-                Button("Use your Recovery Key") {
+                Button(button) {
                     Task {
                         busy = true
-                        error = await model.unlock(recoveryKey: key.uppercased())
+                        if let submit {
+                            error = await submit(Data(key.uppercased().utf8))
+                            key = ""
+                            if error == nil { dismiss() }
+                        } else {
+                            error = await model.unlock(recoveryKey: key.uppercased())
+                        }
                         busy = false
                     }
                 }

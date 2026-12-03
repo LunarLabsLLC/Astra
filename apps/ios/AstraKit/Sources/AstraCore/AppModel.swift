@@ -1,4 +1,5 @@
 import AstraFFI
+import Combine
 import LocalAuthentication
 import Network
 import SwiftUI
@@ -50,6 +51,8 @@ public final class AppModel: ObservableObject {
     }
     @Published package private(set) var syncStopped = false
     @Published package private(set) var scalaCloudLinked: Bool?
+    package let devices = DevicesModel()
+    private var devicesChange: AnyCancellable?
     package enum Tab: Hashable {
         case codes, settings
     }
@@ -118,6 +121,8 @@ public final class AppModel: ObservableObject {
         appearance = Appearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "") ?? .system
         phase = store.exists() ? .locked : .welcome
         refreshMethods()
+        devices.service = self
+        devicesChange = devices.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         syncReachability.pathUpdateHandler = { [weak self] path in
             Task { @MainActor in
                 guard let self else { return }
@@ -155,10 +160,17 @@ public final class AppModel: ObservableObject {
         unlockMethod == .biometry ? biometryName : "your iPhone passcode"
     }
 
-    package var protectionLabel: String {
+    private var protection: ProtectionLevel? {
         let reported: ProtectionLevel? = (try? store.deviceProtection()) ?? nil
-        let kind = reported ?? keys.record.map { record -> ProtectionLevel in record.kind == .secureEnclave ? .secureEnclave : .keychain }
-        switch kind {
+        return reported ?? keys.record.map { record -> ProtectionLevel in record.kind == .secureEnclave ? .secureEnclave : .keychain }
+    }
+
+    package var hardwareProtected: Bool {
+        protection == .secureEnclave
+    }
+
+    package var protectionLabel: String {
+        switch protection {
         case .secureEnclave: return "Protected by the Secure Enclave"
         case .keychain: return "Protected by the Keychain"
         default: return "Password only"
@@ -305,6 +317,7 @@ public final class AppModel: ObservableObject {
         phase = .open
         #if DEBUG
         seedForScreenshots()
+        DemoDevices.active?.seed(devices)
         #endif
         changed()
         scheduleSync()
@@ -327,7 +340,7 @@ public final class AppModel: ObservableObject {
             let store = store
             try await Task.detached { try store.unlock(credential: .device(key: key)) }.value
             systemPromptOpen = false
-            if opened() { scheduleSync() }
+            if opened() { syncAfterUnlock(key: key) }
             return nil
         } catch let reason as DeviceKeyError {
             return failed(reason)
@@ -401,7 +414,7 @@ public final class AppModel: ObservableObject {
             recoveryCredential = (recoveryKey, Date().addingTimeInterval(Self.recoveryWindow), enrolled)
             setNewPasswordAfterRecovery = true
         }
-        scheduleSync()
+        syncAfterUnlock(key: enrolled)
         return nil
     }
 
@@ -500,6 +513,7 @@ public final class AppModel: ObservableObject {
         syncReady = false
         syncFailure = nil
         scalaCloudLinked = nil
+        devices.reset()
         shownCounterCodes = [:]
         recoveryCredential = nil
         setNewPasswordAfterRecovery = false
@@ -577,6 +591,13 @@ public final class AppModel: ObservableObject {
 
     private func refreshSyncStatus() {
         guard phase == .open, !syncBusy else { return }
+        #if DEBUG
+        if let demo = DemoDevices.active {
+            syncStatus = demo.status(store)
+            syncReady = true
+            return
+        }
+        #endif
         syncStatus = try? store.syncStatus()
         syncReady = (try? store.syncReady()) != nil
     }
@@ -602,6 +623,9 @@ public final class AppModel: ObservableObject {
     }
 
     package func syncNow(server: String) async throws {
+        #if DEBUG
+        if DemoDevices.active != nil { return }
+        #endif
         try await performSync(server: server) { store, transport in
             try store.syncNow(transport: transport)
         }
@@ -616,6 +640,9 @@ public final class AppModel: ObservableObject {
     package func refreshScalaCloudLink(config: ScalaCloudConfig = .production) async {
         guard phase == .open, !syncBusy, !syncOffline, !syncStopped,
               syncStatus?.registered == true, syncStatus?.serverUrl == config.syncURL else { return }
+        #if DEBUG
+        if DemoDevices.active != nil { return }
+        #endif
         let session = sessionGeneration
         let store = store
         let server = config.syncURL
@@ -706,8 +733,9 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    private func performSync(server: String, reportStatus: Bool = true,
-                             operation: @escaping @Sendable (AstraStore, SyncSessionTransport) throws -> Void) async throws {
+    @discardableResult
+    private func performSync<T>(server: String, reportStatus: Bool = true,
+                                operation: @escaping @Sendable (AstraStore, SyncSessionTransport) throws -> T) async throws -> T {
         guard phase == .open else { throw AstraError.Locked }
         guard !syncBusy else { throw AstraError.Busy }
         guard !syncStopped, !syncOffline else { throw AstraError.NotAllowed }
@@ -724,10 +752,11 @@ public final class AppModel: ObservableObject {
             if queued { scheduleSync() }
         }
         do {
-            try await Task.detached {
+            let result = try await Task.detached {
                 try operation(store, SyncSessionTransport(server: server))
             }.value
             guard phase == .open, session == sessionGeneration else { throw AstraError.Locked }
+            return result
         } catch {
             if let failure = error as? AstraError {
                 switch failure {
@@ -738,6 +767,8 @@ public final class AppModel: ObservableObject {
                     }
                 case .Stale, .Locked:
                     if session == sessionGeneration { lock() }
+                case .DeviceRevoked, .KeyUpdateRequired:
+                    if phase == .open && session == sessionGeneration { devices.syncFailed(failure) }
                 default:
                     if reportStatus && phase == .open && session == sessionGeneration {
                         syncFailure = (failure, server)
@@ -777,5 +808,80 @@ public final class AppModel: ObservableObject {
             options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(TimeInterval(Messages.clipboardSeconds))]
         )
         show(Messages.copied)
+    }
+}
+
+extension AppModel: DeviceService {
+    private func syncAfterUnlock(key: DeviceKey?) {
+        refreshSyncStatus()
+        guard syncStatus?.registered == true, scene == .active else {
+            scheduleSync()
+            return
+        }
+        Task { await devices.unlocked(key: key) }
+    }
+
+    private func syncedServer() throws -> String {
+        guard let server = syncStatus?.serverUrl, syncStatus?.registered == true else { throw AstraError.NotAllowed }
+        return server
+    }
+
+    private func whenSyncIdle() async throws {
+        while syncBusy { try await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    package func syncedDevices() async throws -> [SyncedDevice] {
+        #if DEBUG
+        if let demo = DemoDevices.active { return try await demo.syncedDevices() }
+        #endif
+        try await whenSyncIdle()
+        return try await performSync(server: syncedServer(), reportStatus: false) { store, transport in
+            try store.syncedDevices(transport: transport)
+        }
+    }
+
+    package func rotationStatus() -> RotationStatus? {
+        #if DEBUG
+        if let demo = DemoDevices.active { return demo.rotation }
+        #endif
+        return try? store.rotationStatus()
+    }
+
+    package func deviceKey(reason: String) async throws -> DeviceKey? {
+        guard keys.record != nil else { return nil }
+        systemPromptOpen = true
+        defer {
+            systemPromptOpen = false
+            if syncQueued { scheduleSync() }
+        }
+        return try keys.load(context: await keys.authenticate(reason: reason))
+    }
+
+    package func revokeDevice(_ id: String, credential: Credential, key: DeviceKey?, password: Data?) async throws {
+        #if DEBUG
+        if let demo = DemoDevices.active { return try await demo.revoke(id) }
+        #endif
+        try await whenSyncIdle()
+        try await performSync(server: syncedServer(), reportStatus: false) { store, transport in
+            try store.revokeSyncedDevice(
+                deviceId: id, credential: credential, key: key, password: password, recoveryKey: nil, transport: transport
+            )
+        }
+    }
+
+    package func continueRotation(key: DeviceKey?) async throws {
+        #if DEBUG
+        if let demo = DemoDevices.active { return try await demo.continueRotation() }
+        #endif
+        try await whenSyncIdle()
+        try await performSync(server: syncedServer(), reportStatus: false) { store, transport in
+            try store.continueRotation(key: key, password: nil, transport: transport)
+        }
+    }
+
+    package func syncForKeyUpdate() async throws {
+        guard let server = syncStatus?.serverUrl, syncStatus?.registered == true,
+              syncReady, !syncOffline, !syncStopped else { return }
+        try await syncNow(server: server)
     }
 }

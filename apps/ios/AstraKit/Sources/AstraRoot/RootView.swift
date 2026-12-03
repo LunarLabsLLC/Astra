@@ -3,6 +3,7 @@ import AstraCore
 import AstraDesign
 import AstraOnboarding
 import AstraSettings
+import AstraSync
 import Combine
 import SwiftUI
 import UIKit
@@ -51,6 +52,9 @@ public struct RootView: View {
         }
         .onReceive(clock) { model.tick(now: $0) }
         .sheet(isPresented: $model.setNewPasswordAfterRecovery) { NewPasswordSheet() }
+        .fullScreenCover(isPresented: .constant(model.devices.progress != nil)) {
+            RevokeProgressView(title: model.devices.progress ?? "")
+        }
     }
 }
 
