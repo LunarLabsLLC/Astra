@@ -243,6 +243,9 @@ final class AstraUITests: XCTestCase {
         let laptop = element(Self.laptop)
         reveal(laptop)
         tour.shot("43-devices-list")
+        for _ in 0..<3 { app.scrollViews.firstMatch.swipeUp() }
+        tour.shot("43-devices-list-end")
+        for _ in 0..<3 where !laptop.isHittable { app.scrollViews.firstMatch.swipeDown() }
         laptop.tap()
         XCTAssertTrue(app.buttons["revoke-device"].waitForExistence(timeout: 5))
         tour.shot("44-device-details")
