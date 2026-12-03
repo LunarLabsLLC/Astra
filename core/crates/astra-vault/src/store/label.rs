@@ -34,7 +34,7 @@ impl DeviceLabel {
             !text.is_empty()
                 && text.len() <= max
                 && text.trim() == text
-                && !text.chars().any(char::is_control)
+                && !text.chars().any(|c| c.is_control() || is_bidi_control(c))
         };
         if valid(&self.name, MAX_DEVICE_NAME_LEN) && valid(&self.platform, MAX_DEVICE_PLATFORM_LEN)
         {
@@ -78,6 +78,10 @@ impl DeviceLabel {
         label.validate()?;
         Ok(label)
     }
+}
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 #[derive(Serialize, Deserialize)]
@@ -259,6 +263,8 @@ mod tests {
     fn labels_refuse_empty_long_or_control_text() {
         assert!(DeviceLabel::new("  ", "iOS").is_err());
         assert!(DeviceLabel::new("a\nb", "iOS").is_err());
+        assert!(DeviceLabel::new("Laptop\u{202E}enohP", "iOS").is_err());
+        assert!(DeviceLabel::new("Laptop", "\u{2066}iOS").is_err());
         assert!(DeviceLabel::new(&"x".repeat(MAX_DEVICE_NAME_LEN + 1), "iOS").is_err());
         assert!(DeviceLabel::new("Laptop", &"x".repeat(MAX_DEVICE_PLATFORM_LEN + 1)).is_err());
         let longest = DeviceLabel::new(
