@@ -236,44 +236,51 @@ package struct PasswordSheet: View {
     package var body: some View {
         let mismatch = confirm && !again.isEmpty && again != password
         NavigationStack {
-            VStack(alignment: .leading, spacing: Space.s4) {
-                if let intro {
-                    Text(intro.0).textStyle(.title2).foregroundStyle(Palette.textPrimary).accessibilityAddTraits(.isHeader)
-                    Text(intro.1).textStyle(.body).foregroundStyle(Palette.textSecondary)
-                }
-                SecureInput(label: "Master password", text: $password, invalid: error != nil)
-                if let error { InlineError(text: error) }
-                if confirm {
-                    SecureInput(label: "Type it again", text: $again, invalid: mismatch)
-                    if mismatch { InlineError(text: PasswordText.mismatch) }
-                }
-                Spacer()
-                if let alternative {
-                    Button(alternative.0) {
-                        password = ""
-                        alternative.1()
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    if let intro {
+                        Text(intro.0).textStyle(.title2).foregroundStyle(Palette.textPrimary).accessibilityAddTraits(.isHeader)
+                        Text(intro.1).textStyle(.body).foregroundStyle(Palette.textSecondary)
                     }
-                    .astraButton(.text)
-                }
-                Button(button) {
-                    Task {
-                        busy = true
-                        let typed = Data(password.utf8)
-                        if let submit {
-                            error = await submit(typed)
-                            password = ""
-                            again = ""
-                            if error == nil { dismiss() }
-                        } else {
-                            error = await model.unlock(password: typed)
-                        }
-                        busy = false
+                    SecureInput(label: "Master password", text: $password, invalid: error != nil)
+                    if let error { InlineError(text: error) }
+                    if confirm {
+                        SecureInput(label: "Type it again", text: $again, invalid: mismatch)
+                        if mismatch { InlineError(text: PasswordText.mismatch) }
                     }
                 }
-                .astraButton(.primary, busy: busy)
-                .disabled(password.isEmpty || (confirm && again != password))
+                .padding(Space.s4)
             }
-            .padding(Space.s4)
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: Space.s4) {
+                    if let alternative {
+                        Button(alternative.0) {
+                            password = ""
+                            alternative.1()
+                        }
+                        .astraButton(.text)
+                    }
+                    Button(button) {
+                        Task {
+                            busy = true
+                            let typed = Data(password.utf8)
+                            if let submit {
+                                error = await submit(typed)
+                                password = ""
+                                again = ""
+                                if error == nil { dismiss() }
+                            } else {
+                                error = await model.unlock(password: typed)
+                            }
+                            busy = false
+                        }
+                    }
+                    .astraButton(.primary, busy: busy)
+                    .disabled(password.isEmpty || (confirm && again != password))
+                }
+                .padding(Space.s4)
+                .background(Palette.canvas)
+            }
             .background(Palette.canvas.ignoresSafeArea())
             .navigationTitle(intro == nil ? "Master password" : "")
             .navigationBarTitleDisplayMode(.inline)
