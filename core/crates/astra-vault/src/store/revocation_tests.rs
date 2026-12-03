@@ -151,6 +151,132 @@ fn a_receiver_learns_that_it_was_revoked_and_refuses_unsupported_entries() {
     assert_eq!(state.registry_head(), second.registry.head());
 }
 
+fn receipt(store: &VaultStore, key: &SigningKey, head: (u64, Hash)) -> Vec<u8> {
+    let state = store.sync_checkpoint().unwrap();
+    Receipt::sign(
+        key,
+        "https://example.test",
+        state.account(),
+        state.device(),
+        [0; crate::JTI_LEN],
+        unix_now_ms().unwrap(),
+        head,
+        Vec::new(),
+    )
+    .unwrap()
+    .to_cbor()
+}
+
+fn registered(store: &mut VaultStore) -> SigningKey {
+    let receipt_key = SigningKey::generate().unwrap();
+    store
+        .pin_server("https://example.test", receipt_key.verifying_key())
+        .unwrap();
+    let mut state = store.sync_checkpoint().unwrap();
+    let registered = receipt(store, &receipt_key, state.registry_head());
+    store
+        .persist_sync(&mut state, &registered, SyncScope::Registration)
+        .unwrap();
+    assert!(store.is_synced());
+    receipt_key
+}
+
+#[test]
+fn a_synced_store_replaces_its_recovery_key_only_through_the_server() {
+    let fixture = fixture();
+    let Pair { mut first, .. } = pair(&fixture.path);
+    let receipt_key = registered(&mut first);
+    let before = db::registry(&first.connection).unwrap();
+    let replacement = RecoveryKey::generate().unwrap();
+    let replace = || Rotation {
+        recovery: RotationRecovery::Replace(&replacement),
+        device_key: None,
+        password: Some(RotationPassword::Current(PASSWORD)),
+    };
+    assert_eq!(first.rotate_keys(replace()), Err(VaultError::SyncRequired));
+    assert_eq!(db::registry(&first.connection).unwrap(), before);
+    assert!(!first.rotation_pending().unwrap());
+
+    let outgoing = first.rotate_keys_synced(replace()).unwrap();
+    assert_eq!(outgoing.revoking, None);
+    assert_eq!(db::registry(&first.connection).unwrap(), before);
+    let kinds: Vec<&str> = outgoing
+        .entries
+        .iter()
+        .map(|entry| RegistryEntry::from_cbor(entry).unwrap().kind.name())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "set-recovery",
+            "keyring",
+            "add-device",
+            "replace-device",
+            "epoch"
+        ]
+    );
+    assert_eq!(first.sync_state().err(), Some(VaultError::RotationRequired));
+
+    let receipt = receipt(&first, &receipt_key, outgoing.head);
+    first
+        .install_outgoing(None, Some(RotationPassword::Current(PASSWORD)), &receipt)
+        .unwrap();
+    let mut expected = before;
+    expected.extend(outgoing.entries.iter().cloned());
+    assert_eq!(db::registry(&first.connection).unwrap(), expected);
+    assert_eq!(first.registry.head(), outgoing.head);
+    let recovery_blob = first
+        .rotation_deliveries()
+        .unwrap()
+        .into_iter()
+        .find(|delivery| delivery.device.is_none())
+        .unwrap()
+        .blob;
+    assert_eq!(
+        first.registry.recovery().map(|info| info.blob),
+        Some(sha256(&recovery_blob))
+    );
+    first.clear_rotation_deliveries().unwrap();
+    drop(first);
+    VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&replacement)).unwrap();
+}
+
+#[test]
+fn a_synced_leaked_password_rotation_installs_only_with_a_new_password() {
+    let fixture = fixture();
+    let Pair { mut first, .. } = pair(&fixture.path);
+    let receipt_key = registered(&mut first);
+    let replacement: &[u8] = b"a completely different passphrase";
+    let outgoing = first
+        .rotate_keys_synced(Rotation {
+            recovery: RotationRecovery::None,
+            device_key: None,
+            password: Some(RotationPassword::New(
+                replacement,
+                Argon2Profile::Constrained,
+            )),
+        })
+        .unwrap();
+    let receipt = receipt(&first, &receipt_key, outgoing.head);
+    assert_eq!(
+        first.install_outgoing(None, Some(RotationPassword::Current(PASSWORD)), &receipt),
+        Err(VaultError::PasswordChangeRequired)
+    );
+    first
+        .install_outgoing(
+            None,
+            Some(RotationPassword::New(
+                replacement,
+                Argon2Profile::Constrained,
+            )),
+            &receipt,
+        )
+        .unwrap();
+    drop(first);
+    assert!(VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).is_err());
+    VaultStore::unlock(&fixture.path, Unlock::Password(replacement)).unwrap();
+}
+
 #[test]
 fn an_unsent_synced_rotation_is_dropped_and_a_sent_one_waits_for_the_server() {
     let fixture = fixture();
@@ -158,27 +284,7 @@ fn an_unsent_synced_rotation_is_dropped_and_a_sent_one_waits_for_the_server() {
         mut first, second, ..
     } = pair(&fixture.path);
     let revoked = second.device;
-    let receipt_key = SigningKey::generate().unwrap();
-    first
-        .pin_server("https://example.test", receipt_key.verifying_key())
-        .unwrap();
-    let mut state = first.sync_checkpoint().unwrap();
-    let registered = Receipt::sign(
-        &receipt_key,
-        "https://example.test",
-        state.account(),
-        state.device(),
-        [0; crate::JTI_LEN],
-        unix_now_ms().unwrap(),
-        state.registry_head(),
-        Vec::new(),
-    )
-    .unwrap()
-    .to_cbor();
-    first
-        .persist_sync(&mut state, &registered, SyncScope::Registration)
-        .unwrap();
-    assert!(first.is_synced());
+    registered(&mut first);
     assert_eq!(
         first.revoke_device_synced(first.device, Unlock::Password(PASSWORD), rotation()),
         Err(VaultError::NotFound)

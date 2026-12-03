@@ -42,6 +42,7 @@ pub(crate) enum Operation {
     UploadChunk(VaultId, usize),
     WriteVault(VaultId),
     Devices,
+    DeviceLabel,
     RotationAppend,
     RotationMailbox,
     RotationHeads,
@@ -590,7 +591,8 @@ impl Client {
             | Operation::PairingAppend
             | Operation::PairingMailbox
             | Operation::RotationAppend
-            | Operation::RotationMailbox => HttpMethod::Post,
+            | Operation::RotationMailbox
+            | Operation::DeviceLabel => HttpMethod::Post,
             _ => HttpMethod::Get,
         };
         let proof = signer
