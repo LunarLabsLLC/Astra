@@ -3482,7 +3482,7 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
         Err(AstraError::KeyUpdateRequired)
     );
     second
-        .continue_rotation(None, password(), transport.clone())
+        .continue_rotation(None, password(), None, transport.clone())
         .unwrap();
     assert_eq!(second.rotation_status().unwrap(), RotationStatus::Idle);
     assert_eq!(
@@ -3527,7 +3527,7 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
     );
     drop_registry_response.store(true, Ordering::SeqCst);
     assert_eq!(
-        first.continue_rotation(None, password(), lossy.clone()),
+        first.continue_rotation(None, password(), None, lossy.clone()),
         Err(AstraError::SyncTransport)
     );
     assert_eq!(
@@ -3547,7 +3547,7 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
         Err(AstraError::RotationRequired)
     );
     first
-        .continue_rotation(None, password(), transport.clone())
+        .continue_rotation(None, password(), None, transport.clone())
         .unwrap();
     assert_eq!(first.rotation_status().unwrap(), RotationStatus::Idle);
     let remaining = first.synced_devices(transport.clone()).unwrap();
@@ -3562,6 +3562,262 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
     first.unlock(password_credential()).unwrap();
     assert_eq!(first.current_code(vault, entry).unwrap().code, "755224");
     first.sync_now(transport).unwrap();
+}
+
+#[test]
+#[ignore = "run through the Scala Cloud PostgreSQL integration suite"]
+fn labels_devices_and_rotates_without_forks_through_scala_cloud() {
+    use astra_ffi::{DeviceLabel, SyncMethod, SyncTransport, pairing_accept, pairing_offer};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let server = "https://sync.example.test/astra";
+    let forward = Arc::new(scala_cloud(server));
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback({
+        let forward = forward.clone();
+        move |request| forward(request)
+    }));
+    let swap_labels = Arc::new(AtomicBool::new(false));
+    let swapping: Arc<dyn SyncTransport> = Arc::new(SyncCallback({
+        let forward = forward.clone();
+        let swap_labels = swap_labels.clone();
+        move |request: astra_ffi::SyncRequest| {
+            let listing = matches!(request.method, SyncMethod::Get)
+                && request.url.ends_with("/v1/devices?labels");
+            let mut response = forward(request)?;
+            if listing && swap_labels.load(Ordering::SeqCst) {
+                let mut listed = astra_sync::DevicesResponse::from_cbor(&response.body).unwrap();
+                let first = listed.devices[0].label.take();
+                listed.devices[0].label = listed.devices[1].label.take();
+                listed.devices[1].label = first;
+                response.body = listed.to_cbor().unwrap();
+            }
+            Ok(response)
+        }
+    }));
+    let label = |name: &str, platform: &str| DeviceLabel {
+        name: name.to_owned(),
+        platform: platform.to_owned(),
+    };
+    let names = |store: &AstraStore| {
+        let mut names: Vec<(bool, Option<String>)> = store
+            .synced_devices(transport.clone())
+            .unwrap()
+            .into_iter()
+            .map(|device| (device.this_device, device.label.map(|label| label.name)))
+            .collect();
+        names.sort();
+        names
+    };
+
+    let directory = TempDir::new();
+    let first = directory.store("first.sqlite");
+    let second = directory.store("second.sqlite");
+    let third = directory.store("third.sqlite");
+    let protection = || NewProtection::Password {
+        password: SecretBytes::from(b"correct horse battery".to_vec()),
+        profile: PasswordProfile::Constrained,
+    };
+    let password = || Some(SecretBytes::from(b"correct horse battery".to_vec()));
+    let original = create(&first, protection());
+    let vault = first.vaults().unwrap()[0].id.clone();
+    let entry = added(
+        first
+            .add_from_uri(
+                vault.clone(),
+                b"otpauth://hotp/Labelled?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0"
+                    .to_vec()
+                    .into(),
+                false,
+            )
+            .unwrap(),
+    );
+    assert_eq!(
+        first.set_device_label(label("Test Laptop", "Linux"), transport.clone()),
+        Err(AstraError::NotAllowed)
+    );
+    first
+        .turn_on_sync(server.to_owned(), None, transport.clone())
+        .unwrap();
+    for paired in [&second, &third] {
+        let offer = pairing_offer(server.to_owned()).unwrap();
+        let scan = first.pairing_scan(offer.qr().unwrap()).unwrap();
+        let code = scan.verification_code();
+        first
+            .pairing_confirm(scan, code.clone(), password_credential(), transport.clone())
+            .unwrap();
+        pairing_accept(
+            offer,
+            code,
+            transport.clone(),
+            (*paired).clone(),
+            protection(),
+        )
+        .unwrap();
+        paired.lock();
+        paired.unlock(password_credential()).unwrap();
+        paired.sync_now(transport.clone()).unwrap();
+    }
+    first.sync_now(transport.clone()).unwrap();
+
+    assert_eq!(
+        first.set_device_label(label("", "Linux"), transport.clone()),
+        Err(AstraError::InvalidInput)
+    );
+    first
+        .set_device_label(label("Test Laptop", "Linux"), transport.clone())
+        .unwrap();
+    second
+        .set_device_label(label("Test Phone", "iOS"), transport.clone())
+        .unwrap();
+    third
+        .set_device_label(label("Test Tablet", "iPadOS"), transport.clone())
+        .unwrap();
+    second
+        .set_device_label(label("Renamed Phone", "iOS"), transport.clone())
+        .unwrap();
+    let listed = first.synced_devices(transport.clone()).unwrap();
+    assert!(
+        listed.iter().any(
+            |device| device.label == Some(label("Renamed Phone", "iOS")) && !device.this_device
+        )
+    );
+    assert_eq!(
+        names(&first),
+        vec![
+            (false, Some("Renamed Phone".to_owned())),
+            (false, Some("Test Tablet".to_owned())),
+            (true, Some("Test Laptop".to_owned())),
+        ]
+    );
+
+    swap_labels.store(true, Ordering::SeqCst);
+    let swapped = first.synced_devices(swapping.clone()).unwrap();
+    assert_eq!(
+        swapped
+            .iter()
+            .filter(|device| device.label.is_none())
+            .count(),
+        2
+    );
+    swap_labels.store(false, Ordering::SeqCst);
+
+    let third_id = third
+        .synced_devices(transport.clone())
+        .unwrap()
+        .into_iter()
+        .find(|device| device.this_device)
+        .unwrap()
+        .device_id;
+    first
+        .revoke_synced_device(
+            third_id,
+            password_credential(),
+            None,
+            password(),
+            None,
+            transport.clone(),
+        )
+        .unwrap();
+    assert_eq!(
+        names(&first),
+        vec![
+            (false, Some("Renamed Phone".to_owned())),
+            (true, Some("Test Laptop".to_owned())),
+        ]
+    );
+    assert_eq!(
+        second.sync_now(transport.clone()),
+        Err(AstraError::KeyUpdateRequired)
+    );
+    second
+        .continue_rotation(None, password(), None, transport.clone())
+        .unwrap();
+    assert_eq!(
+        names(&second),
+        vec![
+            (false, Some("Test Laptop".to_owned())),
+            (true, Some("Renamed Phone".to_owned())),
+        ]
+    );
+
+    let replacement = first.replace_recovery_key(password_credential()).unwrap();
+    assert_eq!(
+        first.confirm_recovery_key(None, password()),
+        Err(AstraError::NotAllowed)
+    );
+    first
+        .confirm_recovery_key_synced(None, password(), transport.clone())
+        .unwrap();
+    assert_eq!(
+        second.sync_now(transport.clone()),
+        Err(AstraError::KeyUpdateRequired)
+    );
+    second
+        .continue_rotation(None, password(), None, transport.clone())
+        .unwrap();
+    second
+        .rename_vault(
+            vault.clone(),
+            "Edited after the new Recovery Key".to_owned(),
+        )
+        .unwrap();
+    second.sync_now(transport.clone()).unwrap();
+    first.sync_now(transport.clone()).unwrap();
+    assert_eq!(
+        first.vaults().unwrap()[0].name,
+        "Edited after the new Recovery Key"
+    );
+    assert_eq!(
+        names(&first),
+        vec![
+            (false, Some("Renamed Phone".to_owned())),
+            (true, Some("Test Laptop".to_owned())),
+        ]
+    );
+
+    let leaked = || SecretBytes::from(b"an entirely new passphrase here".to_vec());
+    assert_eq!(
+        first.set_master_password(
+            password_credential(),
+            leaked(),
+            PasswordProfile::Constrained,
+            true,
+            None,
+            None,
+        ),
+        Err(AstraError::NotAllowed)
+    );
+    first
+        .set_master_password_synced(
+            password_credential(),
+            leaked(),
+            PasswordProfile::Constrained,
+            true,
+            None,
+            None,
+            transport.clone(),
+        )
+        .unwrap();
+    second
+        .continue_rotation(None, password(), None, transport.clone())
+        .unwrap();
+    second.sync_now(transport.clone()).unwrap();
+    first.lock();
+    assert!(first.unlock(password_credential()).is_err());
+    first
+        .unlock(Credential::Password {
+            password: b"an entirely new passphrase here".to_vec().into(),
+        })
+        .unwrap();
+    let recovery = |display: &RecoveryKeyDisplay| Credential::RecoveryKey {
+        recovery_key: SecretBytes::from(display.grouped().into_bytes()),
+    };
+    assert!(first.replace_recovery_key(recovery(&original)).is_err());
+    first.replace_recovery_key(recovery(&replacement)).unwrap();
+    first.sync_now(transport.clone()).unwrap();
+    assert_eq!(first.current_code(vault, entry).unwrap().code, "755224");
+    assert_eq!(names(&first).len(), 2);
+    assert!(names(&first).iter().all(|(_, name)| name.is_some()));
 }
 
 #[test]

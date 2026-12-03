@@ -117,6 +117,24 @@
       "type": "devices_response"
     },
     {
+      "cbor_hex": "a2617601676465766963657381a2656c6162656c590201dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd666465766963655011111111111111111111111111111111",
+      "error": "too_large",
+      "name": "devices_response: label over 512 bytes",
+      "type": "devices_response"
+    },
+    {
+      "cbor_hex": "a46176016565706f636803656c6162656c40666465766963655011111111111111111111111111111111",
+      "error": "invalid_field",
+      "name": "device_label_request: empty label",
+      "type": "device_label_request"
+    },
+    {
+      "cbor_hex": "a46176016565706f636803656c6162656c590201dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd666465766963655011111111111111111111111111111111",
+      "error": "too_large",
+      "name": "device_label_request: label over 512 bytes",
+      "type": "device_label_request"
+    },
+    {
       "cbor_hex": "a461760164626c6f625820cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc646b696e64687265636f76657279666465766963655044444444444444444444444444444444",
       "error": "invalid_field",
       "name": "mailbox_create_request: recovery with device field",
@@ -524,6 +542,36 @@
       },
       "name": "devices response",
       "type": "devices_response"
+    },
+    {
+      "cbor_hex": "a2617601676465766963657382a46561646465641b0000018bcfe56800656c6162656c5896dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd666465766963655011111111111111111111111111111111696c6173745f7365656e1b0000018bcfed0920a1666465766963655022222222222222222222222222222222",
+      "fields": {
+        "devices": [
+          {
+            "added": 1700000000000,
+            "device_hex": "11111111111111111111111111111111",
+            "label_hex": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "last_seen": 1700000500000
+          },
+          {
+            "device_hex": "22222222222222222222222222222222"
+          }
+        ],
+        "v": 1
+      },
+      "name": "devices response (labels)",
+      "type": "devices_response"
+    },
+    {
+      "cbor_hex": "a46176016565706f636803656c6162656c5896dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd666465766963655011111111111111111111111111111111",
+      "fields": {
+        "device_hex": "11111111111111111111111111111111",
+        "epoch": 3,
+        "label_hex": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "v": 1
+      },
+      "name": "device label request",
+      "type": "device_label_request"
     },
     {
       "cbor_hex": "a2617601656572726f726e6465766963652d7265766f6b6564",

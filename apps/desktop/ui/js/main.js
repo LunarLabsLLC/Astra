@@ -2189,8 +2189,8 @@ function showSyncAlert(opener, host) {
 
 const NO_CREDENTIAL = "This computer has no master password or saved Recovery Key, so it can't revoke devices. Revoke the device from your iPhone instead.";
 
-function deviceName(id) {
-  return `Device ${id.slice(0, 8)}`;
+function deviceName(id, name) {
+  return name ?? `Device ${id.slice(0, 8)}`;
 }
 
 function seenAgo(ms) {
@@ -2203,8 +2203,9 @@ function seenAgo(ms) {
 }
 
 function deviceDetail(device) {
-  if (!device.thisDevice && device.lastSeenMs != null) return `Last seen ${seenAgo(device.lastSeenMs)}`;
-  return device.enrolledMs == null ? "" : `Added ${SHORT_DAY.format(device.enrolledMs)}`;
+  const when = !device.thisDevice && device.lastSeenMs != null ? `Last seen ${seenAgo(device.lastSeenMs)}`
+    : device.enrolledMs == null ? "" : `Added ${SHORT_DAY.format(device.enrolledMs)}`;
+  return [device.platform, when].filter(Boolean).join(" · ");
 }
 
 function revokedBanner(action) {
@@ -2284,7 +2285,7 @@ function paintDevices(container = document.getElementById("devices")) {
   const pending = state.sync.rotation?.kind === "pending";
   const credential = state.status.password || state.status.recoveryKeySaved;
   const rows = devices.map((device) => {
-    const name = deviceName(device.id);
+    const name = deviceName(device.id, device.name);
     const detail = deviceDetail(device);
     const reasonId = `revoke-reason-${device.id.slice(0, 8)}`;
     const text = h("div", { class: "sl" }, name, detail ? h("small", { text: detail }) : null,
@@ -2303,7 +2304,7 @@ function paintDevices(container = document.getElementById("devices")) {
 }
 
 function openRevoke(device, opener) {
-  const name = deviceName(device.id);
+  const name = deviceName(device.id, device.name);
   confirmDialog(opener, {
     id: "revoke-title",
     title: `Revoke ${name}?`,

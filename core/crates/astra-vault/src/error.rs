@@ -46,6 +46,8 @@ pub enum VaultError {
     PasswordChangeRequired,
     #[error("this store has to rotate keys before it can be uploaded")]
     RotationRequired,
+    #[error("this store syncs; rotate its keys through the sync server so every device gets them")]
+    SyncRequired,
     #[error("this device was removed from the sync account")]
     DeviceRevoked,
     #[error("another device rotated the account keys; unlock to take the new keys")]

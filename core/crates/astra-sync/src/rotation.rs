@@ -1,8 +1,8 @@
 use astra_vault::{DeviceId, OutgoingRotation, SyncSigner};
 
 use crate::api::{
-    DevicesResponse, HeadsResponse, MailboxCreateRequest, MailboxKind, MailboxReadResponse,
-    RegistryAppendRequest, RegistryAppendResponse,
+    DeviceLabelRequest, DevicesResponse, HeadsResponse, MailboxCreateRequest, MailboxKind,
+    MailboxReadResponse, RegistryAppendRequest, RegistryAppendResponse,
 };
 use crate::client::{Client, ClientRequest, Operation, RequestStamp, exact_head};
 use crate::{ServerReceipt, SyncError};
@@ -16,7 +16,7 @@ impl Client {
         self.request(
             Some(signer),
             Operation::Devices,
-            "/devices",
+            "/devices?labels",
             stamp,
             Vec::new(),
         )
@@ -31,6 +31,29 @@ impl Client {
             return Err(SyncError::StaleResponse);
         }
         DevicesResponse::from_cbor(bytes)
+    }
+
+    pub fn set_device_label(
+        &self,
+        signer: &SyncSigner<'_>,
+        device: DeviceId,
+        epoch: u64,
+        label: Vec<u8>,
+        stamp: RequestStamp,
+    ) -> Result<ClientRequest, SyncError> {
+        let body = DeviceLabelRequest {
+            device,
+            epoch,
+            label,
+        }
+        .to_cbor()?;
+        self.request(
+            Some(signer),
+            Operation::DeviceLabel,
+            "/devices/labels",
+            stamp,
+            body,
+        )
     }
 
     pub fn append_rotation(

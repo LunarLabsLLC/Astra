@@ -161,7 +161,8 @@ impl From<VaultError> for AstraError {
             | VaultError::Trashed
             | VaultError::NotTrashed
             | VaultError::NotCounterBased
-            | VaultError::RecoveryKeyUnconfirmed => Self::NotAllowed,
+            | VaultError::RecoveryKeyUnconfirmed
+            | VaultError::SyncRequired => Self::NotAllowed,
             VaultError::WeakPassword => Self::PasswordTooWeak,
             VaultError::PasswordChangeRequired => Self::NewPasswordRequired,
             VaultError::Damaged => Self::Damaged,

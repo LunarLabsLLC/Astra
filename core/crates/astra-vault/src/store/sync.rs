@@ -27,6 +27,7 @@ struct EpochInstall<'a> {
     keyring: Keyring,
     seals: RotationSeals<'a>,
     recovery_blob: Option<Vec<u8>>,
+    recovery_public: Option<SealingPublicKey>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -474,7 +475,10 @@ impl SyncState {
             .iter()
             .map(|entry| RegistryEntry::from_cbor(entry))
             .collect::<Result<Vec<_>, _>>()?;
-        if decoded.iter().any(|entry| {
+        let last_epoch = decoded
+            .iter()
+            .rposition(|entry| matches!(entry.kind, EntryKind::Epoch { .. }));
+        if decoded.iter().enumerate().any(|(index, entry)| {
             !matches!(
                 entry.kind,
                 EntryKind::VaultAdd { .. }
@@ -483,7 +487,10 @@ impl SyncState {
                     | EntryKind::ReplaceDevice { .. }
                     | EntryKind::RevokeDevice { .. }
                     | EntryKind::Epoch { .. }
-            )
+            ) && !(matches!(
+                entry.kind,
+                EntryKind::SetRecovery { recovery: Some(_) } | EntryKind::Keyring { .. }
+            ) && last_epoch.is_some_and(|epoch| index < epoch))
         }) {
             return Err(VaultError::UnsupportedVersion);
         }
@@ -1278,6 +1285,7 @@ impl VaultStore {
         }
         if let Some(install) = install {
             self.keyring = install.keyring;
+            self.recovery_public = install.recovery_public;
         }
         next.checkpoint = Some(sha256(&bytes));
         next.received.clear();
@@ -1354,10 +1362,17 @@ impl VaultStore {
         )
         .map_err(|_| VaultError::Tampered)?;
         check_account_keys(registry, &keyring)?;
+        let replaced =
+            registry.recovery().map(|info| info.id) != base.registry.recovery().map(|info| info.id);
+        let recovery_public = if replaced {
+            keyring.recovery.map(|public| public.seal)
+        } else {
+            self.recovery_public
+        };
         check_recovery(
             registry,
             &keyring,
-            self.recovery_public,
+            recovery_public,
             keys.recovery_blob,
             None,
         )?;
@@ -1371,6 +1386,7 @@ impl VaultStore {
             keyring,
             seals,
             recovery_blob: keys.recovery_blob.map(<[u8]>::to_vec),
+            recovery_public,
         }))
     }
 
@@ -1389,7 +1405,7 @@ impl VaultStore {
             &self.user_key,
             EpochRecovery {
                 blob: install.recovery_blob.clone(),
-                public: self.recovery_public,
+                public: install.recovery_public,
                 displayed: self.recovery_displayed,
                 backup_auth: install.keyring.backup_auth(),
             },

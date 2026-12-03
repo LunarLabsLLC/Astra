@@ -8,7 +8,7 @@ use serde_bytes::{ByteArray, ByteBuf};
 use super::RegistryEntry;
 use super::account::Keyring;
 use super::identity::Identity;
-use super::rotation::{EpochPlan, Rotation, RotationPassword, RotationRecovery};
+use super::rotation::{EpochPlan, Plan, Rotation, RotationPassword, RotationRecovery};
 use super::{
     Change, OUTGOING_EPOCH_SLOT, PASSWORD_SLOT, PENDING_EPOCH_SLOT, PENDING_REVOKE_SLOT,
     RECOVERY_SLOT, ROTATION_BLOBS_SLOT, Unlock, VaultStore, check_account_keys, db,
@@ -86,7 +86,14 @@ impl VaultStore {
             Unlock::Device(_) | Unlock::Password(_) => None,
         };
         self.reauthenticated(credential)?;
-        self.prepare_outgoing(&rotation, device, signer)
+        self.prepare_outgoing(&rotation, Some(device), signer)
+    }
+
+    pub fn rotate_keys_synced(
+        &mut self,
+        rotation: Rotation<'_>,
+    ) -> Result<OutgoingRotation, VaultError> {
+        self.prepare_outgoing(&rotation, None, None)
     }
 
     pub fn registry_devices(&self) -> Vec<DeviceId> {
@@ -197,6 +204,15 @@ impl VaultStore {
             device_key,
             password,
         })?;
+        let plan = Plan::from_cbor(
+            &db::slot(&self.connection, PENDING_EPOCH_SLOT)?.ok_or(VaultError::NotFound)?,
+        )?;
+        if plan.epoch != wire.epoch {
+            return Err(VaultError::Tampered);
+        }
+        if plan.new_password && !seals.password_missing() && !seals.new_password_requested() {
+            return Err(VaultError::PasswordChangeRequired);
+        }
         let (next, fresh) = self.open_outgoing(&wire)?;
         let entries: Vec<Vec<u8>> = wire.entries.iter().map(|entry| entry.to_vec()).collect();
         let registry = self.received_registry(&self.connection, &entries)?;
@@ -220,6 +236,8 @@ impl VaultStore {
         let password_reentry = seals.password_missing()
             && (self.account.password_reentry
                 || db::slot(&self.connection, PASSWORD_SLOT)?.is_some());
+        let recovery_public = keyring.recovery.map(|recovery| recovery.seal);
+        let recovery_displayed = self.recovery_displayed || recovery_public != self.recovery_public;
         let plan = EpochPlan {
             next,
             fresh,
@@ -232,8 +250,8 @@ impl VaultStore {
                 .map(|blob| (DeviceId(blob.device.into_array()), blob.blob.to_vec()))
                 .collect(),
             recovery_blob: wire.recovery.map(ByteBuf::into_vec),
-            recovery_public: self.recovery_public,
-            recovery_displayed: self.recovery_displayed,
+            recovery_public,
+            recovery_displayed,
             password_reentry,
             deliver: true,
         };
@@ -243,15 +261,16 @@ impl VaultStore {
     fn prepare_outgoing(
         &mut self,
         rotation: &Rotation<'_>,
-        revoke: DeviceId,
+        revoke: Option<DeviceId>,
         recovery_signer: Option<&RecoveryKey>,
     ) -> Result<OutgoingRotation, VaultError> {
         if !self.is_synced() || !self.pending.is_empty() {
             return Err(VaultError::InvalidField);
         }
-        if matches!(rotation.recovery, RotationRecovery::Replace(_)) {
-            return Err(VaultError::InvalidField);
-        }
+        let replacement = match rotation.recovery {
+            RotationRecovery::Replace(key) => Some(key),
+            RotationRecovery::Entered(_) | RotationRecovery::None => None,
+        };
         if self.rotation_pending()? || db::slot(&self.connection, OUTGOING_EPOCH_SLOT)?.is_some() {
             return Err(VaultError::RotationRequired);
         }
@@ -269,12 +288,12 @@ impl VaultStore {
         let base = self.registry.head();
         self.prepare_rotation(
             &rotation.recovery,
-            Some(revoke),
+            revoke,
             recovery_signer.is_some(),
             seals.new_password_requested(),
         )?;
         let built = self
-            .build_epoch(&seals, recovery_signer, None)
+            .build_epoch(&seals, recovery_signer, replacement)
             .and_then(|plan| {
                 let slot = self.seal_outgoing(base, &plan)?;
                 self.apply(vec![Change::Slot(OUTGOING_EPOCH_SLOT, slot)])

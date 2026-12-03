@@ -3,11 +3,16 @@ mod anchor;
 mod db;
 mod device;
 mod identity;
+mod label;
 mod outgoing;
 mod recovery;
 mod rotation;
 mod sync;
 
+pub use label::{
+    DeviceLabel, MAX_DEVICE_LABEL_LEN, MAX_DEVICE_NAME_LEN, MAX_DEVICE_PLATFORM_LEN,
+    device_label_epoch,
+};
 pub use outgoing::{Delivery, OutgoingRotation, OutgoingSigner};
 pub use sync::{EpochKeys, SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState};
 
@@ -2177,9 +2182,14 @@ impl VaultStore {
             .iter()
             .map(|bytes| RegistryEntry::from_cbor(bytes))
             .collect::<Result<Vec<_>, _>>()?;
-        if received.iter().any(|entry| {
+        let last_epoch = received
+            .iter()
+            .rposition(|entry| matches!(entry.kind, EntryKind::Epoch { .. }));
+        if received.iter().enumerate().any(|(index, entry)| {
             matches!(entry.kind, EntryKind::SetRecovery { .. })
                 && entry.signer != Signer::Device(self.device)
+                && !(matches!(entry.kind, EntryKind::SetRecovery { recovery: Some(_) })
+                    && last_epoch.is_some_and(|epoch| index < epoch))
         }) {
             return Err(VaultError::InvalidField);
         }
