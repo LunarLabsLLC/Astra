@@ -49,6 +49,10 @@ const COMMANDS: &[&str] = &[
     "cloud_status",
     "cloud_connect",
     "cloud_cancel",
+    "sync_devices",
+    "revoke_device",
+    "continue_rotation",
+    "dismiss_key_update",
     "e2e_report",
 ];
 

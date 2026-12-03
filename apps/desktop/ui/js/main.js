@@ -10,6 +10,7 @@ board.onCounter = () => paintDetail();
 board.actions = true;
 const LONG_DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric" });
 const AND = new Intl.ListFormat("en-GB", { type: "conjunction" });
+const SHORT_DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
 const LOCK_CHOICES = [
   [0, "Immediately", "As soon as you switch to another window"],
   [30, "30 seconds"],
@@ -38,6 +39,10 @@ const state = {
   cloudLinked: null,
   cloudError: null,
   anchorDismissed: false,
+  devices: null,
+  devicesToast: null,
+  resumeFailed: false,
+  rotationAnnounced: false,
 };
 
 let main = null;
@@ -46,6 +51,7 @@ let menu = null;
 let toastTimer = null;
 let pairing = null;
 let pairingTimer = null;
+let devicesToastTimer = null;
 const DEFAULT_SERVER = "https://sync.scala.gg/astra";
 
 function announce(text) {
@@ -138,6 +144,7 @@ async function start() {
   });
   await listen("astra://sync", async (result) => {
     state.syncError = result.Err ?? null;
+    if (!state.syncError) state.resumeFailed = false;
     await refreshSync();
     if (state.view === "settings" && state.pane === "sync" && state.sync?.registered) {
       const current = document.querySelector(".sync-pane");
@@ -1900,6 +1907,7 @@ async function openSettings(pane = state.pane) {
   );
   main = null;
   root.querySelector(".lpane.cat .nav.on")?.focus();
+  if (pane === "sync" && state.sync?.registered && !state.sync.stopped && !state.sync.revoked) loadDevices();
 }
 
 function button(text, onclick, tone = "sec") {
@@ -1943,6 +1951,10 @@ function syncErrorText(error, server) {
     case "syncUnsupported": return "This server isn't compatible with this version of Astra.";
     case "syncMoved": return "The server's vault history changed during the request. Try again.";
     case "syncIntegrity": return `Astra couldn't verify the sync data from ${server}.`;
+    case "deviceRevoked": return "This device was removed from sync. Codes already on this computer still work, but it won't get new changes.";
+    case "keyUpdateRequired": return "Your encryption keys were updated on another device, and Astra couldn't get the new keys yet. Try again.";
+    case "rekeyPending": return "Your encryption keys are being updated on another device. Try again in a few minutes.";
+    case "credentialTooWeak": return "Your encryption keys were updated. Enter your master password to finish the key update on this computer.";
     default: return "Astra couldn't complete the request. Try again.";
   }
 }
@@ -2147,7 +2159,10 @@ function paintSyncNotice() {
   const container = document.getElementById("sync-notice");
   if (!container) return;
   const stopped = state.sync?.stopped;
-  const error = state.syncError && state.syncError !== "syncOffline";
+  if (!stopped && state.sync?.revoked) return replace(container, revokedBanner(button("Open Sync", () => openSettings("sync"), "txt")));
+  if (!stopped && state.sync?.rotation?.kind === "pending") return replace(container, rotationBanner());
+  if (!stopped && state.sync?.keysUpdated) return replace(container, keysUpdatedNotice());
+  const error = state.syncError && state.syncError !== "syncOffline" && state.syncError !== "deviceRevoked";
   const recreated = state.status?.anchorRecreated && !state.sync?.server && !state.anchorDismissed;
   if (!stopped && !error && !recreated) return replace(container);
   const body = stopped ? "Astra rejected unverified sync data. You can still use the codes stored on this computer while offline."
@@ -2169,6 +2184,250 @@ function showSyncAlert(opener, host) {
     id: "sync-alert-title", title: "Sync security alert",
     sentences: [syncErrorText("syncIntegrity", host), "Astra rejected the unverified changes. You can still use the codes stored on this computer while offline."],
     cancel: { label: "Close" }, confirm: { label: "Back to codes", run: (close) => { close(false); codes(); } },
+  });
+}
+
+const NO_CREDENTIAL = "This computer has no master password or saved Recovery Key, so it can't revoke devices. Revoke the device from your iPhone instead.";
+
+function deviceName(id) {
+  return `Device ${id.slice(0, 8)}`;
+}
+
+function seenAgo(ms) {
+  const minutes = Math.floor((Date.now() - ms) / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} h ago`;
+  if (minutes < 48 * 60) return "yesterday";
+  return SHORT_DAY.format(ms);
+}
+
+function deviceDetail(device) {
+  if (!device.thisDevice && device.lastSeenMs != null) return `Last seen ${seenAgo(device.lastSeenMs)}`;
+  return device.enrolledMs == null ? "" : `Added ${SHORT_DAY.format(device.enrolledMs)}`;
+}
+
+function revokedBanner(action) {
+  return h("div", { class: "warnbox", role: "status" }, icon("i-alert", false),
+    h("span", {}, h("b", { text: "This device was removed from sync" }), "Codes already on this computer still work, but it won't get new changes.", action));
+}
+
+function keysUpdatedNotice() {
+  const dismiss = button("Dismiss", async () => {
+    await invoke("dismiss_key_update").catch(() => {});
+    if (state.sync) state.sync.keysUpdated = false;
+    paintSyncNotice();
+    main?.search.focus();
+  }, "txt");
+  dismiss.setAttribute("aria-label", "Dismiss device removed notice");
+  return h("div", { class: "warnbox info", role: "status" }, icon("i-info", false),
+    h("span", {}, h("b", { text: "A device was removed from sync" }), "Your personal vaults have new encryption keys.", dismiss));
+}
+
+function rotationBanner() {
+  const revoking = state.sync.rotation.revoking;
+  const resume = button("Resume", (event) => openKeyDialog(event.currentTarget, { name: revoking ? deviceName(revoking) : null }, "progress"));
+  const node = h("div", { class: "warnbox", id: "rotation-banner", role: state.rotationAnnounced ? null : "status" }, icon("i-alert", false),
+    h("span", {}, h("b", { text: "Key update not finished" }),
+      `Astra started replacing your encryption keys but didn't finish. Your codes still work. ${revoking ? `Resume to finish revoking ${deviceName(revoking)}.` : "Resume to finish."}`,
+      resume,
+      state.resumeFailed ? h("span", { class: "err", role: "alert" }, icon("i-alert", false), "Couldn't finish the key update. Check your connection and try again.") : null));
+  state.rotationAnnounced = true;
+  return node;
+}
+
+async function repaintSync(focus) {
+  await refreshSync();
+  const pane = document.querySelector(".sync-pane");
+  if (pane) {
+    pane.replaceWith(syncPane());
+    if (focus) document.querySelector(`.sync-pane ${focus}`)?.focus();
+  }
+  paintSyncNotice();
+}
+
+async function loadDevices() {
+  state.devices = "loading";
+  paintDevices();
+  try {
+    state.devices = await invoke("sync_devices");
+  } catch (failure) {
+    if (failure === "locked" || failure === "stale") return route();
+    state.devices = "error";
+  }
+  paintDevices();
+}
+
+function showDevicesToast(text) {
+  clearTimeout(devicesToastTimer);
+  state.devicesToast = text;
+  paintDevices();
+  devicesToastTimer = setTimeout(() => {
+    state.devicesToast = null;
+    document.querySelector("#devices > .toast")?.remove();
+  }, 6000);
+}
+
+function paintDevices(container = document.getElementById("devices")) {
+  if (!container) return;
+  const devices = state.devices;
+  const host = safeHost(state.sync.server ?? DEFAULT_SERVER);
+  const toast = state.devicesToast ? h("div", { class: "toast", role: "status" }, icon("i-check"), state.devicesToast) : null;
+  if (devices === "error") {
+    const error = errorLine("devices-error", "Astra couldn't load your devices. Check your connection and try again.");
+    error.hidden = false;
+    return replace(container, toast, error, button("Try again", () => loadDevices(), "txt"));
+  }
+  if (!Array.isArray(devices)) {
+    return replace(container, toast, h("div", { class: "facts" }, h("div", { role: "status" }, "Loading devices…", h("button", { class: "btn txt d busy", type: "button", disabled: true, tabindex: "-1", "aria-hidden": "true" }))));
+  }
+  const pending = state.sync.rotation?.kind === "pending";
+  const credential = state.status.password || state.status.recoveryKeySaved;
+  const rows = devices.map((device) => {
+    const name = deviceName(device.id);
+    const detail = deviceDetail(device);
+    const reasonId = `revoke-reason-${device.id.slice(0, 8)}`;
+    const text = h("div", { class: "sl" }, name, detail ? h("small", { text: detail }) : null,
+      !device.thisDevice && !pending && !credential ? h("small", { id: reasonId, text: NO_CREDENTIAL }) : null);
+    if (device.thisDevice) return h("div", {}, text, h("small", { text: "This device" }));
+    const blocked = pending || !credential;
+    const revoke = h("button", { class: "btn sec d", type: "button", "aria-label": `Revoke ${name}`, "aria-disabled": blocked ? "true" : null, "aria-describedby": pending ? "rotation-banner" : !credential ? reasonId : null }, "Revoke…");
+    if (blocked) revoke.classList.add("off");
+    revoke.addEventListener("click", () => !blocked && openRevoke(device, revoke));
+    return h("div", {}, text, revoke);
+  });
+  replace(container, toast, h("div", { class: "facts" }, rows),
+    devices.length <= 1
+      ? h("p", { class: "help", text: "Only this computer uses this account. To add another, pair it from your iPhone." })
+      : h("p", { class: "help", text: `Last seen times are approximate and come from ${host}.` }));
+}
+
+function openRevoke(device, opener) {
+  const name = deviceName(device.id);
+  confirmDialog(opener, {
+    id: "revoke-title",
+    title: `Revoke ${name}?`,
+    sentences: [
+      `${name} will stop syncing, and Astra will replace the encryption keys for all your personal vaults.`,
+      `Codes already on ${name} stay there and keep working until it's wiped. It won't get any new changes.`,
+      "Your other devices that use a master password will ask for it once after the update.",
+    ],
+    cancel: { label: "Cancel" },
+    confirm: { label: "Revoke device", danger: true, run: () => openKeyDialog(opener, { name, device: device.id }, state.status.password ? "password" : "key") },
+  });
+}
+
+function openKeyDialog(opener, target, mode) {
+  const { name, device } = target;
+  openDialog(opener, (close) => {
+    const useKey = mode === "key";
+    const field = useKey ? recoveryKeyField("verify-key", "verify-error") : passwordField("Master password", "verify-password");
+    const error = errorLine("verify-error", "");
+    const heading = h("h2", { id: "verify-title", tabindex: "-1" });
+    const esc = h("button", { class: "esc", type: "button", tabindex: "-1", "aria-label": "Cancel", onclick: () => node.cancel ? null : close() }, kbd("Esc"));
+    const lead = h("p");
+    const form = h("div", { class: "pbody" }, lead, field.label, useKey ? field.box : null, field.field, error);
+    const progressText = "Updating the encryption keys for your personal vaults. You can keep Astra open or close it; Astra finishes next time it opens.";
+    const progress = h("div", { class: "pbody", hidden: true, "aria-busy": "true" }, h("p", { text: progressText }));
+    const submit = h("button", { type: "button" }, kbd("Enter"), "Continue");
+    const other = !useKey && device && state.status.recoveryKeySaved
+      ? h("button", { type: "button", onclick: () => openKeyDialog(opener, target, "key") }, "Use your Recovery Key instead")
+      : null;
+    const foot = h("div", { class: "pfoot" }, submit, other, h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc")));
+    const spinner = h("div", { class: "pfoot", hidden: true, "aria-hidden": "true" }, h("span", { class: "busy" }));
+    const node = h("div", { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "verify-title" },
+      h("div", { class: "ptitle" }, heading, esc), form, progress, foot, spinner);
+    const showForm = (message) => {
+      node.cancel = undefined;
+      heading.textContent = useKey ? "Enter your Recovery Key" : "Enter your master password";
+      lead.textContent = !device ? "Finishing the key update needs your master password on this computer."
+        : useKey ? "Revoking a device needs your Recovery Key on this computer. Astra doesn't save the key you type."
+        : "Revoking a device needs your master password on this computer.";
+      form.hidden = false;
+      foot.hidden = false;
+      esc.hidden = false;
+      progress.hidden = true;
+      spinner.hidden = true;
+      say(error, message);
+      if (useKey) field.bad(Boolean(message));
+      else field.field.classList.toggle("bad", Boolean(message));
+      field.input.focus();
+    };
+    const showProgress = () => {
+      node.cancel = () => {};
+      heading.textContent = device ? `Revoking ${name}` : name ? `Revoking ${name}` : "Updating encryption keys";
+      form.hidden = true;
+      foot.hidden = true;
+      esc.hidden = true;
+      progress.hidden = false;
+      spinner.hidden = false;
+      heading.focus();
+    };
+    const clear = () => (useKey ? field.clear() : (field.input.value = ""));
+    let running = false;
+    const run = async (withSecret) => {
+      if (running) return;
+      const secret = withSecret ? field.input.value : null;
+      if (withSecret && !secret.trim()) return field.input.focus();
+      running = true;
+      showProgress();
+      let failure = null;
+      try {
+        await (device
+          ? invoke("revoke_device", { device, password: useKey ? null : secret, recoveryKey: useKey ? secret : null })
+          : invoke("continue_rotation", { password: secret }));
+      } catch (code) {
+        failure = code;
+      }
+      clear();
+      running = false;
+      if (failure === "locked" || failure === "stale") {
+        close(false);
+        return route();
+      }
+      if (failure === "wrongPassword" || failure === "passwordRequired") return showForm("That password isn't right.");
+      if (failure === "recoveryKeyWrong" || failure === "recoveryKeyMistyped") return showForm("That Recovery Key isn't right. Check each group against your copy.");
+      if (failure === "credentialTooWeak" && !device && mode === "progress") return showForm(null);
+      close(false);
+      state.resumeFailed = Boolean(failure) && !device;
+      if (!failure) {
+        state.syncError = null;
+        await repaintSync(state.view === "settings" ? "#devices-title" : null);
+        const done = name ? `${name} revoked. Encryption keys updated.` : "Encryption keys updated.";
+        if (document.getElementById("devices")) {
+          showDevicesToast(done);
+          loadDevices();
+        } else showToast(done);
+        return;
+      }
+      await repaintSync();
+      if (state.sync?.rotation?.kind === "pending" || failure === "deviceRevoked" || !device) {
+        return (document.querySelector("#rotation-banner button") ?? opener)?.focus();
+      }
+      const retry = failure === "syncRateLimited" ? "Too many changes right now. Try again in a few minutes." : "Check your connection and try again.";
+      confirmDialog(opener, {
+        id: "revoke-failed-title",
+        title: `Couldn't revoke ${name}`,
+        sentences: state.sync?.rotation?.kind === "idle"
+          ? [`Nothing was changed. ${name} can still sync.`, retry]
+          : [`Astra couldn't check whether ${name} was revoked. Open Sync again to see.`, retry],
+        cancel: { label: "Cancel" },
+        confirm: { label: "Try again", run: () => openKeyDialog(opener, target, state.status.password ? "password" : "key") },
+      });
+    };
+    submit.addEventListener("click", () => run(true));
+    form.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        run(true);
+      }
+    });
+    if (useKey) field.input.addEventListener("input", () => field.bad(false));
+    if (mode === "progress") {
+      queueMicrotask(() => run(false));
+      showProgress();
+    } else showForm(null);
+    return { node, focus: mode === "progress" ? heading : field.input, cleanup: clear };
   });
 }
 
@@ -2241,13 +2500,15 @@ function syncPane() {
   };
   if (sync.registered || sync.stopped) {
     const syncNow = button(state.syncError && !sync.stopped ? "Try again" : "Sync now", (event) =>
-      action(event.currentTarget, "sync_now", undefined, `Checking ${host} for changes…`));
+      state.syncError === "credentialTooWeak"
+        ? openKeyDialog(event.currentTarget, { name: null }, "password")
+        : action(event.currentTarget, "sync_now", undefined, `Checking ${host} for changes…`));
     syncNow.classList.add("sync-action");
     syncNow.disabled = sync.stopped;
     const review = button("Review details", (event) => showSyncAlert(event.currentTarget, host), "txt");
     const cloud = h("div", { class: "sync-fields", hidden: true });
     const paintCloud = () => {
-      cloud.hidden = state.cloudLinked == null || sync.stopped;
+      cloud.hidden = state.cloudLinked == null || sync.stopped || sync.revoked;
       if (state.cloudLinked) {
         return replace(cloud, [h("h3", { class: "slabel", text: "Scala Cloud" }),
           h("dl", { class: "meta w" }, syncFact("Linked to Scala Cloud", "This sync account belongs to your Scala Cloud account."))]);
@@ -2266,8 +2527,13 @@ function syncPane() {
         paintCloud();
       }, () => {});
     }
+    const devices = h("div", { id: "devices" });
+    const showDevices = !sync.stopped && !sync.revoked;
+    if (showDevices) paintDevices(devices);
+    if (sync.revoked) error.hidden = true;
     wrap.append(
-      h("div", { class: sync.stopped ? "warnbox bad" : "sync-state", role: sync.stopped ? "alert" : "status" },
+      ...(!sync.stopped && sync.rotation?.kind === "pending" ? [rotationBanner()] : []),
+      sync.revoked && !sync.stopped ? revokedBanner(null) : h("div", { class: sync.stopped ? "warnbox bad" : "sync-state", role: sync.stopped ? "alert" : "status" },
         icon(sync.stopped || state.syncError ? "i-alert" : "i-check", false),
         h("strong", { text: sync.stopped ? "Sync stopped" : state.syncError ? "Couldn't sync" : "Sync is on" }),
         sync.stopped ? review : syncNow),
@@ -2276,6 +2542,7 @@ function syncPane() {
       h("dl", { class: "meta w" }, sync.vaults.map((vault) => syncFact(vault.name, vault.lastSyncedMs == null
         ? "Not synced yet" : `Last synced ${new Date(vault.lastSyncedMs).toLocaleString()}`))),
       h("p", { class: "help", text: `Each vault’s ‘Last synced’ time comes from a signed receipt from ${host}. This time can stay the same when there are no changes.` }),
+      ...(showDevices ? [h("h3", { class: "slabel", id: "devices-title", tabindex: "-1", text: "Devices" }), devices] : []),
       cloud,
       h("h3", { class: "slabel", text: "Connection" }),
       h("dl", { class: "meta w" }, syncFact("Sync server", h("code", { text: server }))),

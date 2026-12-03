@@ -2,7 +2,7 @@ pub mod error;
 pub mod keystore;
 pub mod settings;
 mod sync;
-pub use sync::{PairingView, SyncView};
+pub use sync::{DeviceView, PairingView, SyncView};
 pub mod view;
 
 #[cfg(test)]
@@ -69,6 +69,8 @@ pub struct Desktop {
     sync_done: Condvar,
     sync_due: AtomicBool,
     sync_stopped: AtomicBool,
+    keys_updated: AtomicBool,
+    revoked: AtomicBool,
     locks: AtomicU64,
     anchor_latched: AtomicBool,
     settings: Mutex<Settings>,
@@ -106,6 +108,8 @@ impl Desktop {
             sync_done: Condvar::new(),
             sync_due: AtomicBool::new(false),
             sync_stopped: AtomicBool::new(false),
+            keys_updated: AtomicBool::new(false),
+            revoked: AtomicBool::new(false),
             locks: AtomicU64::new(0),
             anchor_latched: AtomicBool::new(false),
             activity: Mutex::new(Instant::now()),

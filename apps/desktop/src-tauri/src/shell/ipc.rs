@@ -8,7 +8,7 @@ use crate::app::view::{
     AccountEdit, Addition, Code, Direction, EntryRef, EntryRow, Filter, Library, NewAccount, Place,
     Protection, SetupPreview, Status,
 };
-use crate::app::{Desktop, PairingView, Settings, SyncView, Theme, UiError};
+use crate::app::{Desktop, DeviceView, PairingView, Settings, SyncView, Theme, UiError};
 
 type Shared<'a> = State<'a, Arc<Desktop>>;
 type Reply<T> = Result<T, UiError>;
@@ -413,4 +413,43 @@ pub async fn cloud_connect(app: AppHandle, desktop: Shared<'_>) -> Reply<()> {
 pub async fn cloud_cancel(desktop: Shared<'_>) -> Reply<()> {
     desktop.cloud_cancel();
     Ok(())
+}
+
+#[tauri::command]
+pub async fn sync_devices(desktop: Shared<'_>) -> Reply<Vec<DeviceView>> {
+    run(&desktop, Desktop::devices).await
+}
+
+#[tauri::command]
+pub async fn revoke_device(
+    app: AppHandle,
+    desktop: Shared<'_>,
+    device: String,
+    password: Option<String>,
+    recovery_key: Option<String>,
+) -> Reply<()> {
+    let (password, recovery_key) = (secret(password), secret(recovery_key));
+    let result = run(&desktop, move |desktop| {
+        desktop.revoke_device(&device, password, recovery_key)
+    })
+    .await;
+    super::state_changed(&app);
+    result
+}
+
+#[tauri::command]
+pub async fn continue_rotation(
+    app: AppHandle,
+    desktop: Shared<'_>,
+    password: Option<String>,
+) -> Reply<()> {
+    let password = secret(password);
+    let result = run(&desktop, move |desktop| desktop.continue_rotation(password)).await;
+    super::state_changed(&app);
+    result
+}
+
+#[tauri::command]
+pub fn dismiss_key_update(desktop: Shared<'_>) {
+    desktop.dismiss_key_update();
 }

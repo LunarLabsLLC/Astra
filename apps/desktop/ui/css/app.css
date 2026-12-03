@@ -177,6 +177,7 @@ input::placeholder{color:var(--text-tertiary)}
 .lpane.cat{width:232px;padding:12px 8px;gap:2px}
 .dpane .slabel{padding:24px 0 8px;height:auto}
 .dpane .warnbox{margin:16px 0 0}
+.dpane .toast{width:fit-content;margin-bottom:8px}
 .radio{flex:none;width:24px;height:24px;border-radius:999px;display:grid;place-items:center;background:var(--bg-surface);border:1px solid var(--border-control)}
 [aria-checked="true"]>.radio{border:2px solid var(--accent)}
 [aria-checked="true"]>.radio::after{content:"";width:12px;height:12px;border-radius:999px;background:var(--accent)}
