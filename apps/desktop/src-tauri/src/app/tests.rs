@@ -1729,3 +1729,81 @@ fn gateway_refusals_map_to_their_own_messages() {
         assert_eq!(super::sync::cloud::cloud_error(error), expected);
     }
 }
+
+#[test]
+fn a_revoke_checks_the_credential_on_this_computer_before_any_request() {
+    let fixture = fixture(false);
+    fixture.desktop.create_vault(password()).unwrap();
+    let recovery_key = saved_recovery_key(&fixture.desktop);
+    let device = "ab".repeat(astra_vault::ID_LEN);
+    let revoke = |device: &str, password: Option<&str>, recovery_key: Option<&str>| {
+        fixture.desktop.revoke_device(
+            device,
+            password.map(|text| Zeroizing::new(text.to_owned())),
+            recovery_key.map(|text| Zeroizing::new(text.to_owned())),
+        )
+    };
+    assert_eq!(
+        revoke("not hex", Some(PASSWORD), None),
+        Err(UiError::NotFound)
+    );
+    assert_eq!(
+        revoke(&device, None, None),
+        Err(UiError::CredentialRequired)
+    );
+    assert_eq!(
+        revoke(&device, Some("wrong password"), None),
+        Err(UiError::WrongPassword)
+    );
+    assert_eq!(
+        revoke(&device, None, Some("not a recovery key")),
+        Err(UiError::RecoveryKeyMistyped)
+    );
+    let other = astra_crypto::RecoveryKey::generate().unwrap().encode();
+    assert_eq!(
+        revoke(&device, None, Some(&other)),
+        Err(UiError::RecoveryKeyWrong)
+    );
+    assert_eq!(
+        revoke(&device, Some(PASSWORD), None),
+        Err(UiError::SyncNotReady)
+    );
+    assert_eq!(
+        revoke(&device, None, Some(&recovery_key)),
+        Err(UiError::SyncNotReady)
+    );
+    fixture.desktop.lock();
+    assert_eq!(revoke(&device, Some(PASSWORD), None), Err(UiError::Locked));
+}
+
+#[test]
+fn an_unsynced_vault_has_no_devices_and_no_key_update_to_finish() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    saved_recovery_key(&fixture.desktop);
+    assert_eq!(fixture.desktop.devices(), Err(UiError::SyncNotReady));
+    assert_eq!(fixture.desktop.continue_rotation(None), Ok(()));
+    let view = serde_json::to_value(fixture.desktop.sync_status().unwrap()).unwrap();
+    assert_eq!(view["rotation"], serde_json::json!({ "kind": "idle" }));
+    assert_eq!(view["revoked"], false);
+    assert_eq!(view["keysUpdated"], false);
+}
+
+#[test]
+fn finishing_a_key_update_checks_the_password_before_any_request() {
+    let fixture = fixture(false);
+    fixture.desktop.create_vault(password()).unwrap();
+    saved_recovery_key(&fixture.desktop);
+    assert_eq!(
+        fixture
+            .desktop
+            .continue_rotation(Some(Zeroizing::new("wrong password".to_owned()))),
+        Err(UiError::WrongPassword)
+    );
+    assert_eq!(
+        fixture
+            .desktop
+            .continue_rotation(Some(Zeroizing::new(PASSWORD.to_owned()))),
+        Ok(())
+    );
+}

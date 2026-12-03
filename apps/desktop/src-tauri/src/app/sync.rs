@@ -4,14 +4,15 @@ use std::sync::OnceLock;
 
 use astra_ffi::{
     AnchorError, AnchorPoint, AstraError, AstraStore, DeviceKeyError, NewProtection, PairingOffer,
-    PasswordProfile, ProtectionLevel, SecretBytes, SyncMethod, SyncRequest, SyncResponse,
-    SyncTransport, SyncTransportError, WrappingKey, pairing_accept, pairing_offer,
+    PasswordProfile, ProtectionLevel, RotationStatus, SecretBytes, SyncLink, SyncMethod,
+    SyncRequest, SyncResponse, SyncTransport, SyncTransportError, SyncedDevice, WrappingKey,
+    pairing_accept, pairing_offer, rotation_status,
 };
 use astra_sync::{
-    Client, MAX_COMMIT_REQUEST_LEN, MAX_INVITE_LEN, PairingQr, PushOutcome, RequestStamp,
-    ServerInfo, SyncError, SyncErrorBody, SyncErrorCode, WIRE_VERSION, validate_htu,
-    validate_server_url,
+    Client, MAX_COMMIT_REQUEST_LEN, MAX_INVITE_LEN, PairingQr, RequestStamp, ServerInfo, SyncError,
+    SyncErrorBody, SyncErrorCode, WIRE_VERSION, validate_htu, validate_server_url,
 };
+use astra_vault::DeviceId;
 use data_encoding::BASE64URL_NOPAD;
 use qrcode::{Color, EcLevel, QrCode};
 use serde::Serialize;
@@ -56,6 +57,11 @@ impl<'a> Transport<'a> {
             return Err(UiError::Locked);
         }
         Ok(response)
+    }
+
+    fn link<T>(&self, run: impl FnOnce(&SyncLink<'_>) -> T) -> T {
+        let locked = || !(self.valid)();
+        run(&SyncLink::new(self, &locked))
     }
 }
 
@@ -148,6 +154,25 @@ pub struct SyncView {
     blocked: Option<UiError>,
     pub stopped: bool,
     vaults: Vec<SyncVault>,
+    rotation: RotationView,
+    revoked: bool,
+    keys_updated: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+enum RotationView {
+    Idle,
+    Pending { revoking: Option<String> },
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceView {
+    id: String,
+    this_device: bool,
+    enrolled_ms: Option<u64>,
+    last_seen_ms: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -438,6 +463,9 @@ impl Desktop {
                         }),
                         stopped: self.sync_stopped.load(Ordering::SeqCst),
                         vaults: Vec::new(),
+                        rotation: RotationView::Idle,
+                        revoked: false,
+                        keys_updated: false,
                     });
                 }
                 Err(error) => return Err(error.into()),
@@ -455,19 +483,141 @@ impl Desktop {
                         last_synced_ms: state.receipt(vault).map(|receipt| receipt.time),
                     })
                     .collect(),
+                rotation: rotation(&session.store)?,
+                revoked: self.revoked.load(Ordering::SeqCst),
+                keys_updated: self.keys_updated.load(Ordering::SeqCst),
             })
         })
     }
 
     pub fn sync(&self, setup: Option<(String, Option<Zeroizing<String>>)>) -> Outcome<()> {
+        self.finish_sync(setup, None)
+    }
+
+    pub fn continue_rotation(&self, password: Option<Zeroizing<String>>) -> Outcome<()> {
+        self.finish_sync(None, password)
+    }
+
+    fn finish_sync(
+        &self,
+        setup: Option<(String, Option<Zeroizing<String>>)>,
+        password: Option<Zeroizing<String>>,
+    ) -> Outcome<()> {
         let setting_up = setup.is_some();
         let start = |session: &mut Session| {
+            if let Some(password) = &password {
+                session
+                    .store
+                    .reauthenticate(Unlock::Password(password.as_bytes()))?;
+            }
             let state = session.store.sync_checkpoint()?;
             session.recovered = None;
             Ok(setting_up || state.registry_receipt().is_some())
         };
-        self.online(start, |store, transport| run_sync(store, setup, transport))
-            .map(|_| ())
+        let device_key = self.sealed_device_key().ok().flatten();
+        let updated = self.online(start, |store, transport| {
+            run_sync(
+                store,
+                setup,
+                transport,
+                device_key.as_ref().map(|key| key as &dyn DeviceWrappingKey),
+                password
+                    .as_ref()
+                    .map(|password| RotationPassword::Current(password.as_bytes())),
+            )
+        })?;
+        if updated == Some(true) {
+            self.keys_updated.store(true, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    pub fn dismiss_key_update(&self) {
+        self.keys_updated.store(false, Ordering::SeqCst);
+    }
+
+    pub fn devices(&self) -> Outcome<Vec<DeviceView>> {
+        let registered = |session: &mut Session| Ok(registered(&session.store));
+        let devices = self.online(registered, |store, transport| {
+            transport
+                .link(|link| link.devices(store))
+                .map_err(sync_error)
+        })?;
+        Ok(device_views(devices.ok_or(UiError::SyncNotReady)?))
+    }
+
+    pub fn revoke_device(
+        &self,
+        device: &str,
+        password: Option<Zeroizing<String>>,
+        recovery_key_text: Option<Zeroizing<String>>,
+    ) -> Outcome<()> {
+        let device = HEXLOWER
+            .decode(device.as_bytes())
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(DeviceId)
+            .ok_or(UiError::NotFound)?;
+        let recovery_key = recovery_key_text
+            .as_deref()
+            .map(|text| recovery_key(text))
+            .transpose()?;
+        let unlock = match (&password, &recovery_key) {
+            (Some(password), _) => Unlock::Password(password.as_bytes()),
+            (None, Some(recovery_key)) => Unlock::RecoveryKey(recovery_key),
+            (None, None) => return Err(UiError::CredentialRequired),
+        };
+        let device_key = self.sealed_device_key()?;
+        let registered = |session: &mut Session| {
+            match &recovery_key {
+                Some(recovery_key) if password.is_none() => session
+                    .store
+                    .reauthenticate(Unlock::RecoveryKey(recovery_key))
+                    .map_err(wrong_recovery_key)?,
+                _ => session
+                    .store
+                    .reauthenticate(Unlock::Password(
+                        password
+                            .as_ref()
+                            .ok_or(UiError::CredentialRequired)?
+                            .as_bytes(),
+                    ))
+                    .map_err(UiError::from)?,
+            }
+            session.recovered = None;
+            Ok(registered(&session.store))
+        };
+        let revoked = self.online(registered, |store, transport| {
+            let rotation = Rotation {
+                recovery: match &recovery_key {
+                    Some(recovery_key) => RotationRecovery::Entered(recovery_key),
+                    None => RotationRecovery::None,
+                },
+                device_key: device_key.as_ref().map(|key| key as &dyn DeviceWrappingKey),
+                password: password
+                    .as_ref()
+                    .map(|password| RotationPassword::Current(password.as_bytes())),
+            };
+            let listed = store.registry_devices().contains(&device);
+            match transport
+                .link(|link| link.revoke(store, device, unlock, rotation))
+                .map_err(sync_error)
+            {
+                Err(
+                    UiError::SyncOffline
+                    | UiError::SyncRateLimited
+                    | UiError::SyncMoved
+                    | UiError::SyncFailed,
+                ) if listed
+                    && !store.registry_devices().contains(&device)
+                    && matches!(rotation_status(store), Ok(RotationStatus::Idle)) =>
+                {
+                    Ok(())
+                }
+                result => result,
+            }
+        })?;
+        revoked.ok_or(UiError::SyncNotReady)
     }
 
     fn online<T>(
@@ -496,6 +646,11 @@ impl Desktop {
         let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(result, Err(UiError::SyncIntegrity)) {
             self.sync_stopped.store(true, Ordering::SeqCst);
+        }
+        match result {
+            Err(UiError::DeviceRevoked) => self.revoked.store(true, Ordering::SeqCst),
+            Ok(Some(_)) => self.revoked.store(false, Ordering::SeqCst),
+            _ => {}
         }
         if valid() && !matches!(result, Err(UiError::Stale)) {
             *guard = Some(session);
@@ -578,8 +733,10 @@ fn run_sync(
     store: &mut VaultStore,
     setup: Option<(String, Option<Zeroizing<String>>)>,
     transport: &Transport<'_>,
-) -> Outcome<()> {
-    let mut client = if let Some((server, invite)) = setup {
+    device_key: Option<&dyn DeviceWrappingKey>,
+    password: Option<RotationPassword<'_>>,
+) -> Outcome<bool> {
+    if let Some((server, invite)) = setup {
         validate_server_url(&server).map_err(|_| UiError::SyncAddress)?;
         if invite
             .as_ref()
@@ -619,40 +776,14 @@ fn run_sync(
             client
                 .accept_registration(store, &request, body(&response, &[200, 201])?)
                 .map_err(from_sync)?;
-            let _ = upload_label(store, &client, transport);
-        }
-        client
-    } else {
-        Client::open(store).map_err(from_sync)?
-    };
-
-    let first_uploads: Vec<_> = client
-        .state()
-        .vault_ids()
-        .filter(|vault| client.latest_receipt(*vault).is_none())
-        .collect();
-    for vault in first_uploads {
-        if push(store, &mut client, transport, vault)? == PushOutcome::HeadMoved {
-            break;
-        }
-    }
-    for _ in 0..2 {
-        pull(store, &mut client, transport)?;
-        let local = store.sync_state()?;
-        let mut needs_pull = false;
-        for vault in local.vault_ids() {
-            if local.vault_head(vault) != client.state().vault_head(vault)
-                && push(store, &mut client, transport, vault)? == PushOutcome::HeadMoved
-            {
-                needs_pull = true;
-                break;
+            if let Some(label) = device_label() {
+                let _ = transport.link(|link| link.set_label(store, &label));
             }
         }
-        if !needs_pull {
-            return Ok(());
-        }
     }
-    Err(UiError::SyncMoved)
+    transport
+        .link(|link| link.complete_rotation(store, device_key, password))
+        .map_err(sync_error)
 }
 
 fn device_label() -> Option<astra_vault::DeviceLabel> {
@@ -660,89 +791,40 @@ fn device_label() -> Option<astra_vault::DeviceLabel> {
     astra_vault::DeviceLabel::new(&name, "Linux").ok()
 }
 
-fn upload_label(store: &VaultStore, client: &Client, transport: &Transport<'_>) -> Outcome<()> {
-    let label = device_label().ok_or(UiError::InvalidName)?;
-    let device = store.device_id();
-    let (epoch, blob) = store.seal_device_label(device, &label)?;
-    let request = client
-        .set_device_label(&store.sync_signer()?, device, epoch, blob, stamp()?)
-        .map_err(from_sync)?;
-    transport.request((&request).into())?;
-    Ok(())
+fn registered(store: &VaultStore) -> bool {
+    store
+        .sync_checkpoint()
+        .is_ok_and(|state| state.registry_receipt().is_some())
 }
 
-fn push(
-    store: &mut VaultStore,
-    client: &mut Client,
-    transport: &Transport<'_>,
-    vault: VaultId,
-) -> Outcome<PushOutcome> {
-    let push = {
-        let signer = store.sync_signer()?;
-        let mut push = client
-            .push_vault(&signer, &store.sync_state()?, vault, stamp()?)
-            .map_err(from_sync)?;
-        while let Some(request) = client
-            .next_upload(&signer, &mut push, stamp()?)
-            .map_err(from_sync)?
-        {
-            let response = transport.request((&request).into())?;
-            if request.starts_upload() && matches!(response.status, 404 | 405) {
-                return Err(UiError::SyncTooLarge);
-            }
-            client
-                .accept_upload(&mut push, &request, body(&response, &[200, 201])?)
-                .map_err(from_sync)?;
-        }
-        push
-    };
-    let request = push.request().ok_or(UiError::Internal)?;
-    let response = transport.request(request.into())?;
-    let moved = response.status == 409
-        && SyncErrorBody::from_cbor(&response.body)
-            .is_ok_and(|body| body.error == SyncErrorCode::HeadMoved);
-    let statuses: &[_] = if moved { &[409] } else { &[200, 201] };
-    client
-        .accept_push(store, push, response.status, body(&response, statuses)?)
-        .map_err(from_sync)
+fn rotation(store: &VaultStore) -> Outcome<RotationView> {
+    Ok(match rotation_status(store).map_err(sync_error)? {
+        RotationStatus::Unconfirmed { revoking_device_id } => RotationView::Pending {
+            revoking: revoking_device_id,
+        },
+        RotationStatus::Delivering => RotationView::Pending { revoking: None },
+        RotationStatus::Idle | RotationStatus::Local => RotationView::Idle,
+    })
 }
 
-fn pull(store: &mut VaultStore, client: &mut Client, transport: &Transport<'_>) -> Outcome<()> {
-    'retry: for _ in 0..2 {
-        let signer = store.sync_signer()?;
-        let request = client.heads(&signer, stamp()?).map_err(from_sync)?;
-        let response = transport.request((&request).into())?;
-        let mut pull = client
-            .begin_pull(store, &request, body(&response, &[200])?)
-            .map_err(from_sync)?;
-        while let Some(request) = pull.registry(&signer, stamp()?).map_err(from_sync)? {
-            let response = transport.request((&request).into())?;
-            match pull.accept_registry(&request, body(&response, &[200])?) {
-                Err(SyncError::HeadAdvanced) => continue 'retry,
-                result => result.map_err(from_sync)?,
-            }
-        }
-        for vault in pull.vault_ids().collect::<Vec<_>>() {
-            while let Some(request) = pull.vault(&signer, vault, stamp()?).map_err(from_sync)? {
-                let response = transport.request((&request).into())?;
-                if response.status == 413 && pull.page_vault(&request).map_err(from_sync)? {
-                    continue;
-                }
-                if response.status == 409
-                    && SyncErrorBody::from_cbor(&response.body)
-                        .is_ok_and(|body| body.error == SyncErrorCode::HeadMoved)
-                {
-                    continue 'retry;
-                }
-                match pull.accept_vault(&request, body(&response, &[200])?) {
-                    Err(SyncError::HeadAdvanced) => continue 'retry,
-                    result => result.map_err(from_sync)?,
-                }
-            }
-        }
-        return pull.finish(store).map_err(from_sync);
-    }
-    Err(UiError::SyncMoved)
+fn device_views(devices: Vec<SyncedDevice>) -> Vec<DeviceView> {
+    let mut views: Vec<_> = devices
+        .into_iter()
+        .map(|device| DeviceView {
+            id: device.device_id,
+            this_device: device.this_device,
+            enrolled_ms: device.enrolled_ms,
+            last_seen_ms: device.last_seen_ms,
+        })
+        .collect();
+    views.sort_by(|a, b| {
+        b.this_device
+            .cmp(&a.this_device)
+            .then(b.last_seen_ms.is_some().cmp(&a.last_seen_ms.is_some()))
+            .then(b.last_seen_ms.cmp(&a.last_seen_ms))
+            .then(a.enrolled_ms.cmp(&b.enrolled_ms))
+    });
+    views
 }
 
 fn stamp() -> Outcome<RequestStamp> {
@@ -791,6 +873,10 @@ fn sync_error(error: AstraError) -> UiError {
         AstraError::Stale => UiError::Stale,
         AstraError::AlreadyExists => UiError::Exists,
         AstraError::DeviceKey { .. } => UiError::Keyring,
+        AstraError::DeviceRevoked => UiError::DeviceRevoked,
+        AstraError::KeyUpdateRequired => UiError::KeyUpdateRequired,
+        AstraError::RekeyPending => UiError::RekeyPending,
+        AstraError::CredentialTooWeak => UiError::CredentialTooWeak,
         AstraError::Storage => UiError::Storage,
         _ => UiError::SyncFailed,
     }
@@ -812,5 +898,63 @@ fn create_private_dir(path: &std::path::Path) -> Outcome<()> {
     #[cfg(not(unix))]
     {
         std::fs::create_dir_all(path).map_err(|_| UiError::Storage)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(id: &str, this_device: bool, enrolled: u64, seen: Option<u64>) -> SyncedDevice {
+        SyncedDevice {
+            device_id: id.to_owned(),
+            this_device,
+            enrolled_ms: Some(enrolled),
+            last_seen_ms: seen,
+            label: None,
+        }
+    }
+
+    #[test]
+    fn this_device_comes_first_then_the_most_recently_seen_then_never_seen_by_age() {
+        let views = device_views(vec![
+            device("never-new", false, 40, None),
+            device("seen-old", false, 10, Some(100)),
+            device("this", true, 50, Some(1)),
+            device("never-old", false, 20, None),
+            device("seen-new", false, 30, Some(300)),
+        ]);
+        let order: Vec<_> = views.iter().map(|view| view.id.as_str()).collect();
+        assert_eq!(
+            order,
+            ["this", "seen-new", "seen-old", "never-old", "never-new"]
+        );
+    }
+
+    #[test]
+    fn an_interrupted_rotation_names_the_device_it_revokes() {
+        let pending = RotationView::Pending {
+            revoking: Some("ab12".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_value(pending).unwrap(),
+            serde_json::json!({ "kind": "pending", "revoking": "ab12" })
+        );
+    }
+
+    #[test]
+    fn revocation_errors_keep_their_own_codes() {
+        for (error, expected) in [
+            (AstraError::DeviceRevoked, UiError::DeviceRevoked),
+            (AstraError::KeyUpdateRequired, UiError::KeyUpdateRequired),
+            (AstraError::RekeyPending, UiError::RekeyPending),
+            (AstraError::CredentialTooWeak, UiError::CredentialTooWeak),
+            (
+                AstraError::SyncHttp { status: 429 },
+                UiError::SyncRateLimited,
+            ),
+        ] {
+            assert_eq!(sync_error(error), expected);
+        }
     }
 }
