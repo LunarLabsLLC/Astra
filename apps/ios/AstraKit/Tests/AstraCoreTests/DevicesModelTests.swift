@@ -12,6 +12,7 @@ private final class FakeDeviceService: DeviceService {
     var keyError: Error?
     var revokeError: Error?
     var statusAfterRevokeError: RotationStatus? = .idle
+    var committedBeforeRevokeError = false
     var continueError: Error?
     var syncError: Error?
     var prompts: [String] = []
@@ -37,6 +38,7 @@ private final class FakeDeviceService: DeviceService {
         revoked.append((id, credential, key, password))
         if let revokeError {
             status = statusAfterRevokeError
+            if committedBeforeRevokeError { devices.removeAll { $0.deviceId == id } }
             throw revokeError
         }
         devices.removeAll { $0.deviceId == id }
@@ -213,6 +215,38 @@ final class DevicesModelTests: XCTestCase {
         service.statusAfterRevokeError = nil
         let unread = await model.revoke(laptop, with: .device)
         XCTAssertEqual(unread, .failed("Astra couldn’t revoke Device aaaaaaaa. Check your connection and try again."))
+        XCTAssertTrue(service.toasts.isEmpty)
+    }
+
+    func testARevokeCommittedBeforeATransientSyncErrorReportsSuccess() async {
+        await model.load()
+        let laptop = device("aaaa")
+        service.revokeError = AstraError.SyncHttp(status: 429)
+        service.committedBeforeRevokeError = true
+        let outcome = await model.revoke(laptop, with: .device)
+        XCTAssertEqual(outcome, .revoked)
+        XCTAssertEqual(service.toasts, ["Device aaaaaaaa revoked. Encryption keys updated."])
+        XCTAssertFalse(loaded().contains(laptop))
+        XCTAssertNil(model.progress)
+    }
+
+    func testOnlyAVerifiedStillActiveDeviceSaysNothingChangedAndIntegrityErrorsNeverCountAsSuccess() async {
+        await model.load()
+        let laptop = device("aaaa")
+        service.revokeError = AstraError.SyncTransport
+        let offline = await model.revoke(laptop, with: .device)
+        XCTAssertEqual(offline, .failed("Nothing was changed. Device aaaaaaaa can still sync. Check your connection and try again."))
+        XCTAssertTrue(loaded().contains(laptop))
+
+        service.listError = AstraError.SyncTransport
+        let unverified = await model.revoke(laptop, with: .device)
+        XCTAssertEqual(unverified, .failed("Astra couldn’t revoke Device aaaaaaaa. Check your connection and try again."))
+        service.listError = nil
+
+        service.committedBeforeRevokeError = true
+        service.revokeError = AstraError.SyncIntegrity
+        let integrity = await model.revoke(laptop, with: .device)
+        XCTAssertEqual(integrity, .failed("Astra couldn’t revoke Device aaaaaaaa. Check your connection and try again."))
         XCTAssertTrue(service.toasts.isEmpty)
     }
 

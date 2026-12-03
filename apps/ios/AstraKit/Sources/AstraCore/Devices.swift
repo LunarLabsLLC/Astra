@@ -219,7 +219,7 @@ package final class DevicesModel: ObservableObject {
                 try await service.revokeDevice(device.id, credential: .recoveryKey(recoveryKey: recoveryKey), key: key, password: nil)
             }
         } catch {
-            return failed(error, device: device, credential: credential)
+            return await failed(error, device: device, credential: credential)
         }
         refreshRotation()
         service.show("\(device.name) revoked. Encryption keys updated.", failure: false)
@@ -227,28 +227,52 @@ package final class DevicesModel: ObservableObject {
         return .revoked
     }
 
-    private func failed(_ error: Error, device: DeviceInfo, credential: RevokeCredential) -> RevokeOutcome {
+    private func failed(_ error: Error, device: DeviceInfo, credential: RevokeCredential) async -> RevokeOutcome {
         let status = service?.rotationStatus()
         refreshRotation()
         if Self.cancelled(error) { return .cancelled }
         let astra = error as? AstraError
         if let astra { syncFailed(astra) }
         if thisDeviceRevoked { return .cancelled }
-        guard let status else { return .failed("Astra couldn’t revoke \(device.name). Check your connection and try again.") }
+        let unknown = RevokeOutcome.failed("Astra couldn’t revoke \(device.name). Check your connection and try again.")
+        guard let status else { return unknown }
         if interrupted { return .interrupted }
-        guard case .idle = status else {
-            return .failed("Astra couldn’t revoke \(device.name). Check your connection and try again.")
-        }
+        guard case .idle = status else { return unknown }
         switch astra {
         case .CredentialTooWeak?:
             return .useFallback
         case .WrongCredential?, .RecoveryKeyMistyped?, .InvalidInput?:
             if case .password = credential { return .wrongCredential("That password isn’t right.") }
             return .wrongCredential("That Recovery Key isn’t right. Check each group against your copy.")
-        case .SyncHttp(status: 429)?:
-            return .failed("Too many changes right now. Try again in a few minutes.")
+        case let astra? where Self.transient(astra):
+            switch await stillActive(device) {
+            case true?:
+                if case .SyncHttp(status: 429) = astra { return .failed("Too many changes right now. Try again in a few minutes.") }
+                return .failed("Nothing was changed. \(device.name) can still sync. Check your connection and try again.")
+            case false?:
+                service?.show("\(device.name) revoked. Encryption keys updated.", failure: false)
+                return .revoked
+            case nil:
+                return unknown
+            }
         default:
-            return .failed("Nothing was changed. \(device.name) can still sync. Check your connection and try again.")
+            return unknown
+        }
+    }
+
+    private func stillActive(_ device: DeviceInfo) async -> Bool? {
+        guard let service, case .loaded(let before) = list, before.contains(where: { $0.id == device.id }) else { return nil }
+        progress = "Revoking \(device.name)"
+        defer { progress = nil }
+        guard let devices = try? await service.syncedDevices() else { return nil }
+        list = .loaded(DeviceInfo.sorted(devices.map { DeviceInfo($0, thisPlatform: thisPlatform) }))
+        return devices.contains { $0.deviceId == device.id }
+    }
+
+    private static func transient(_ error: AstraError) -> Bool {
+        switch error {
+        case .SyncTransport, .SyncHttp, .SyncHeadMoved, .RekeyPending, .Busy: true
+        default: false
         }
     }
 
