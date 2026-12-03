@@ -3,11 +3,13 @@ mod anchor;
 mod db;
 mod device;
 mod identity;
+mod outgoing;
 mod recovery;
 mod rotation;
 mod sync;
 
-pub use sync::{SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState};
+pub use outgoing::{Delivery, OutgoingRotation, OutgoingSigner};
+pub use sync::{EpochKeys, SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState};
 
 use anchor::AnchorHandle;
 pub use anchor::{AnchorStamp, AnchorWarning, FreshnessAnchor};
@@ -68,8 +70,9 @@ const PASSWORD_IDENTITY_SLOT: &str = "password-identity";
 const PENDING_EPOCH_SLOT: &str = "pending-epoch";
 const PENDING_REVOKE_SLOT: &str = "pending-revoke";
 const ROTATION_BLOBS_SLOT: &str = "rotation-blobs";
+const OUTGOING_EPOCH_SLOT: &str = "outgoing-epoch";
 const SYNC_SLOT: &str = "sync-checkpoint";
-const BOUND_SLOTS: [&str; 13] = [
+const BOUND_SLOTS: [&str; 14] = [
     DEVICE_SLOT,
     PASSWORD_SLOT,
     PASSWORD_IDENTITY_SLOT,
@@ -83,6 +86,7 @@ const BOUND_SLOTS: [&str; 13] = [
     PENDING_REVOKE_SLOT,
     ROTATION_BLOBS_SLOT,
     SYNC_SLOT,
+    OUTGOING_EPOCH_SLOT,
 ];
 const PERSONAL_NAME: &str = "Personal";
 const ENROLMENT_WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
@@ -3189,6 +3193,9 @@ fn password_identity_slot(
 
 #[cfg(test)]
 mod receiver_tests;
+
+#[cfg(test)]
+mod revocation_tests;
 
 #[cfg(test)]
 mod tests {

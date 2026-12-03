@@ -6,8 +6,8 @@ use astra_crypto::{
 };
 use astra_sync::{
     AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, HeadRef, HeadsResponse, HttpMethod, JTI_LEN, MAX_INVITE_LEN,
-    MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
+    CommitsReadResponse, DeviceSeen, DevicesResponse, HeadRef, HeadsResponse, HttpMethod, JTI_LEN,
+    MAX_INVITE_LEN, MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
     PAIRING_BLOB_INFO, PAIRING_OFFLINE_SERVER, PAIRING_TRANSCRIPT_LABEL, PROOF_CLOCK_WINDOW_SECS,
     PairingPayload, PairingQr, RECOVERY_PROOF_LABEL, REQUEST_PROOF_LABEL, ReceiptVault,
     RecoveryProof, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse, RequestProof,
@@ -1302,6 +1302,17 @@ struct RawSnapshotPage {
 }
 
 #[derive(Serialize)]
+struct RawDevices {
+    v: u64,
+    devices: Vec<RawDevice>,
+}
+
+#[derive(Serialize)]
+struct RawDevice {
+    device: ByteArray<ID_LEN>,
+}
+
+#[derive(Serialize)]
 struct RawMailboxCreate {
     v: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1491,6 +1502,34 @@ fn render_api() -> Value {
     let mb_rotation = MailboxCreateRequest {
         kind: MailboxKind::Rotation { device: DEVICE },
         blob: vec![0xbb; 64],
+    };
+    let mb_recovery = MailboxCreateRequest {
+        kind: MailboxKind::Recovery,
+        blob: vec![0xcc; 96],
+    };
+    let devices = DevicesResponse {
+        devices: vec![
+            DeviceSeen {
+                device: DeviceId([0x11; ID_LEN]),
+                added: Some(1_700_000_000_000),
+                last_seen: Some(1_700_000_500_000),
+            },
+            DeviceSeen {
+                device: DeviceId([0x22; ID_LEN]),
+                added: None,
+                last_seen: None,
+            },
+        ],
+    };
+    let err_revoked = SyncErrorBody {
+        error: SyncErrorCode::DeviceRevoked,
+        head: None,
+        retry_after: None,
+    };
+    let err_rekey = SyncErrorBody {
+        error: SyncErrorCode::RekeyPending,
+        head: None,
+        retry_after: None,
     };
     let mb_create_resp = MailboxCreateResponse {
         id: [0x88; ID_LEN],
@@ -1751,6 +1790,44 @@ fn render_api() -> Value {
                 "blob_hex": hex::encode([0xbbu8; 64]),
             },
             "cbor_hex": hex::encode(mb_rotation.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "mailbox create request (recovery)",
+            "type": "mailbox_create_request",
+            "fields": {
+                "v": 1,
+                "kind": "recovery",
+                "blob_hex": hex::encode([0xccu8; 96]),
+            },
+            "cbor_hex": hex::encode(mb_recovery.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "devices response",
+            "type": "devices_response",
+            "fields": {
+                "v": 1,
+                "devices": [
+                    {
+                        "device_hex": hex::encode([0x11u8; ID_LEN]),
+                        "added": 1_700_000_000_000u64,
+                        "last_seen": 1_700_000_500_000u64,
+                    },
+                    { "device_hex": hex::encode([0x22u8; ID_LEN]) },
+                ],
+            },
+            "cbor_hex": hex::encode(devices.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "sync error body (device-revoked)",
+            "type": "sync_error_body",
+            "fields": { "v": 1, "error": "device-revoked" },
+            "cbor_hex": hex::encode(err_revoked.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "sync error body (rekey-pending)",
+            "type": "sync_error_body",
+            "fields": { "v": 1, "error": "rekey-pending" },
+            "cbor_hex": hex::encode(err_rekey.to_cbor().unwrap()),
         }),
         json!({
             "name": "mailbox create response (with expires_at)",
@@ -2108,6 +2185,35 @@ fn render_api() -> Value {
             "invalid_field",
         ),
         fail(
+            "devices_response: devices out of order",
+            "devices_response",
+            cbor::encode(&RawDevices {
+                v: 1,
+                devices: vec![
+                    RawDevice {
+                        device: ByteArray::new([0x22; ID_LEN]),
+                    },
+                    RawDevice {
+                        device: ByteArray::new([0x11; ID_LEN]),
+                    },
+                ],
+            }),
+            "non_canonical",
+        ),
+        fail(
+            "mailbox_create_request: recovery with device field",
+            "mailbox_create_request",
+            cbor::encode(&RawMailboxCreate {
+                v: 1,
+                id: None,
+                blob: ByteBuf::from(vec![0xcc; 32]),
+                kind: "recovery".to_owned(),
+                device: Some(ByteArray::new(DEVICE.0)),
+                read_secret_hash: None,
+            }),
+            "invalid_field",
+        ),
+        fail(
             "mailbox_create_request: pairing with device field",
             "mailbox_create_request",
             cbor::encode(&RawMailboxCreate {
@@ -2219,6 +2325,7 @@ fn decode_api_message(kind: &str, bytes: &[u8]) -> Result<Vec<u8>, SyncError> {
         "upload_chunk_request" => UploadChunkRequest::from_cbor(bytes)?.to_cbor(),
         "upload_create_response" => Ok(UploadCreateResponse::from_cbor(bytes)?.to_cbor()),
         "mailbox_read_response" => MailboxReadResponse::from_cbor(bytes)?.to_cbor(),
+        "devices_response" => DevicesResponse::from_cbor(bytes)?.to_cbor(),
         "sync_error_body" => SyncErrorBody::from_cbor(bytes)?.to_cbor(),
         other => panic!("unknown message type: {other}"),
     }

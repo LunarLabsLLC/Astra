@@ -65,11 +65,22 @@ impl SyncResponse {
                 .is_ok_and(|body| body.error == SyncErrorCode::HeadMoved)
     }
 
-    fn body_for(&self, statuses: &[u16]) -> Result<&[u8], AstraError> {
+    pub(super) fn error_code(&self) -> Option<SyncErrorCode> {
+        SyncErrorBody::from_cbor(&self.body)
+            .ok()
+            .map(|body| body.error)
+    }
+
+    pub(super) fn body_for(&self, statuses: &[u16]) -> Result<&[u8], AstraError> {
         if self.body.len() > MAX_COMMIT_REQUEST_LEN {
             return Err(AstraError::InvalidData);
         }
         if !statuses.contains(&self.status) {
+            match (self.status, self.error_code()) {
+                (401, Some(SyncErrorCode::DeviceRevoked)) => return Err(AstraError::DeviceRevoked),
+                (409, Some(SyncErrorCode::RekeyPending)) => return Err(AstraError::RekeyPending),
+                _ => {}
+            }
             return Err(AstraError::SyncHttp {
                 status: self.status,
             });
@@ -513,14 +524,14 @@ impl AstraStore {
                 let response = self.send_sync(transport.as_ref(), (&request).into())?;
                 client.accept_registration(store, &request, response.body_for(&[200, 201])?)?;
             }
-            self.run_sync(store, &mut client, transport.as_ref())
+            self.run_sync(store, &mut client, transport.as_ref(), None)
         })
     }
 
     pub fn sync_now(&self, transport: Arc<dyn SyncTransport>) -> Result<(), AstraError> {
         self.with_released_write(|session| {
             let mut client = Client::open(&session.store)?;
-            self.run_sync(&mut session.store, &mut client, transport.as_ref())
+            self.run_sync(&mut session.store, &mut client, transport.as_ref(), None)
         })
     }
 
@@ -637,7 +648,7 @@ impl AstraStore {
 }
 
 impl AstraStore {
-    fn send_sync(
+    pub(super) fn send_sync(
         &self,
         transport: &dyn SyncTransport,
         request: SyncRequest,
@@ -652,15 +663,20 @@ impl AstraStore {
         Ok(response)
     }
 
-    fn run_sync(
+    pub(super) fn run_sync(
         &self,
         store: &mut VaultStore,
         client: &mut Client,
         transport: &dyn SyncTransport,
+        keys: Option<&astra_vault::EpochKeys<'_>>,
     ) -> Result<(), AstraError> {
         if client.state().registry_receipt().is_none() {
             return Err(AstraError::NotAllowed);
         }
+        if store.rotation_pending()? {
+            return Err(AstraError::RotationRequired);
+        }
+        store.sync_ready()?;
         let first_uploads: Vec<_> = client
             .state()
             .vault_ids()
@@ -672,7 +688,7 @@ impl AstraStore {
             }
         }
         for _ in 0..2 {
-            self.pull_sync(store, client, transport)?;
+            self.pull_sync(store, client, transport, keys)?;
             let local = store.sync_state()?;
             let mut needs_pull = false;
             for vault in local.vault_ids() {
@@ -724,6 +740,7 @@ impl AstraStore {
         store: &mut VaultStore,
         client: &mut Client,
         transport: &dyn SyncTransport,
+        keys: Option<&astra_vault::EpochKeys<'_>>,
     ) -> Result<(), AstraError> {
         'retry: for _ in 0..2 {
             let signer = store.sync_signer()?;
@@ -752,7 +769,11 @@ impl AstraStore {
                     }
                 }
             }
-            return Ok(pull.finish(store)?);
+            match keys {
+                Some(keys) if pull.needs_key_update() => pull.finish_key_update(store, keys)?,
+                _ => pull.finish(store)?,
+            }
+            return Ok(());
         }
         Err(AstraError::SyncHeadMoved)
     }
@@ -833,7 +854,7 @@ fn now_ms() -> Result<u64, AstraError> {
         .map_err(|_| AstraError::Internal)
 }
 
-fn stamp() -> Result<RequestStamp, AstraError> {
+pub(super) fn stamp() -> Result<RequestStamp, AstraError> {
     Ok(RequestStamp {
         now_secs: now_ms()? / 1000,
         jti: astra_crypto::random_bytes()?,

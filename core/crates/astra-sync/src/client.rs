@@ -41,6 +41,12 @@ pub(crate) enum Operation {
     StartUpload(VaultId),
     UploadChunk(VaultId, usize),
     WriteVault(VaultId),
+    Devices,
+    RotationAppend,
+    RotationMailbox,
+    RotationHeads,
+    ReadRotationMailbox,
+    ReadRecoveryMailbox,
 }
 
 pub struct ClientRequest {
@@ -48,8 +54,8 @@ pub struct ClientRequest {
     url: String,
     body: Vec<u8>,
     proof: Option<String>,
-    stamp: RequestStamp,
-    operation: Operation,
+    pub(crate) stamp: RequestStamp,
+    pub(crate) operation: Operation,
 }
 
 impl ClientRequest {
@@ -276,6 +282,7 @@ impl Client {
         let (commit, mut records) = local.vault_snapshot(vault).ok_or(SyncError::InvalidField)?;
         let base = self.state.vault_head(vault);
         let first_upload = self.state.receipt(vault).is_none();
+        let rekey = local.is_rekey_head(vault);
         let mut candidate = self.state.clone();
         if !first_upload {
             let local_head = local.vault_head(vault).ok_or(SyncError::MissingVault)?;
@@ -291,7 +298,9 @@ impl Client {
                 .into_iter()
                 .map(|record| (record.item, record))
                 .collect();
-            records.retain(|record| baseline.get(&record.item) != Some(record));
+            if !rekey {
+                records.retain(|record| baseline.get(&record.item) != Some(record));
+            }
             candidate.receive_vault(vault, std::slice::from_ref(&commit), records.clone())?;
         }
         let payload = CommitWriteRequest {
@@ -558,6 +567,18 @@ impl Client {
         stamp: RequestStamp,
         body: Vec<u8>,
     ) -> Result<ClientRequest, SyncError> {
+        self.request_as(signer, self.state.device(), operation, path, stamp, body)
+    }
+
+    pub(crate) fn request_as(
+        &self,
+        signer: Option<&SyncSigner<'_>>,
+        device: astra_vault::DeviceId,
+        operation: Operation,
+        path: &str,
+        stamp: RequestStamp,
+        body: Vec<u8>,
+    ) -> Result<ClientRequest, SyncError> {
         let server = self.state.server_pin().ok_or(SyncError::InvalidField)?.0;
         let url = format!("{}/v1{path}", server.trim_end_matches('/'));
         let method = match operation {
@@ -567,13 +588,14 @@ impl Client {
             | Operation::UploadChunk(..)
             | Operation::WriteVault(_)
             | Operation::PairingAppend
-            | Operation::PairingMailbox => HttpMethod::Post,
+            | Operation::PairingMailbox
+            | Operation::RotationAppend
+            | Operation::RotationMailbox => HttpMethod::Post,
             _ => HttpMethod::Get,
         };
         let proof = signer
             .map(|signer| {
                 let account = self.state.account();
-                let device = self.state.device();
                 RequestProof::sign_with(
                     method,
                     &url,
@@ -977,7 +999,27 @@ impl Pull<'_> {
         Ok(())
     }
 
-    pub fn finish(mut self, store: &mut VaultStore) -> Result<(), SyncError> {
+    pub fn needs_key_update(&self) -> bool {
+        self.candidate.epoch() != self.client.state.epoch()
+    }
+
+    pub fn finish(self, store: &mut VaultStore) -> Result<(), SyncError> {
+        self.finish_with(store, None)
+    }
+
+    pub fn finish_key_update(
+        self,
+        store: &mut VaultStore,
+        keys: &astra_vault::EpochKeys<'_>,
+    ) -> Result<(), SyncError> {
+        self.finish_with(store, Some(keys))
+    }
+
+    fn finish_with(
+        mut self,
+        store: &mut VaultStore,
+        keys: Option<&astra_vault::EpochKeys<'_>>,
+    ) -> Result<(), SyncError> {
         exact_head(self.receipt.registry, self.candidate.registry_head())?;
         check_vault_set(&self.candidate, &self.receipt)?;
         for head in &self.receipt.vaults {
@@ -995,11 +1037,11 @@ impl Pull<'_> {
                 return Err(SyncError::StaleResponse);
             }
         }
-        store.persist_sync(
-            &mut self.candidate,
-            &self.receipt.to_cbor(),
-            SyncScope::Pull,
-        )?;
+        let receipt = self.receipt.to_cbor();
+        match keys {
+            Some(keys) => store.persist_sync_epoch(&mut self.candidate, &receipt, keys)?,
+            None => store.persist_sync(&mut self.candidate, &receipt, SyncScope::Pull)?,
+        }
         self.client.state = self.candidate;
         self.client.needs_pull = false;
         self.client.moving_heads = None;

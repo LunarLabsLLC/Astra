@@ -55,6 +55,12 @@ pub enum WrapContext {
         account: AccountId,
         epoch: u64,
     },
+    OutgoingEpoch {
+        store: StoreId,
+        account: AccountId,
+        epoch: u64,
+        device: DeviceId,
+    },
 }
 
 impl WrapContext {
@@ -126,6 +132,18 @@ impl WrapContext {
                 aad.kind = "account-keyring";
                 aad.account = Some(ByteArray::new(account.0));
                 aad.epoch = Some(epoch);
+            }
+            Self::OutgoingEpoch {
+                store,
+                account,
+                epoch,
+                device,
+            } => {
+                aad.kind = "outgoing-epoch";
+                aad.store = Some(ByteArray::new(store.0));
+                aad.account = Some(ByteArray::new(account.0));
+                aad.epoch = Some(epoch);
+                aad.device = Some(ByteArray::new(device.0));
             }
         }
         encode(&aad)

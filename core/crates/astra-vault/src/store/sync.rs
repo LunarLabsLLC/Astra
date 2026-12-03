@@ -1,5 +1,8 @@
 use super::*;
-use crate::commit::Leaf;
+use crate::commit::{Leaf, RekeyRecords, SealedRecord, verify_rekey};
+use crate::store::rotation::{
+    EpochRecovery, ExpectedRotationBlob, RotationSeals, open_rotation_blob,
+};
 use crate::{Envelope, Receipt, ReceiptVault, counter_drift};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
@@ -10,6 +13,20 @@ pub enum SyncScope {
     Push(VaultId),
     Pull,
     Pairing,
+}
+
+pub struct EpochKeys<'a> {
+    pub blob: &'a [u8],
+    pub recovery_blob: Option<&'a [u8]>,
+    pub device_key: Option<&'a dyn DeviceWrappingKey>,
+    pub password: Option<RotationPassword<'a>>,
+}
+
+struct EpochInstall<'a> {
+    user_key: SymmetricKey,
+    keyring: Keyring,
+    seals: RotationSeals<'a>,
+    recovery_blob: Option<Vec<u8>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -98,6 +115,7 @@ pub struct SyncState {
     entries: Vec<Vec<u8>>,
     vaults: BTreeMap<VaultId, SyncVault>,
     device: DeviceId,
+    lineage: BTreeSet<DeviceId>,
     checkpoint: Option<Hash>,
     registry_receipt: Option<Receipt>,
     receipts: BTreeMap<VaultId, Receipt>,
@@ -108,17 +126,21 @@ impl VaultStore {
     pub fn sync_state(&self) -> Result<SyncState, VaultError> {
         self.sync_ready()?;
         self.require_confirmed_recovery_key()?;
+        if db::slot(&self.connection, PENDING_EPOCH_SLOT)?.is_some()
+            || db::slot(&self.connection, PENDING_REVOKE_SLOT)?.is_some()
+        {
+            return Err(VaultError::RotationRequired);
+        }
+        self.sync_snapshot()
+    }
+
+    pub(super) fn sync_snapshot(&self) -> Result<SyncState, VaultError> {
         if let Some(error) = self.read_only {
             return Err(error);
         }
         let tx = self.connection.unchecked_transaction()?;
         if db::slot(&tx, ACCOUNT_SLOT)? != self.account_slot {
             return Err(VaultError::Stale);
-        }
-        if db::slot(&tx, PENDING_EPOCH_SLOT)?.is_some()
-            || db::slot(&tx, PENDING_REVOKE_SLOT)?.is_some()
-        {
-            return Err(VaultError::RotationRequired);
         }
         let mut vaults: BTreeMap<_, _> = self
             .vaults
@@ -180,11 +202,13 @@ impl VaultStore {
             return Err(VaultError::Tampered);
         }
         tx.commit()?;
+        let lineage = device_lineage(&entries, self.device)?;
         Ok(SyncState {
             registry,
             entries,
             vaults,
             device: self.device,
+            lineage,
             checkpoint: None,
             registry_receipt: None,
             receipts: BTreeMap::new(),
@@ -274,6 +298,22 @@ impl VaultStore {
             key: &self.signer,
             connection: &self.connection,
         })
+    }
+}
+
+impl VaultStore {
+    pub(super) fn signer_for<'a>(
+        &'a self,
+        device: DeviceId,
+        key: &'a SigningKey,
+    ) -> SyncSigner<'a> {
+        SyncSigner {
+            server: self.registry.server(),
+            account: self.registry.account(),
+            device,
+            key,
+            connection: &self.connection,
+        }
     }
 }
 
@@ -383,6 +423,7 @@ impl SyncState {
             entries,
             vaults: BTreeMap::new(),
             device,
+            lineage: BTreeSet::from([device]),
             checkpoint: None,
             registry_receipt: None,
             receipts: BTreeMap::new(),
@@ -438,10 +479,10 @@ impl SyncState {
                 entry.kind,
                 EntryKind::VaultAdd { .. }
                     | EntryKind::VaultDelete { .. }
-                    | EntryKind::AddDevice {
-                        via: Via::Pairing,
-                        ..
-                    }
+                    | EntryKind::AddDevice { .. }
+                    | EntryKind::ReplaceDevice { .. }
+                    | EntryKind::RevokeDevice { .. }
+                    | EntryKind::Epoch { .. }
             )
         }) {
             return Err(VaultError::UnsupportedVersion);
@@ -453,6 +494,9 @@ impl SyncState {
             .collect();
         let mut registry = self.registry.clone();
         registry.receive(&decoded, &counters)?;
+        if registry.active(self.device).is_none() {
+            return Err(VaultError::DeviceRevoked);
+        }
         if registry
             .vaults()
             .values()
@@ -740,12 +784,20 @@ impl SyncState {
             .map(|record| (record.item, record.leaf()))
             .collect();
         let mut changed = BTreeSet::new();
+        let mut unsealed = BTreeSet::new();
         for commit in &commits {
             let header = commit.header();
+            let epoch = head.map_or(self.registry.epoch(), |head| head.header().epoch);
+            let expected = if header.rekey {
+                head.and(epoch.checked_add(1))
+            } else {
+                Some(epoch)
+            };
             if header.vault != vault
                 || header.kind != *kind
-                || header.epoch != self.registry.epoch()
-                || header.rekey
+                || Some(header.epoch) != expected
+                || header.epoch > self.registry.epoch()
+                || (header.rekey && !header.changes.is_empty())
             {
                 return Err(VaultError::InvalidField);
             }
@@ -755,6 +807,10 @@ impl SyncState {
                 commit.check_genesis()?;
             }
             verify_signer(&self.registry, commit)?;
+            if header.rekey {
+                unsealed.extend(leaves.keys().copied());
+                changed.extend(leaves.keys().copied());
+            }
             for pin in pins.iter().filter(|pin| pin.seq == header.seq) {
                 if pin.hash != commit.hash() {
                     return Err(VaultError::Fork);
@@ -781,21 +837,36 @@ impl SyncState {
                     },
                 );
                 changed.insert(change.item);
+                unsealed.remove(&change.item);
             }
-            verify_records(vault, commit, leaves.values().copied())?;
+            if unsealed.is_empty() && !header.rekey {
+                verify_records(vault, commit, leaves.values().copied())?;
+            }
             head = Some(commit);
         }
         let head = head.ok_or(VaultError::Rollback)?;
         let mut received = BTreeMap::new();
         for record in records {
-            if !changed.remove(&record.item) || leaves.get(&record.item) != Some(&record.leaf()) {
+            let leaf = record.leaf();
+            let expected = leaves.get(&record.item).copied();
+            let matches = if unsealed.remove(&record.item) {
+                expected.is_some_and(|expected| {
+                    expected.version == leaf.version
+                        && expected.live.is_some() == leaf.live.is_some()
+                })
+            } else {
+                expected == Some(leaf)
+            };
+            if !changed.remove(&record.item) || !matches {
                 return Err(VaultError::Tampered);
             }
+            leaves.insert(record.item, leaf);
             received.insert(record.item, record);
         }
-        if !changed.is_empty() {
+        if !changed.is_empty() || !unsealed.is_empty() {
             return Err(VaultError::Tampered);
         }
+        verify_records(vault, head, leaves.values().copied())?;
         let mut records = previous
             .map(|state| state.records.clone())
             .unwrap_or_default();
@@ -810,6 +881,18 @@ impl SyncState {
         self.received.entry(vault).or_default().extend(commits);
         Ok(())
     }
+}
+
+fn device_lineage(entries: &[Vec<u8>], device: DeviceId) -> Result<BTreeSet<DeviceId>, VaultError> {
+    let mut lineage = BTreeSet::from([device]);
+    for entry in entries.iter().rev() {
+        if let EntryKind::ReplaceDevice { old, new, .. } = RegistryEntry::from_cbor(entry)?.kind
+            && lineage.contains(&new)
+        {
+            lineage.insert(old);
+        }
+    }
+    Ok(lineage)
 }
 
 fn verify_records(
@@ -830,6 +913,43 @@ fn verify_records(
 }
 
 impl SyncState {
+    pub(super) fn adopt_registry_receipt(
+        &mut self,
+        receipt: &[u8],
+        head: (u64, Hash),
+        devices: [DeviceId; 2],
+    ) -> Result<Vec<u8>, VaultError> {
+        let receipt = Receipt::from_cbor(receipt)?;
+        let (url, key) = self.server_pin().ok_or(VaultError::InvalidField)?;
+        receipt.verify_for_pin(url, &key, self.account())?;
+        if !devices.contains(&receipt.device) {
+            return Err(VaultError::UnknownSigner);
+        }
+        if receipt.registry != head {
+            return Err(VaultError::Stale);
+        }
+        let latest = self
+            .registry_receipt
+            .iter()
+            .chain(self.receipts.values())
+            .map(|receipt| receipt.time)
+            .max();
+        if latest.is_some_and(|time| receipt.time < time) {
+            return Err(VaultError::Rollback);
+        }
+        for vault in &receipt.vaults {
+            self.check_receipt_head(vault.vault, &receipt)?;
+        }
+        self.registry_receipt = Some(receipt);
+        self.encode_checkpoint()
+    }
+
+    pub fn is_rekey_head(&self, vault: VaultId) -> bool {
+        self.vaults
+            .get(&vault)
+            .is_some_and(|state| state.head.header().rekey)
+    }
+
     pub fn stage_first_upload(&mut self, local: &Self, vault: VaultId) -> Result<(), VaultError> {
         if self.registry_head() != local.registry_head() || self.receipts.contains_key(&vault) {
             return Err(VaultError::Stale);
@@ -848,9 +968,17 @@ impl SyncState {
     }
 
     fn verify_receipt(&self, receipt: &Receipt) -> Result<(), VaultError> {
+        self.verify_stored_receipt(receipt)?;
+        if receipt.device != self.device {
+            return Err(VaultError::UnknownSigner);
+        }
+        Ok(())
+    }
+
+    fn verify_stored_receipt(&self, receipt: &Receipt) -> Result<(), VaultError> {
         let (url, key) = self.server_pin().ok_or(VaultError::InvalidField)?;
         receipt.verify_for_pin(url, &key, self.account())?;
-        if receipt.device != self.device {
+        if !self.lineage.contains(&receipt.device) {
             return Err(VaultError::UnknownSigner);
         }
         Ok(())
@@ -862,8 +990,14 @@ impl SyncState {
             .iter()
             .find(|head| head.vault == vault)
             .ok_or(VaultError::NotFound)?;
-        let (seq, hash, counter) = self.vault_head(vault).ok_or(VaultError::NotFound)?;
-        if (seq, hash) != (expected.seq, expected.hash)
+        let head = &self.vaults.get(&vault).ok_or(VaultError::NotFound)?.head;
+        let counter = head
+            .header()
+            .counters
+            .get(&receipt.device)
+            .copied()
+            .unwrap_or(0);
+        if (head.header().seq, head.hash()) != (expected.seq, expected.hash)
             || counter_drift(counter, expected.counter).is_some()
         {
             return Err(VaultError::Rollback);
@@ -912,11 +1046,14 @@ impl SyncState {
 
 impl VaultStore {
     pub fn sync_checkpoint(&self) -> Result<SyncState, VaultError> {
-        let local = self.sync_state()?;
-        self.read_sync_checkpoint(local)
+        self.require_confirmed_recovery_key()?;
+        self.read_sync_checkpoint(self.sync_snapshot()?)
     }
 
-    fn read_sync_checkpoint(&self, mut state: SyncState) -> Result<SyncState, VaultError> {
+    pub(super) fn read_sync_checkpoint(
+        &self,
+        mut state: SyncState,
+    ) -> Result<SyncState, VaultError> {
         let bytes = db::slot(&self.connection, SYNC_SLOT)?;
         if bytes.as_deref().map(sha256).as_ref() != self.account.slots.get(SYNC_SLOT) {
             return Err(VaultError::Tampered);
@@ -927,7 +1064,7 @@ impl VaultStore {
         state.checkpoint = Some(sha256(&bytes));
         let checkpoint: Checkpoint = crate::cbor::decode_canonical(&bytes, bytes.len())?;
         let registry = Receipt::from_cbor(&checkpoint.registry)?;
-        state.verify_receipt(&registry)?;
+        state.verify_stored_receipt(&registry)?;
         let count = usize::try_from(next_position(registry.registry.0)?)
             .map_err(|_| VaultError::Rollback)?;
         if count > state.entries.len() {
@@ -945,7 +1082,7 @@ impl VaultStore {
         for vault in checkpoint.vaults {
             let id = VaultId(vault.vault.into_array());
             let receipt = Receipt::from_cbor(&vault.receipt)?;
-            state.verify_receipt(&receipt)?;
+            state.verify_stored_receipt(&receipt)?;
             let head = Commit::from_cbor(&vault.head)?;
             if head.header().vault != id
                 || state.registry.vaults().get(&id) != Some(&head.header().kind)
@@ -986,6 +1123,25 @@ impl VaultStore {
         state: &mut SyncState,
         receipt_bytes: &[u8],
         scope: SyncScope,
+    ) -> Result<(), VaultError> {
+        self.persist_sync_with(state, receipt_bytes, scope, None)
+    }
+
+    pub fn persist_sync_epoch(
+        &mut self,
+        state: &mut SyncState,
+        receipt_bytes: &[u8],
+        keys: &EpochKeys<'_>,
+    ) -> Result<(), VaultError> {
+        self.persist_sync_with(state, receipt_bytes, SyncScope::Pull, Some(keys))
+    }
+
+    fn persist_sync_with(
+        &mut self,
+        state: &mut SyncState,
+        receipt_bytes: &[u8],
+        scope: SyncScope,
+        keys: Option<&EpochKeys<'_>>,
     ) -> Result<(), VaultError> {
         let local = self.sync_state()?;
         let base = self.read_sync_checkpoint(local.clone())?;
@@ -1101,17 +1257,27 @@ impl VaultStore {
         }
         next.registry_receipt = Some(receipt.clone());
         let bytes = next.encode_checkpoint()?;
+        let mut install = self.epoch_install(&base, state, scope, keys)?;
+        if let Some(install) = install.as_mut() {
+            std::mem::swap(&mut self.user_key, &mut install.user_key);
+        }
         let clock = self.clock.get();
         if let Err(error) = self.write_sync(
-            &base,
-            &local,
+            (&base, &local),
             state,
             scope,
             &acknowledged,
             (&bytes, receipt.time),
+            install.as_ref(),
         ) {
             self.clock.set(clock);
+            if let Some(install) = install.as_mut() {
+                std::mem::swap(&mut self.user_key, &mut install.user_key);
+            }
             return Err(error);
+        }
+        if let Some(install) = install {
+            self.keyring = install.keyring;
         }
         next.checkpoint = Some(sha256(&bytes));
         next.received.clear();
@@ -1119,6 +1285,179 @@ impl VaultStore {
         self.remember_owed_anchor()?;
         self.publish_anchor()
     }
+}
+
+impl VaultStore {
+    fn epoch_install<'a>(
+        &self,
+        base: &SyncState,
+        next: &SyncState,
+        scope: SyncScope,
+        keys: Option<&EpochKeys<'a>>,
+    ) -> Result<Option<EpochInstall<'a>>, VaultError> {
+        let registry = &next.registry;
+        if registry.epoch() == base.registry.epoch() {
+            return Ok(None);
+        }
+        if !matches!(scope, SyncScope::Pull) {
+            return Err(VaultError::InvalidField);
+        }
+        if next
+            .vaults
+            .values()
+            .any(|vault| vault.head.header().epoch != registry.epoch())
+        {
+            return Err(VaultError::RekeyPending);
+        }
+        let keys = keys.ok_or(VaultError::KeyUpdateRequired)?;
+        if registry.recovery().is_some() && keys.recovery_blob.is_none() {
+            return Err(VaultError::RekeyPending);
+        }
+        let epoch_entry = next.entries[base.entries.len()..]
+            .iter()
+            .rev()
+            .map(|entry| RegistryEntry::from_cbor(entry))
+            .find(|entry| {
+                entry
+                    .as_ref()
+                    .map_or(true, |entry| matches!(entry.kind, EntryKind::Epoch { .. }))
+            })
+            .transpose()?;
+        let Some(RegistryEntry {
+            kind: EntryKind::Epoch {
+                user_key, sealed, ..
+            },
+            ..
+        }) = epoch_entry
+        else {
+            return Err(VaultError::InvalidField);
+        };
+        let opened = open_rotation_blob(
+            &SealingKey::from_seed(&self.encryption)?,
+            keys.blob,
+            &ExpectedRotationBlob {
+                account: registry.account(),
+                epoch: registry.epoch(),
+                device: self.device,
+                blob_hash: sealed
+                    .get(&self.device)
+                    .copied()
+                    .ok_or(VaultError::KeyUpdateRequired)?,
+                user_key_id: user_key,
+            },
+        )?;
+        let keyring = Keyring::open(
+            &opened,
+            registry.account(),
+            registry.epoch(),
+            registry.keyring().ok_or(VaultError::Tampered)?,
+        )
+        .map_err(|_| VaultError::Tampered)?;
+        check_account_keys(registry, &keyring)?;
+        check_recovery(
+            registry,
+            &keyring,
+            self.recovery_public,
+            keys.recovery_blob,
+            None,
+        )?;
+        let seals = self.rotation_seals(&Rotation {
+            recovery: RotationRecovery::None,
+            device_key: keys.device_key,
+            password: keys.password,
+        })?;
+        Ok(Some(EpochInstall {
+            user_key: opened,
+            keyring,
+            seals,
+            recovery_blob: keys.recovery_blob.map(<[u8]>::to_vec),
+        }))
+    }
+
+    fn write_epoch_install(
+        &self,
+        install: &EpochInstall<'_>,
+        account: &mut AccountState,
+        epoch: u64,
+    ) -> Result<(), VaultError> {
+        account.password_reentry = install.seals.password_missing()
+            && (account.password_reentry || db::slot(&self.connection, PASSWORD_SLOT)?.is_some());
+        account.epoch = epoch;
+        self.write_epoch_slots(
+            &install.seals,
+            self.parts(),
+            &self.user_key,
+            EpochRecovery {
+                blob: install.recovery_blob.clone(),
+                public: self.recovery_public,
+                displayed: self.recovery_displayed,
+                backup_auth: install.keyring.backup_auth(),
+            },
+        )
+    }
+}
+
+fn check_rekeyed(
+    id: VaultId,
+    before: (&SyncVault, &SymmetricKey),
+    after: (&SyncVault, &SymmetricKey),
+    commits: &[Commit],
+) -> Result<(), VaultError> {
+    let touched: BTreeSet<ItemId> = commits
+        .iter()
+        .filter(|commit| !commit.header().rekey)
+        .flat_map(|commit| commit.header().changes.iter().map(|change| change.item))
+        .collect();
+    let side =
+        |vault: &SyncVault| -> Result<(Vec<SealedRecord>, BTreeMap<ItemId, u64>), VaultError> {
+            let mut records = Vec::new();
+            let mut tombstones = BTreeMap::new();
+            for record in vault
+                .records
+                .values()
+                .filter(|record| !touched.contains(&record.item))
+            {
+                match &record.state {
+                    SyncRecordState::Live {
+                        envelope,
+                        wrapped_key,
+                    } => records.push(SealedRecord {
+                        item: record.item,
+                        version: record.version,
+                        wrapped_key: WrappedKey::from_cbor(wrapped_key)?,
+                        envelope: Envelope::from_cbor(envelope)?,
+                    }),
+                    SyncRecordState::Deleted => {
+                        tombstones.insert(record.item, record.version);
+                    }
+                }
+            }
+            Ok((records, tombstones))
+        };
+    let (old_records, old_tombstones) = side(before.0)?;
+    let (new_records, new_tombstones) = side(after.0)?;
+    let old_meta = before.0.head.open_meta(before.1)?;
+    let new_meta = if commits.last().is_some_and(|commit| commit.header().rekey) {
+        after.0.head.open_meta(after.1)?
+    } else {
+        before.0.head.open_meta(before.1)?
+    };
+    verify_rekey(
+        id,
+        RekeyRecords {
+            key: before.1,
+            records: &old_records,
+            tombstones: &old_tombstones,
+        },
+        RekeyRecords {
+            key: after.1,
+            records: &new_records,
+            tombstones: &new_tombstones,
+        },
+        &old_meta,
+        &new_meta,
+        before.0.head.header().min_suite,
+    )
 }
 
 struct SyncInstall {
@@ -1131,12 +1470,12 @@ struct SyncInstall {
 impl VaultStore {
     fn write_sync(
         &mut self,
-        base: &SyncState,
-        local: &SyncState,
+        (base, local): (&SyncState, &SyncState),
         next: &SyncState,
         scope: SyncScope,
         acknowledged: &BTreeSet<VaultId>,
         checkpoint: (&[u8], u64),
+        install: Option<&EpochInstall<'_>>,
     ) -> Result<(), VaultError> {
         let (bytes, authenticated) = checkpoint;
         let tx = rusqlite::Transaction::new_unchecked(
@@ -1265,6 +1604,9 @@ impl VaultStore {
             }
             self.persist_outbox(&tx, &staged)?;
         }
+        if let Some(install) = install {
+            self.write_epoch_install(install, &mut account, next.registry.epoch())?;
+        }
         for id in acknowledged {
             db::clear_outbox(&tx, *id)?;
         }
@@ -1353,6 +1695,11 @@ impl VaultStore {
                     remote.tombstones.insert(record.item, record.version);
                 }
             }
+        }
+        if let (Some(pinned), Some(previous)) = (base.vaults.get(&id), previous)
+            && commits.iter().any(|commit| commit.header().rekey)
+        {
+            check_rekeyed(id, (pinned, &previous.key), (vault, &remote.key), commits)?;
         }
         let Some(pinned) = base.vaults.get(&id) else {
             return Ok(SyncInstall {

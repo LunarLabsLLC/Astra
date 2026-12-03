@@ -68,6 +68,12 @@ pub enum AstraError {
     Storage,
     #[error("this store has to rotate keys before it can be uploaded")]
     RotationRequired,
+    #[error("this device was removed from the sync account")]
+    DeviceRevoked,
+    #[error("another device rotated the account keys; unlock to take the new keys")]
+    KeyUpdateRequired,
+    #[error("another device is still re-encrypting the vaults for the new keys; try again shortly")]
+    RekeyPending,
     #[error("the sync transport failed")]
     SyncTransport,
     #[error("the vault upload exceeds the inline sync limit")]
@@ -164,6 +170,9 @@ impl From<VaultError> for AstraError {
             VaultError::AlreadyExists => Self::AlreadyExists,
             VaultError::Storage | VaultError::InsecurePermissions => Self::Storage,
             VaultError::Stale => Self::Stale,
+            VaultError::DeviceRevoked => Self::DeviceRevoked,
+            VaultError::KeyUpdateRequired => Self::KeyUpdateRequired,
+            VaultError::RekeyPending => Self::RekeyPending,
             VaultError::Envelope(error) => error.into(),
             VaultError::Crypto(error) => error.into(),
         }
