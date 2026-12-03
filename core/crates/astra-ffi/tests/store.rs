@@ -2269,7 +2269,7 @@ fn a_master_password_that_may_have_leaked_rotates_with_the_recovery_key() {
             None,
         )
     };
-    assert_eq!(leaked(None).err(), Some(AstraError::CredentialTooWeak));
+    leaked(None).unwrap();
     let other =
         RecoveryKeyDisplay::grouped(&create(&directory.store("other.sqlite"), new_device(&key)));
     assert_eq!(
@@ -3344,15 +3344,23 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
         move |request| forward(request)
     }));
     let drop_registry_response = Arc::new(AtomicBool::new(false));
+    let proxy_registry_response = Arc::new(AtomicBool::new(false));
     let lossy: Arc<dyn SyncTransport> = Arc::new(SyncCallback({
         let forward = forward.clone();
         let drop_registry_response = drop_registry_response.clone();
+        let proxy_registry_response = proxy_registry_response.clone();
         move |request: astra_ffi::SyncRequest| {
             let registry =
                 matches!(request.method, SyncMethod::Post) && request.url.ends_with("/v1/registry");
             let response = forward(request)?;
             if registry && drop_registry_response.swap(false, Ordering::SeqCst) {
                 return Err(astra_ffi::SyncTransportError::Failed);
+            }
+            if registry && proxy_registry_response.swap(false, Ordering::SeqCst) {
+                return Ok(astra_ffi::SyncResponse {
+                    status: 403,
+                    body: b"<html>blocked</html>".to_vec(),
+                });
             }
             Ok(response)
         }
@@ -3455,7 +3463,7 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
             password_credential(),
             None,
             password(),
-            recovery_text(),
+            None,
             transport.clone(),
         )
         .unwrap();
@@ -3499,7 +3507,7 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
         "755224"
     );
 
-    drop_registry_response.store(true, Ordering::SeqCst);
+    proxy_registry_response.store(true, Ordering::SeqCst);
     assert_eq!(
         first.revoke_synced_device(
             second_id.clone(),
@@ -3509,6 +3517,17 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
             recovery_text(),
             lossy.clone(),
         ),
+        Err(AstraError::SyncHttp { status: 403 })
+    );
+    assert_eq!(
+        first.rotation_status().unwrap(),
+        RotationStatus::Unconfirmed {
+            revoking_device_id: Some(second_id.clone())
+        }
+    );
+    drop_registry_response.store(true, Ordering::SeqCst);
+    assert_eq!(
+        first.continue_rotation(None, password(), lossy.clone()),
         Err(AstraError::SyncTransport)
     );
     assert_eq!(

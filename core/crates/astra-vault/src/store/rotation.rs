@@ -548,11 +548,7 @@ impl VaultStore {
         }
         match recovery {
             RotationRecovery::Entered(recovery_key) => self.check_entered(recovery_key)?,
-            RotationRecovery::Replace(_) => {}
-            RotationRecovery::None if self.registry.recovery().is_some() => {
-                return Err(VaultError::CredentialRequired);
-            }
-            RotationRecovery::None => {}
+            RotationRecovery::Replace(_) | RotationRecovery::None => {}
         }
         let plan = Plan {
             epoch: next_position(self.registry.epoch())?,
@@ -2151,13 +2147,6 @@ mod tests {
             ),
             (
                 Rotation {
-                    recovery: RotationRecovery::None,
-                    ..rotation(Kind::Both, &key, &recovery_key)
-                },
-                VaultError::CredentialRequired,
-            ),
-            (
-                Rotation {
                     recovery: RotationRecovery::Entered(&wrong),
                     ..rotation(Kind::Both, &key, &recovery_key)
                 },
@@ -2175,6 +2164,27 @@ mod tests {
             assert!(!store.rotation_pending().unwrap());
             assert_eq!(store.epoch(), 0);
         }
+    }
+
+    #[test]
+    fn a_rotation_reseals_the_recovery_copy_without_the_recovery_key() {
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Both, &key);
+        store
+            .rotate_keys(Rotation {
+                recovery: RotationRecovery::None,
+                ..rotation(Kind::Both, &key, &recovery_key)
+            })
+            .unwrap();
+        assert_eq!(store.epoch(), 1);
+        assert!(!store.rotation_pending().unwrap());
+        let user_key = store.user_key.user_key_id();
+        drop(store);
+        let reopened =
+            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+        assert_eq!(reopened.epoch(), 1);
+        assert_eq!(reopened.user_key.user_key_id(), user_key);
     }
 
     #[test]
