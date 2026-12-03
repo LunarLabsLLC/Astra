@@ -1,10 +1,12 @@
 mod import;
+mod rotation;
 mod sync;
 
 pub use import::{
     ImportCandidate, ImportFormat, ImportMatch, ImportPreview, ImportProgress, ImportSkipReason,
     ImportSkipped, ImportSummary, ImportWarning,
 };
+pub use rotation::{RotationStatus, SyncedDevice};
 pub use sync::{
     AccountLinkResult, PairingOffer, PairingScan, SyncMethod, SyncRequest, SyncResponse,
     SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError, VaultSyncStatus,
@@ -290,6 +292,9 @@ impl AstraStore {
     ) -> Result<(), AstraError> {
         let device = id(&device_id).map(astra_vault::DeviceId)?;
         self.with_released_write(|session| {
+            if session.store.is_synced() {
+                return Err(AstraError::NotAllowed);
+            }
             require_hardware(session, &credential)?;
             let entered = recovery_key.as_ref().map(recovery).transpose()?;
             let platform = key.as_ref().map(PlatformKey::new);

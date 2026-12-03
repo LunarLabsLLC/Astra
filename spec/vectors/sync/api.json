@@ -111,6 +111,18 @@
       "type": "snapshot_page_response"
     },
     {
+      "cbor_hex": "a2617601676465766963657382a1666465766963655022222222222222222222222222222222a1666465766963655011111111111111111111111111111111",
+      "error": "non_canonical",
+      "name": "devices_response: devices out of order",
+      "type": "devices_response"
+    },
+    {
+      "cbor_hex": "a461760164626c6f625820cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc646b696e64687265636f76657279666465766963655044444444444444444444444444444444",
+      "error": "invalid_field",
+      "name": "mailbox_create_request: recovery with device field",
+      "type": "mailbox_create_request"
+    },
+    {
       "cbor_hex": "a6617601626964508888888888888888888888888888888864626c6f625820aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa646b696e646770616972696e6766646576696365504444444444444444444444444444444470726561645f7365637265745f686173685820af834b2357bae6ad7eccd35c0a050538af38b19023275f58d1f3b39e4d1a0435",
       "error": "invalid_field",
       "name": "mailbox_create_request: pairing with device field",
@@ -484,6 +496,52 @@
       },
       "name": "mailbox create request (rotation)",
       "type": "mailbox_create_request"
+    },
+    {
+      "cbor_hex": "a361760164626c6f625860cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc646b696e64687265636f76657279",
+      "fields": {
+        "blob_hex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "kind": "recovery",
+        "v": 1
+      },
+      "name": "mailbox create request (recovery)",
+      "type": "mailbox_create_request"
+    },
+    {
+      "cbor_hex": "a2617601676465766963657382a36561646465641b0000018bcfe56800666465766963655011111111111111111111111111111111696c6173745f7365656e1b0000018bcfed0920a1666465766963655022222222222222222222222222222222",
+      "fields": {
+        "devices": [
+          {
+            "added": 1700000000000,
+            "device_hex": "11111111111111111111111111111111",
+            "last_seen": 1700000500000
+          },
+          {
+            "device_hex": "22222222222222222222222222222222"
+          }
+        ],
+        "v": 1
+      },
+      "name": "devices response",
+      "type": "devices_response"
+    },
+    {
+      "cbor_hex": "a2617601656572726f726e6465766963652d7265766f6b6564",
+      "fields": {
+        "error": "device-revoked",
+        "v": 1
+      },
+      "name": "sync error body (device-revoked)",
+      "type": "sync_error_body"
+    },
+    {
+      "cbor_hex": "a2617601656572726f726d72656b65792d70656e64696e67",
+      "fields": {
+        "error": "rekey-pending",
+        "v": 1
+      },
+      "name": "sync error body (rekey-pending)",
+      "type": "sync_error_body"
     },
     {
       "cbor_hex": "a361760162696450888888888888888888888888888888886a657870697265735f61741b0000018bcfee8fc0",

@@ -855,6 +855,15 @@ def rebuild_api_message(kind, fields):
         return encode(obj)
     if kind == "mailbox_read_response":
         return encode({"v": fields["v"], "blob": unhex(fields["blob_hex"])})
+    if kind == "devices_response":
+        devices = []
+        for device in fields["devices"]:
+            item = {"device": unhex(device["device_hex"])}
+            for key in ("added", "last_seen"):
+                if key in device:
+                    item[key] = device[key]
+            devices.append(item)
+        return encode({"v": fields["v"], "devices": devices})
     if kind == "sync_error_body":
         obj = {"v": fields["v"], "error": fields["error"]}
         if "head" in fields:

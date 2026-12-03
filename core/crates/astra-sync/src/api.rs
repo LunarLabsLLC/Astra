@@ -30,6 +30,7 @@ const MAX_SERVER_INFO_LEN: usize = 4 * 1024;
 const MAX_ERROR_BODY_LEN: usize = 4 * 1024;
 const MAX_MAILBOX_RESPONSE_LEN: usize = MAX_MAILBOX_BLOB_LEN + 256;
 const MAX_ERROR_CODE_LEN: usize = 64;
+const MAX_DEVICES_RESPONSE_LEN: usize = 4 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeadRef {
@@ -918,6 +919,7 @@ pub enum MailboxKind {
     Rotation {
         device: DeviceId,
     },
+    Recovery,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -949,6 +951,14 @@ impl MailboxCreateRequest {
                 device: Some(ByteArray::new(device.0)),
                 read_secret_hash: None,
             },
+            MailboxKind::Recovery => WireMailboxCreateRequest {
+                v: WIRE_VERSION,
+                id: None,
+                blob: ByteBuf::from(self.blob.clone()),
+                kind: "recovery".to_owned(),
+                device: None,
+                read_secret_hash: None,
+            },
         };
         Ok(encode(&wire))
     }
@@ -971,6 +981,7 @@ impl MailboxCreateRequest {
             ("rotation", None, None, Some(device)) => MailboxKind::Rotation {
                 device: DeviceId(device.into_array()),
             },
+            ("recovery", None, None, None) => MailboxKind::Recovery,
             _ => return Err(SyncError::InvalidField),
         };
         let request = Self {
@@ -1010,6 +1021,70 @@ impl MailboxCreateResponse {
             id: wire.id.into_array(),
             expires_at: wire.expires_at,
         })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceSeen {
+    pub device: DeviceId,
+    pub added: Option<u64>,
+    pub last_seen: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DevicesResponse {
+    pub devices: Vec<DeviceSeen>,
+}
+
+impl DevicesResponse {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, SyncError> {
+        self.validate()?;
+        Ok(encode(&WireDevicesResponse {
+            v: WIRE_VERSION,
+            devices: self
+                .devices
+                .iter()
+                .map(|seen| WireDeviceSeen {
+                    device: ByteArray::new(seen.device.0),
+                    added: seen.added,
+                    last_seen: seen.last_seen,
+                })
+                .collect(),
+        }))
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireDevicesResponse = decode_canonical(bytes, MAX_DEVICES_RESPONSE_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        let response = Self {
+            devices: wire
+                .devices
+                .into_iter()
+                .map(|seen| DeviceSeen {
+                    device: DeviceId(seen.device.into_array()),
+                    added: seen.added,
+                    last_seen: seen.last_seen,
+                })
+                .collect(),
+        };
+        response.validate()?;
+        Ok(response)
+    }
+
+    fn validate(&self) -> Result<(), SyncError> {
+        if self.devices.len() > MAX_DEVICES_PER_ACCOUNT {
+            return Err(SyncError::TooLarge);
+        }
+        if self
+            .devices
+            .windows(2)
+            .any(|pair| pair[0].device.0 >= pair[1].device.0)
+        {
+            return Err(SyncError::NonCanonical);
+        }
+        Ok(())
     }
 }
 
@@ -1055,6 +1130,8 @@ pub enum SyncErrorCode {
     AlreadyLinked,
     EpochRequired,
     Unsupported,
+    DeviceRevoked,
+    RekeyPending,
     Other(String),
 }
 
@@ -1076,6 +1153,8 @@ impl SyncErrorCode {
             Self::AlreadyLinked => "already-linked",
             Self::EpochRequired => "epoch-required",
             Self::Unsupported => "unsupported",
+            Self::DeviceRevoked => "device-revoked",
+            Self::RekeyPending => "rekey-pending",
             Self::Other(code) => code.as_str(),
         }
     }
@@ -1107,6 +1186,8 @@ impl SyncErrorCode {
             "already-linked" => Self::AlreadyLinked,
             "epoch-required" => Self::EpochRequired,
             "unsupported" => Self::Unsupported,
+            "device-revoked" => Self::DeviceRevoked,
+            "rekey-pending" => Self::RekeyPending,
             other => Self::Other(other.to_owned()),
         })
     }
@@ -1461,6 +1542,23 @@ struct WireMailboxCreateResponse {
 struct WireMailboxReadResponse {
     v: u64,
     blob: ByteBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireDevicesResponse {
+    v: u64,
+    devices: Vec<WireDeviceSeen>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireDeviceSeen {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    added: Option<u64>,
+    device: ByteArray<ID_LEN>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_seen: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]

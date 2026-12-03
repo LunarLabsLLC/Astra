@@ -3333,6 +3333,220 @@ fn scala_cloud(
 
 #[test]
 #[ignore = "run through the Scala Cloud PostgreSQL integration suite"]
+fn revokes_devices_and_rotates_keys_through_scala_cloud() {
+    use astra_ffi::{RotationStatus, SyncMethod, SyncTransport, pairing_accept, pairing_offer};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let server = "https://sync.example.test/astra";
+    let forward = Arc::new(scala_cloud(server));
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback({
+        let forward = forward.clone();
+        move |request| forward(request)
+    }));
+    let drop_registry_response = Arc::new(AtomicBool::new(false));
+    let lossy: Arc<dyn SyncTransport> = Arc::new(SyncCallback({
+        let forward = forward.clone();
+        let drop_registry_response = drop_registry_response.clone();
+        move |request: astra_ffi::SyncRequest| {
+            let registry =
+                matches!(request.method, SyncMethod::Post) && request.url.ends_with("/v1/registry");
+            let response = forward(request)?;
+            if registry && drop_registry_response.swap(false, Ordering::SeqCst) {
+                return Err(astra_ffi::SyncTransportError::Failed);
+            }
+            Ok(response)
+        }
+    }));
+
+    let directory = TempDir::new();
+    let first = directory.store("first.sqlite");
+    let second = directory.store("second.sqlite");
+    let third = directory.store("third.sqlite");
+    let protection = || NewProtection::Password {
+        password: SecretBytes::from(b"correct horse battery".to_vec()),
+        profile: PasswordProfile::Constrained,
+    };
+    let password = || Some(SecretBytes::from(b"correct horse battery".to_vec()));
+    let recovery = create(&first, protection());
+    let recovery_text = || Some(SecretBytes::from(recovery.grouped().into_bytes()));
+    let vault = first.vaults().unwrap()[0].id.clone();
+    let entry = added(
+        first
+            .add_from_uri(
+                vault.clone(),
+                b"otpauth://hotp/Rotated?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0"
+                    .to_vec()
+                    .into(),
+                false,
+            )
+            .unwrap(),
+    );
+    first
+        .turn_on_sync(server.to_owned(), None, transport.clone())
+        .unwrap();
+    for paired in [&second, &third] {
+        let offer = pairing_offer(server.to_owned()).unwrap();
+        let scan = first.pairing_scan(offer.qr().unwrap()).unwrap();
+        let code = scan.verification_code();
+        first
+            .pairing_confirm(scan, code.clone(), password_credential(), transport.clone())
+            .unwrap();
+        pairing_accept(
+            offer,
+            code,
+            transport.clone(),
+            (*paired).clone(),
+            protection(),
+        )
+        .unwrap();
+        paired.lock();
+        paired.unlock(password_credential()).unwrap();
+        paired.sync_now(transport.clone()).unwrap();
+    }
+    first.sync_now(transport.clone()).unwrap();
+
+    let devices = first.synced_devices(transport.clone()).unwrap();
+    assert_eq!(devices.len(), 3);
+    assert_eq!(
+        devices.iter().filter(|device| device.this_device).count(),
+        1
+    );
+    assert!(devices.iter().all(|device| device.enrolled_ms.is_some()));
+    let this = |store: &AstraStore| {
+        store
+            .synced_devices(transport.clone())
+            .unwrap()
+            .into_iter()
+            .find(|device| device.this_device)
+            .unwrap()
+            .device_id
+    };
+    let first_id = this(&first);
+    let second_id = this(&second);
+    let third_id = this(&third);
+    assert_eq!(
+        first.revoke_synced_device(
+            first_id.clone(),
+            password_credential(),
+            None,
+            password(),
+            recovery_text(),
+            transport.clone(),
+        ),
+        Err(AstraError::NotFound)
+    );
+    assert_eq!(
+        first.revoke_device(
+            third_id.clone(),
+            password_credential(),
+            None,
+            password(),
+            recovery_text(),
+        ),
+        Err(AstraError::NotAllowed)
+    );
+
+    second
+        .rename_vault(vault.clone(), "Edited before the key update".to_owned())
+        .unwrap();
+    first
+        .revoke_synced_device(
+            third_id.clone(),
+            password_credential(),
+            None,
+            password(),
+            recovery_text(),
+            transport.clone(),
+        )
+        .unwrap();
+    assert_eq!(first.rotation_status().unwrap(), RotationStatus::Idle);
+    assert_eq!(first.synced_devices(transport.clone()).unwrap().len(), 2);
+    assert_eq!(
+        third.sync_now(transport.clone()),
+        Err(AstraError::DeviceRevoked)
+    );
+    assert_eq!(
+        third.synced_devices(transport.clone()),
+        Err(AstraError::DeviceRevoked)
+    );
+    assert_eq!(
+        second.sync_now(transport.clone()),
+        Err(AstraError::KeyUpdateRequired)
+    );
+    second
+        .continue_rotation(None, password(), transport.clone())
+        .unwrap();
+    assert_eq!(second.rotation_status().unwrap(), RotationStatus::Idle);
+    assert_eq!(
+        second
+            .current_code(vault.clone(), entry.clone())
+            .unwrap()
+            .code,
+        "755224"
+    );
+    second.lock();
+    second.unlock(password_credential()).unwrap();
+    first.sync_now(transport.clone()).unwrap();
+    assert_eq!(
+        first.vaults().unwrap()[0].name,
+        "Edited before the key update"
+    );
+    assert_eq!(
+        first
+            .current_code(vault.clone(), entry.clone())
+            .unwrap()
+            .code,
+        "755224"
+    );
+
+    drop_registry_response.store(true, Ordering::SeqCst);
+    assert_eq!(
+        first.revoke_synced_device(
+            second_id.clone(),
+            password_credential(),
+            None,
+            password(),
+            recovery_text(),
+            lossy.clone(),
+        ),
+        Err(AstraError::SyncTransport)
+    );
+    assert_eq!(
+        first.rotation_status().unwrap(),
+        RotationStatus::Unconfirmed {
+            revoking_device_id: Some(second_id.clone())
+        }
+    );
+    first.lock();
+    first.unlock(password_credential()).unwrap();
+    assert!(matches!(
+        first.rotation_status().unwrap(),
+        RotationStatus::Unconfirmed { .. }
+    ));
+    assert_eq!(
+        first.sync_now(transport.clone()),
+        Err(AstraError::RotationRequired)
+    );
+    first
+        .continue_rotation(None, password(), transport.clone())
+        .unwrap();
+    assert_eq!(first.rotation_status().unwrap(), RotationStatus::Idle);
+    let remaining = first.synced_devices(transport.clone()).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert!(remaining[0].this_device);
+    assert_ne!(remaining[0].device_id, first_id);
+    assert_eq!(
+        second.sync_now(transport.clone()),
+        Err(AstraError::DeviceRevoked)
+    );
+    first.lock();
+    first.unlock(password_credential()).unwrap();
+    assert_eq!(first.current_code(vault, entry).unwrap().code, "755224");
+    first.sync_now(transport).unwrap();
+}
+
+#[test]
+#[ignore = "run through the Scala Cloud PostgreSQL integration suite"]
 fn pairs_edited_vault_through_scala_cloud() {
     use astra_ffi::{SyncTransport, pairing_accept, pairing_offer};
 

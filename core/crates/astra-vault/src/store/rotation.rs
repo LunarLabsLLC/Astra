@@ -247,6 +247,16 @@ pub(crate) enum Stage {
     Written,
 }
 
+impl RotationSeals<'_> {
+    pub(super) const fn password_missing(&self) -> bool {
+        self.password.is_none()
+    }
+
+    pub(super) const fn new_password_requested(&self) -> bool {
+        self.new_password
+    }
+}
+
 pub(crate) struct RotationSeals<'a> {
     device_key: Option<&'a dyn DeviceWrappingKey>,
     password: Option<&'a [u8]>,
@@ -255,11 +265,25 @@ pub(crate) struct RotationSeals<'a> {
     via: Via,
 }
 
-struct EpochRecovery {
-    blob: Option<Vec<u8>>,
-    public: Option<SealingPublicKey>,
-    displayed: bool,
-    backup_auth: Option<Zeroizing<[u8; astra_crypto::KEY_LEN]>>,
+pub(super) struct EpochPlan {
+    pub(super) next: SymmetricKey,
+    pub(super) fresh: Identity,
+    pub(super) registry: Registry,
+    pub(super) entries: Vec<Vec<u8>>,
+    pub(super) keyring: Keyring,
+    pub(super) blobs: BTreeMap<DeviceId, Vec<u8>>,
+    pub(super) recovery_blob: Option<Vec<u8>>,
+    pub(super) recovery_public: Option<SealingPublicKey>,
+    pub(super) recovery_displayed: bool,
+    pub(super) password_reentry: bool,
+    pub(super) deliver: bool,
+}
+
+pub(super) struct EpochRecovery {
+    pub(super) blob: Option<Vec<u8>>,
+    pub(super) public: Option<SealingPublicKey>,
+    pub(super) displayed: bool,
+    pub(super) backup_auth: Option<Zeroizing<[u8; astra_crypto::KEY_LEN]>>,
 }
 
 struct EpochState {
@@ -313,6 +337,9 @@ impl VaultStore {
         device_key: Option<&dyn DeviceWrappingKey>,
         password: Option<RotationPassword<'_>>,
     ) -> Result<(), VaultError> {
+        if self.hold_synced_rotation()? {
+            return Err(VaultError::RotationRequired);
+        }
         if !self.rotation_pending()? {
             return Ok(());
         }
@@ -365,6 +392,9 @@ impl VaultStore {
         recovery_signer: Option<&RecoveryKey>,
         replacement: Option<&RecoveryKey>,
     ) -> Result<(), VaultError> {
+        if self.hold_synced_rotation()? {
+            return Err(VaultError::RotationRequired);
+        }
         if !self.rotation_pending()? {
             return Ok(());
         }
@@ -381,7 +411,11 @@ impl VaultStore {
         device_key: Option<&dyn DeviceWrappingKey>,
         password: Option<&[u8]>,
     ) -> Result<(), VaultError> {
-        if self.read_only.is_some() || self.needs_device_enrolment() || !self.rotation_pending()? {
+        if self.read_only.is_some()
+            || self.needs_device_enrolment()
+            || self.hold_synced_rotation()?
+            || !self.rotation_pending()?
+        {
             return Ok(());
         }
         let device_slot = db::slot(&self.connection, DEVICE_SLOT)?.is_some();
@@ -411,7 +445,10 @@ impl VaultStore {
         Ok(())
     }
 
-    fn rotation_seals<'a>(&self, rotation: &Rotation<'a>) -> Result<RotationSeals<'a>, VaultError> {
+    pub(super) fn rotation_seals<'a>(
+        &self,
+        rotation: &Rotation<'a>,
+    ) -> Result<RotationSeals<'a>, VaultError> {
         if let Some(error) = self.read_only {
             return Err(error);
         }
@@ -489,7 +526,7 @@ impl VaultStore {
         }
     }
 
-    fn prepare_rotation(
+    pub(super) fn prepare_rotation(
         &mut self,
         recovery: &RotationRecovery<'_>,
         revoke: Option<DeviceId>,
@@ -562,25 +599,56 @@ impl VaultStore {
         replacement: Option<&RecoveryKey>,
         interrupt: &dyn Fn(Stage) -> Result<(), VaultError>,
     ) -> Result<(), VaultError> {
+        self.finish_with(
+            |store| store.write_epoch(seals, recovery_signer, replacement),
+            interrupt,
+        )
+    }
+
+    pub(super) fn finish_plan(
+        &mut self,
+        seals: &RotationSeals<'_>,
+        plan: EpochPlan,
+        checkpoint: &[u8],
+    ) -> Result<(), VaultError> {
+        self.finish_with(
+            |store| {
+                db::delete_slot(&store.connection, super::OUTGOING_EPOCH_SLOT)?;
+                db::put_slot(&store.connection, super::SYNC_SLOT, checkpoint)?;
+                store.write_epoch_plan(seals, plan)
+            },
+            &|_| Ok(()),
+        )
+    }
+
+    pub(super) fn pending_revoke(&self) -> Result<Option<DeviceId>, VaultError> {
+        db::slot(&self.connection, PENDING_REVOKE_SLOT)?
+            .map(|bytes| RevokeIntent::from_cbor(&bytes).map(|intent| intent.device))
+            .transpose()
+    }
+
+    fn finish_with(
+        &mut self,
+        write: impl FnOnce(&Self) -> Result<EpochState, VaultError>,
+        interrupt: &dyn Fn(Stage) -> Result<(), VaultError>,
+    ) -> Result<(), VaultError> {
         if let Some(error) = self.read_only {
             return Err(error);
         }
         self.enrolment_until = None;
         self.connection.execute_batch("BEGIN IMMEDIATE")?;
-        let outcome = self
-            .write_epoch(seals, recovery_signer, replacement)
-            .and_then(|state| {
-                interrupt(Stage::Written)?;
-                let previous = self.swap_epoch(state);
-                let verified = self
-                    .load()
-                    .and_then(|()| self.verify_epoch())
-                    .and_then(|()| Ok(self.connection.execute_batch("COMMIT")?));
-                if verified.is_err() {
-                    self.swap_epoch(previous);
-                }
-                verified
-            });
+        let outcome = write(self).and_then(|state| {
+            interrupt(Stage::Written)?;
+            let previous = self.swap_epoch(state);
+            let verified = self
+                .load()
+                .and_then(|()| self.verify_epoch())
+                .and_then(|()| Ok(self.connection.execute_batch("COMMIT")?));
+            if verified.is_err() {
+                self.swap_epoch(previous);
+            }
+            verified
+        });
         if outcome.is_err() {
             let _ = self.connection.execute_batch("ROLLBACK");
         }
@@ -597,6 +665,16 @@ impl VaultStore {
         recovery_signer: Option<&RecoveryKey>,
         replacement: Option<&RecoveryKey>,
     ) -> Result<EpochState, VaultError> {
+        let plan = self.build_epoch(seals, recovery_signer, replacement)?;
+        self.write_epoch_plan(seals, plan)
+    }
+
+    pub(super) fn build_epoch(
+        &self,
+        seals: &RotationSeals<'_>,
+        recovery_signer: Option<&RecoveryKey>,
+        replacement: Option<&RecoveryKey>,
+    ) -> Result<EpochPlan, VaultError> {
         let connection = &self.connection;
         if db::slot(connection, ACCOUNT_SLOT)? != self.account_slot {
             return Err(VaultError::Stale);
@@ -790,6 +868,41 @@ impl VaultStore {
         )
         .map_err(|_| VaultError::Tampered)?;
         check_account_keys(&registry, &opened)?;
+        Ok(EpochPlan {
+            next,
+            fresh,
+            registry,
+            entries,
+            keyring,
+            blobs,
+            recovery_blob: blob,
+            recovery_public,
+            recovery_displayed,
+            password_reentry,
+            deliver: false,
+        })
+    }
+
+    fn write_epoch_plan(
+        &self,
+        seals: &RotationSeals<'_>,
+        plan: EpochPlan,
+    ) -> Result<EpochState, VaultError> {
+        let connection = &self.connection;
+        let EpochPlan {
+            next,
+            fresh,
+            registry,
+            entries,
+            keyring,
+            blobs,
+            recovery_blob: blob,
+            recovery_public,
+            recovery_displayed,
+            password_reentry,
+            deliver,
+        } = plan;
+        let epoch = registry.epoch();
         let first = next_position(self.account.registry.0)?;
         for (seq, entry) in (first..).zip(&entries) {
             db::put_registry(connection, seq, entry)?;
@@ -797,7 +910,7 @@ impl VaultStore {
         let heads = self.rekey_vaults(&registry, &fresh, &next, epoch, seals.argon2)?;
         self.write_epoch_slots(
             seals,
-            &fresh,
+            fresh.parts(),
             &next,
             EpochRecovery {
                 blob,
@@ -806,7 +919,7 @@ impl VaultStore {
                 backup_auth: keyring.backup_auth(),
             },
         )?;
-        if blobs.is_empty() {
+        if blobs.is_empty() && !deliver {
             db::delete_slot(connection, ROTATION_BLOBS_SLOT)?;
         } else {
             let listed: Vec<ByteBuf> = blobs.into_values().map(ByteBuf::from).collect();
@@ -947,17 +1060,17 @@ impl VaultStore {
         Ok(heads)
     }
 
-    fn write_epoch_slots(
+    pub(super) fn write_epoch_slots(
         &self,
         seals: &RotationSeals<'_>,
-        fresh: &Identity,
+        identity: (DeviceId, &SigningKey, &SymmetricKey),
         next: &SymmetricKey,
         recovery: EpochRecovery,
     ) -> Result<(), VaultError> {
         let connection = &self.connection;
         let mut changes = Vec::new();
         if let Some(device_key) = seals.device_key {
-            changes.push(device_slot(device_key, self.store, fresh.parts(), next)?);
+            changes.push(device_slot(device_key, self.store, identity, next)?);
         }
         match seals.password {
             Some(password) => {
@@ -968,11 +1081,7 @@ impl VaultStore {
                     next,
                 )?;
                 changes.push(Change::Slot(PASSWORD_SLOT, slot.to_cbor()));
-                changes.push(password_identity_slot(
-                    &identity_key,
-                    self.store,
-                    fresh.parts(),
-                )?);
+                changes.push(password_identity_slot(&identity_key, self.store, identity)?);
             }
             None => {
                 changes.push(Change::DeleteSlot(PASSWORD_SLOT));
@@ -981,7 +1090,7 @@ impl VaultStore {
         }
         changes.push(Change::Slot(
             IDENTITY_SLOT,
-            StoredIdentity::to_cbor(fresh.device),
+            StoredIdentity::to_cbor(identity.0),
         ));
         let wrapping = next.derive(Purpose::KeyWrap);
         match (recovery.blob, recovery.public, recovery.backup_auth) {

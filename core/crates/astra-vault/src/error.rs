@@ -46,6 +46,12 @@ pub enum VaultError {
     PasswordChangeRequired,
     #[error("this store has to rotate keys before it can be uploaded")]
     RotationRequired,
+    #[error("this device was removed from the sync account")]
+    DeviceRevoked,
+    #[error("another device rotated the account keys; unlock to take the new keys")]
+    KeyUpdateRequired,
+    #[error("another device is still re-encrypting the vaults for the new keys; try again shortly")]
+    RekeyPending,
     #[error("a vault store already exists at this path")]
     AlreadyExists,
     #[error("the vault storage failed")]
