@@ -225,10 +225,18 @@ impl AstraStore {
                     status: response.status,
                 });
             }
-            (400..=499, _) => {
+            (
+                400..=499,
+                Some(
+                    code @ (SyncErrorCode::HeadMoved
+                    | SyncErrorCode::RekeyPending
+                    | SyncErrorCode::Conflict
+                    | SyncErrorCode::InvalidRequest),
+                ),
+            ) => {
                 store.cancel_rotation()?;
-                return Err(match response.error_code() {
-                    Some(SyncErrorCode::RekeyPending) => AstraError::RekeyPending,
+                return Err(match code {
+                    SyncErrorCode::RekeyPending => AstraError::RekeyPending,
                     _ => AstraError::SyncHeadMoved,
                 });
             }
