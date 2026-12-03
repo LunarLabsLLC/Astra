@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+area="$1"
+case "$area" in
+  verify | desktop | ios) ;;
+  *) echo "unknown area: $area" >&2; exit 2 ;;
+esac
+
+case "${SHIPYARD_GIT_REF:?}" in
+  refs/heads/* | refs/tags/*) echo run; exit 0 ;;
+esac
+
+base=$(git merge-base origin/main HEAD)
+verify=skip
+desktop=skip
+ios=skip
+while IFS= read -r file; do
+  case "$file" in
+    "" | *.md | assets/* | spikes/* | .claude/*) ;;
+    apps/ios/*) ios=run ;;
+    apps/desktop/*) desktop=run ;;
+    *) verify=run; desktop=run; ios=run ;;
+  esac
+done < <(git diff --name-only "$base" HEAD)
+
+case "$area" in
+  verify) echo "$verify" ;;
+  desktop) echo "$desktop" ;;
+  ios) echo "$ios" ;;
+esac
