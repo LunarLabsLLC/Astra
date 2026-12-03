@@ -35,4 +35,6 @@ tar -C "${SHIPYARD_WORKSPACE:?}" -cf - . | timeout "${CONTAINER_TIMEOUT:-30m}" d
   -v astra-ci-target-core:/w/core/target \
   -v astra-ci-target-desktop:/w/apps/desktop/src-tauri/target \
   -v astra-ci-trivy:/root/.cache/trivy \
+  -v astra-ci-android-sdk:/opt/android-sdk \
+  -v astra-ci-cargo-tools:/opt/cargo-tools \
   -w /w --entrypoint sh "$image" -c 'tar --no-same-owner -xf - -C /w && exec bash -euo pipefail "$1"' sh "$script"
