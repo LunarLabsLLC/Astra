@@ -1,0 +1,74 @@
+pipeline:
+  name: astra ci
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  conventional-commits:
+    runner:
+      os: linux
+      docker: true
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: fetch history
+        run: .shipyard/bin/history.sh
+      - name: commitlint
+        run: CONTAINER_ENV=ASTRA_CI_GITHUB_TOKEN CONTAINER_TIMEOUT=5m .shipyard/bin/container.sh always NODE_IMAGE .shipyard/jobs/commits.sh
+
+  secrets:
+    runner:
+      os: linux
+      docker: true
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: fetch history
+        run: .shipyard/bin/history.sh
+      - name: gitleaks
+        run: CONTAINER_TIMEOUT=10m .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/secrets.sh
+
+  scan:
+    runner:
+      os: linux
+      docker: true
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: trivy and sbom
+        run: CONTAINER_TIMEOUT=15m .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/scan.sh
+
+  verify:
+    runner:
+      os: linux
+      docker: true
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: fetch history
+        run: .shipyard/bin/history.sh
+      - name: rust core, vectors and kotlin binding
+        run: CONTAINER_TIMEOUT=45m .shipyard/bin/container.sh verify RUST_IMAGE .shipyard/jobs/verify.sh
+
+  desktop:
+    runner:
+      os: linux
+      docker: true
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: fetch history
+        run: .shipyard/bin/history.sh
+      - name: tauri desktop
+        run: CONTAINER_TIMEOUT=60m .shipyard/bin/container.sh desktop RUST_IMAGE .shipyard/jobs/desktop.sh
+
+  ios:
+    runner:
+      os: darwin
+      labels:
+        - mac
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: fetch history
+        run: .shipyard/bin/history.sh
+      - name: core for ios and simulator tests
+        run: bash .shipyard/jobs/ios.sh
