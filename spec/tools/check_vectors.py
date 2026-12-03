@@ -862,8 +862,19 @@ def rebuild_api_message(kind, fields):
             for key in ("added", "last_seen"):
                 if key in device:
                     item[key] = device[key]
+            if "label_hex" in device:
+                item["label"] = unhex(device["label_hex"])
             devices.append(item)
         return encode({"v": fields["v"], "devices": devices})
+    if kind == "device_label_request":
+        return encode(
+            {
+                "v": fields["v"],
+                "device": unhex(fields["device_hex"]),
+                "epoch": fields["epoch"],
+                "label": unhex(fields["label_hex"]),
+            }
+        )
     if kind == "sync_error_body":
         obj = {"v": fields["v"], "error": fields["error"]}
         if "head" in fields:

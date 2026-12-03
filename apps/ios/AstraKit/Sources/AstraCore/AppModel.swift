@@ -632,8 +632,10 @@ public final class AppModel: ObservableObject {
     }
 
     package func enableSync(server: String, invite: Data?) async throws {
+        let label = DeviceLabel(name: UIDevice.current.name, platform: "iOS")
         try await performSync(server: server) { store, transport in
             try store.turnOnSync(serverUrl: server, invite: invite, transport: transport)
+            try? store.setDeviceLabel(label: label, transport: transport)
         }
     }
 

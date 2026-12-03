@@ -370,6 +370,9 @@ impl VaultStore {
         recovery_signer: Option<&RecoveryKey>,
         interrupt: impl Fn(Stage) -> Result<(), VaultError>,
     ) -> Result<(), VaultError> {
+        if self.is_synced() {
+            return Err(VaultError::SyncRequired);
+        }
         let seals = self.rotation_seals(rotation)?;
         self.prepare_rotation(
             &rotation.recovery,

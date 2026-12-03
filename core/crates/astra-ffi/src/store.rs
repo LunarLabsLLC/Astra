@@ -6,7 +6,7 @@ pub use import::{
     ImportCandidate, ImportFormat, ImportMatch, ImportPreview, ImportProgress, ImportSkipReason,
     ImportSkipped, ImportSummary, ImportWarning,
 };
-pub use rotation::{RotationStatus, SyncedDevice, rotation_status};
+pub use rotation::{DeviceLabel, RotationStatus, SyncedDevice, rotation_status};
 pub use sync::{
     AccountLinkResult, PairingOffer, PairingScan, SyncLink, SyncMethod, SyncRequest, SyncResponse,
     SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError, VaultSyncStatus,

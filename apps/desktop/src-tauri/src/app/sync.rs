@@ -173,6 +173,8 @@ pub struct DeviceView {
     this_device: bool,
     enrolled_ms: Option<u64>,
     last_seen_ms: Option<u64>,
+    name: Option<String>,
+    platform: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -336,7 +338,18 @@ impl Desktop {
                     destination.clone(),
                     protection,
                 ) {
-                    Ok(()) => break,
+                    Ok(()) => {
+                        if let Some(label) = device_label() {
+                            let _ = destination.set_device_label(
+                                astra_ffi::DeviceLabel {
+                                    name: label.name,
+                                    platform: label.platform,
+                                },
+                                transport.clone(),
+                            );
+                        }
+                        break;
+                    }
                     Err(AstraError::SyncHttp { status: 404 })
                         if !received.load(Ordering::SeqCst) =>
                     {
@@ -765,11 +778,19 @@ fn run_sync(
             client
                 .accept_registration(store, &request, body(&response, &[200, 201])?)
                 .map_err(from_sync)?;
+            if let Some(label) = device_label() {
+                let _ = transport.link(|link| link.set_label(store, &label));
+            }
         }
     }
     transport
         .link(|link| link.complete_rotation(store, device_key, password))
         .map_err(sync_error)
+}
+
+fn device_label() -> Option<astra_vault::DeviceLabel> {
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").ok()?;
+    astra_vault::DeviceLabel::new(&name, "Linux").ok()
 }
 
 fn registered(store: &VaultStore) -> bool {
@@ -796,6 +817,8 @@ fn device_views(devices: Vec<SyncedDevice>) -> Vec<DeviceView> {
             this_device: device.this_device,
             enrolled_ms: device.enrolled_ms,
             last_seen_ms: device.last_seen_ms,
+            name: device.label.as_ref().map(|label| label.name.clone()),
+            platform: device.label.map(|label| label.platform),
         })
         .collect();
     views.sort_by(|a, b| {
@@ -892,6 +915,7 @@ mod tests {
             this_device,
             enrolled_ms: Some(enrolled),
             last_seen_ms: seen,
+            label: None,
         }
     }
 
@@ -909,6 +933,19 @@ mod tests {
             order,
             ["this", "seen-new", "seen-old", "never-old", "never-new"]
         );
+    }
+
+    #[test]
+    fn a_device_label_names_its_row() {
+        let mut labelled = device("aa", false, 1, None);
+        labelled.label = Some(astra_ffi::DeviceLabel {
+            name: "Test Laptop".to_owned(),
+            platform: "Linux".to_owned(),
+        });
+        let views = device_views(vec![labelled, device("bb", true, 2, None)]);
+        assert_eq!(views[1].name.as_deref(), Some("Test Laptop"));
+        assert_eq!(views[1].platform.as_deref(), Some("Linux"));
+        assert_eq!(views[0].name, None);
     }
 
     #[test]

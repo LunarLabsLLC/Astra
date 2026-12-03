@@ -13,6 +13,7 @@ use crate::{
 
 pub const WRAP_LABEL: &str = "astra/v1/key-wrap";
 const PASSWORD_IDENTITY_LABEL: &str = "astra/v1/password-identity";
+const DEVICE_LABEL_LABEL: &str = "astra/v1/device-label";
 const MAX_WRAPPED_KEY_LEN: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +58,11 @@ pub enum WrapContext {
     },
     OutgoingEpoch {
         store: StoreId,
+        account: AccountId,
+        epoch: u64,
+        device: DeviceId,
+    },
+    DeviceLabel {
         account: AccountId,
         epoch: u64,
         device: DeviceId,
@@ -141,6 +147,17 @@ impl WrapContext {
             } => {
                 aad.kind = "outgoing-epoch";
                 aad.store = Some(ByteArray::new(store.0));
+                aad.account = Some(ByteArray::new(account.0));
+                aad.epoch = Some(epoch);
+                aad.device = Some(ByteArray::new(device.0));
+            }
+            Self::DeviceLabel {
+                account,
+                epoch,
+                device,
+            } => {
+                aad.label = DEVICE_LABEL_LABEL;
+                aad.kind = "device-label";
                 aad.account = Some(ByteArray::new(account.0));
                 aad.epoch = Some(epoch);
                 aad.device = Some(ByteArray::new(device.0));

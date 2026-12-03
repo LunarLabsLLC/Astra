@@ -54,6 +54,10 @@
     {
       "label": "astra/v1/backup-auth",
       "okm_hex": "f9aa4acebb531bf771276ee2916b1284ef5296ecf9d33eb3a3be73f6f44b5796"
+    },
+    {
+      "label": "astra/v1/device-label",
+      "okm_hex": "0afbdf3df840a10688ad219de5b0380bb45d75333abbac4586449e51ecec0874"
     }
   ]
 }

@@ -1,7 +1,7 @@
 use astra_crypto::{KEY_LEN, PUBLIC_KEY_LEN, VerifyingKey};
 use astra_vault::{
-    DeviceId, Hash, ID_LEN, ItemId, MAX_ACTIVE_DEVICES, MAX_ENTRY_LEN, MAX_RECEIPT_LEN, MAX_VAULTS,
-    ServerReceipt, VaultId,
+    DeviceId, Hash, ID_LEN, ItemId, MAX_ACTIVE_DEVICES, MAX_DEVICE_LABEL_LEN, MAX_ENTRY_LEN,
+    MAX_RECEIPT_LEN, MAX_VAULTS, ServerReceipt, VaultId,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -30,7 +30,8 @@ const MAX_SERVER_INFO_LEN: usize = 4 * 1024;
 const MAX_ERROR_BODY_LEN: usize = 4 * 1024;
 const MAX_MAILBOX_RESPONSE_LEN: usize = MAX_MAILBOX_BLOB_LEN + 256;
 const MAX_ERROR_CODE_LEN: usize = 64;
-const MAX_DEVICES_RESPONSE_LEN: usize = 4 * 1024;
+const MAX_DEVICES_RESPONSE_LEN: usize = 32 * 1024;
+const MAX_DEVICE_LABEL_REQUEST_LEN: usize = MAX_DEVICE_LABEL_LEN + 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeadRef {
@@ -1024,11 +1025,12 @@ impl MailboxCreateResponse {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceSeen {
     pub device: DeviceId,
     pub added: Option<u64>,
     pub last_seen: Option<u64>,
+    pub label: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1045,8 +1047,9 @@ impl DevicesResponse {
                 .devices
                 .iter()
                 .map(|seen| WireDeviceSeen {
-                    device: ByteArray::new(seen.device.0),
                     added: seen.added,
+                    label: seen.label.clone().map(ByteBuf::from),
+                    device: ByteArray::new(seen.device.0),
                     last_seen: seen.last_seen,
                 })
                 .collect(),
@@ -1066,6 +1069,7 @@ impl DevicesResponse {
                     device: DeviceId(seen.device.into_array()),
                     added: seen.added,
                     last_seen: seen.last_seen,
+                    label: seen.label.map(ByteBuf::into_vec),
                 })
                 .collect(),
         };
@@ -1084,8 +1088,53 @@ impl DevicesResponse {
         {
             return Err(SyncError::NonCanonical);
         }
-        Ok(())
+        self.devices
+            .iter()
+            .filter_map(|seen| seen.label.as_deref())
+            .try_for_each(validate_device_label)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceLabelRequest {
+    pub device: DeviceId,
+    pub epoch: u64,
+    pub label: Vec<u8>,
+}
+
+impl DeviceLabelRequest {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, SyncError> {
+        validate_device_label(&self.label)?;
+        Ok(encode(&WireDeviceLabelRequest {
+            v: WIRE_VERSION,
+            epoch: self.epoch,
+            label: ByteBuf::from(self.label.clone()),
+            device: ByteArray::new(self.device.0),
+        }))
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireDeviceLabelRequest = decode_canonical(bytes, MAX_DEVICE_LABEL_REQUEST_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        validate_device_label(&wire.label)?;
+        Ok(Self {
+            device: DeviceId(wire.device.into_array()),
+            epoch: wire.epoch,
+            label: wire.label.into_vec(),
+        })
+    }
+}
+
+fn validate_device_label(label: &[u8]) -> Result<(), SyncError> {
+    if label.is_empty() {
+        return Err(SyncError::InvalidField);
+    }
+    if label.len() > MAX_DEVICE_LABEL_LEN {
+        return Err(SyncError::TooLarge);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1556,9 +1605,20 @@ struct WireDevicesResponse {
 struct WireDeviceSeen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     added: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<ByteBuf>,
     device: ByteArray<ID_LEN>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_seen: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireDeviceLabelRequest {
+    v: u64,
+    epoch: u64,
+    label: ByteBuf,
+    device: ByteArray<ID_LEN>,
 }
 
 #[derive(Serialize, Deserialize)]

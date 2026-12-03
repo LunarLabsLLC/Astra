@@ -6,12 +6,12 @@ use astra_crypto::{
 };
 use astra_sync::{
     AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, DeviceSeen, DevicesResponse, HeadRef, HeadsResponse, HttpMethod, JTI_LEN,
-    MAX_INVITE_LEN, MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
-    PAIRING_BLOB_INFO, PAIRING_OFFLINE_SERVER, PAIRING_TRANSCRIPT_LABEL, PROOF_CLOCK_WINDOW_SECS,
-    PairingPayload, PairingQr, RECOVERY_PROOF_LABEL, REQUEST_PROOF_LABEL, ReceiptVault,
-    RecoveryProof, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse, RequestProof,
-    SealedPairingPayload, ServerInfo, ServerLimits, ServerReceipt, SignupMode,
+    CommitsReadResponse, DeviceLabelRequest, DeviceSeen, DevicesResponse, HeadRef, HeadsResponse,
+    HttpMethod, JTI_LEN, MAX_INVITE_LEN, MailboxCreateRequest, MailboxCreateResponse, MailboxKind,
+    MailboxReadResponse, PAIRING_BLOB_INFO, PAIRING_OFFLINE_SERVER, PAIRING_TRANSCRIPT_LABEL,
+    PROOF_CLOCK_WINDOW_SECS, PairingPayload, PairingQr, RECOVERY_PROOF_LABEL, REQUEST_PROOF_LABEL,
+    ReceiptVault, RecoveryProof, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse,
+    RequestProof, SealedPairingPayload, ServerInfo, ServerLimits, ServerReceipt, SignupMode,
     SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, UploadChunkRequest,
     UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION, WireRecord, WireRecordState, cbor,
     pairing_aad, pairing_transcript_hash, pairing_verification_code,
@@ -1313,6 +1313,26 @@ struct RawDevice {
 }
 
 #[derive(Serialize)]
+struct RawLabelledDevices {
+    v: u64,
+    devices: Vec<RawLabelledDevice>,
+}
+
+#[derive(Serialize)]
+struct RawLabelledDevice {
+    label: ByteBuf,
+    device: ByteArray<ID_LEN>,
+}
+
+#[derive(Serialize)]
+struct RawDeviceLabel {
+    v: u64,
+    epoch: u64,
+    label: ByteBuf,
+    device: ByteArray<ID_LEN>,
+}
+
+#[derive(Serialize)]
 struct RawMailboxCreate {
     v: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1513,13 +1533,36 @@ fn render_api() -> Value {
                 device: DeviceId([0x11; ID_LEN]),
                 added: Some(1_700_000_000_000),
                 last_seen: Some(1_700_000_500_000),
+                label: None,
             },
             DeviceSeen {
                 device: DeviceId([0x22; ID_LEN]),
                 added: None,
                 last_seen: None,
+                label: None,
             },
         ],
+    };
+    let labelled = DevicesResponse {
+        devices: vec![
+            DeviceSeen {
+                device: DeviceId([0x11; ID_LEN]),
+                added: Some(1_700_000_000_000),
+                last_seen: Some(1_700_000_500_000),
+                label: Some(vec![0xdd; 150]),
+            },
+            DeviceSeen {
+                device: DeviceId([0x22; ID_LEN]),
+                added: None,
+                last_seen: None,
+                label: None,
+            },
+        ],
+    };
+    let label_request = DeviceLabelRequest {
+        device: DeviceId([0x11; ID_LEN]),
+        epoch: 3,
+        label: vec![0xdd; 150],
     };
     let err_revoked = SyncErrorBody {
         error: SyncErrorCode::DeviceRevoked,
@@ -1816,6 +1859,34 @@ fn render_api() -> Value {
                 ],
             },
             "cbor_hex": hex::encode(devices.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "devices response (labels)",
+            "type": "devices_response",
+            "fields": {
+                "v": 1,
+                "devices": [
+                    {
+                        "device_hex": hex::encode([0x11u8; ID_LEN]),
+                        "added": 1_700_000_000_000u64,
+                        "last_seen": 1_700_000_500_000u64,
+                        "label_hex": hex::encode([0xddu8; 150]),
+                    },
+                    { "device_hex": hex::encode([0x22u8; ID_LEN]) },
+                ],
+            },
+            "cbor_hex": hex::encode(labelled.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "device label request",
+            "type": "device_label_request",
+            "fields": {
+                "v": 1,
+                "device_hex": hex::encode([0x11u8; ID_LEN]),
+                "epoch": 3,
+                "label_hex": hex::encode([0xddu8; 150]),
+            },
+            "cbor_hex": hex::encode(label_request.to_cbor().unwrap()),
         }),
         json!({
             "name": "sync error body (device-revoked)",
@@ -2201,6 +2272,40 @@ fn render_api() -> Value {
             "non_canonical",
         ),
         fail(
+            "devices_response: label over 512 bytes",
+            "devices_response",
+            cbor::encode(&RawLabelledDevices {
+                v: 1,
+                devices: vec![RawLabelledDevice {
+                    label: ByteBuf::from(vec![0xdd; 513]),
+                    device: ByteArray::new([0x11; ID_LEN]),
+                }],
+            }),
+            "too_large",
+        ),
+        fail(
+            "device_label_request: empty label",
+            "device_label_request",
+            cbor::encode(&RawDeviceLabel {
+                v: 1,
+                epoch: 3,
+                label: ByteBuf::new(),
+                device: ByteArray::new([0x11; ID_LEN]),
+            }),
+            "invalid_field",
+        ),
+        fail(
+            "device_label_request: label over 512 bytes",
+            "device_label_request",
+            cbor::encode(&RawDeviceLabel {
+                v: 1,
+                epoch: 3,
+                label: ByteBuf::from(vec![0xdd; 513]),
+                device: ByteArray::new([0x11; ID_LEN]),
+            }),
+            "too_large",
+        ),
+        fail(
             "mailbox_create_request: recovery with device field",
             "mailbox_create_request",
             cbor::encode(&RawMailboxCreate {
@@ -2326,6 +2431,7 @@ fn decode_api_message(kind: &str, bytes: &[u8]) -> Result<Vec<u8>, SyncError> {
         "upload_create_response" => Ok(UploadCreateResponse::from_cbor(bytes)?.to_cbor()),
         "mailbox_read_response" => MailboxReadResponse::from_cbor(bytes)?.to_cbor(),
         "devices_response" => DevicesResponse::from_cbor(bytes)?.to_cbor(),
+        "device_label_request" => DeviceLabelRequest::from_cbor(bytes)?.to_cbor(),
         "sync_error_body" => SyncErrorBody::from_cbor(bytes)?.to_cbor(),
         other => panic!("unknown message type: {other}"),
     }

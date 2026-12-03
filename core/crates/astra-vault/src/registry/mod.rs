@@ -121,7 +121,7 @@ pub(crate) enum EntryKind {
 }
 
 impl EntryKind {
-    const fn name(&self) -> &'static str {
+    pub(crate) const fn name(&self) -> &'static str {
         match self {
             Self::Genesis { .. } => "genesis",
             Self::AddDevice { .. } => "add-device",
