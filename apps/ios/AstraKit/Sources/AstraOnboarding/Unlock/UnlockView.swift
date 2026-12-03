@@ -214,23 +214,27 @@ package struct PasswordSheet: View {
     var intro: (String, String)?
     var button = "Unlock"
     var alternative: (String, () -> Void)?
+    var confirm = false
     var submit: ((Data) async -> String?)?
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""
+    @State private var again = ""
     @State private var error: String?
     @State private var busy = false
 
     package init(intro: (String, String)? = nil, button: String = "Unlock", error: String? = nil,
-                 alternative: (String, () -> Void)? = nil, submit: ((Data) async -> String?)? = nil) {
+                 alternative: (String, () -> Void)? = nil, confirm: Bool = false, submit: ((Data) async -> String?)? = nil) {
         self.intro = intro
         self.button = button
+        self.confirm = confirm
         self.alternative = alternative
         self.submit = submit
         _error = State(initialValue: error)
     }
 
     package var body: some View {
+        let mismatch = confirm && !again.isEmpty && again != password
         NavigationStack {
             VStack(alignment: .leading, spacing: Space.s4) {
                 if let intro {
@@ -239,6 +243,10 @@ package struct PasswordSheet: View {
                 }
                 SecureInput(label: "Master password", text: $password, invalid: error != nil)
                 if let error { InlineError(text: error) }
+                if confirm {
+                    SecureInput(label: "Type it again", text: $again, invalid: mismatch)
+                    if mismatch { InlineError(text: PasswordText.mismatch) }
+                }
                 Spacer()
                 if let alternative {
                     Button(alternative.0) {
@@ -254,6 +262,7 @@ package struct PasswordSheet: View {
                         if let submit {
                             error = await submit(typed)
                             password = ""
+                            again = ""
                             if error == nil { dismiss() }
                         } else {
                             error = await model.unlock(password: typed)
@@ -262,7 +271,7 @@ package struct PasswordSheet: View {
                     }
                 }
                 .astraButton(.primary, busy: busy)
-                .disabled(password.isEmpty)
+                .disabled(password.isEmpty || (confirm && again != password))
             }
             .padding(Space.s4)
             .background(Palette.canvas.ignoresSafeArea())
@@ -270,8 +279,14 @@ package struct PasswordSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { CloseButton() }
         }
-        .onDisappear { password = "" }
-        .onChange(of: model.scrub) { password = "" }
+        .onDisappear {
+            password = ""
+            again = ""
+        }
+        .onChange(of: model.scrub) {
+            password = ""
+            again = ""
+        }
     }
 }
 

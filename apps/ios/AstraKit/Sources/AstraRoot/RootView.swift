@@ -27,7 +27,14 @@ public struct RootView: View {
             case .unlockFailed: UnlockFailedView()
             case .keyMissing: KeyMissingView()
             case .unsupportedVault: UnsupportedVaultView()
-            case .open: MainTabs()
+            case .open:
+                MainTabs().sheet(isPresented: reentry) {
+                    PasswordSheet(
+                        intro: ("Enter your master password", model.devices.reentry ?? ""),
+                        button: "Continue",
+                        confirm: true
+                    ) { await model.devices.reenter($0) }
+                }
             }
             if scenePhase != .active {
                 PrivacyCover()
@@ -55,6 +62,13 @@ public struct RootView: View {
         .fullScreenCover(isPresented: .constant(model.devices.progress != nil)) {
             RevokeProgressView(title: model.devices.progress ?? "")
         }
+    }
+
+    private var reentry: Binding<Bool> {
+        Binding(
+            get: { model.devices.reentry != nil && model.devices.progress == nil && !model.setNewPasswordAfterRecovery },
+            set: { if !$0 { model.devices.postponeReentry() } }
+        )
     }
 }
 

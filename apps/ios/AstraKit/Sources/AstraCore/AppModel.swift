@@ -414,7 +414,11 @@ public final class AppModel: ObservableObject {
             recoveryCredential = (recoveryKey, Date().addingTimeInterval(Self.recoveryWindow), enrolled)
             setNewPasswordAfterRecovery = true
         }
-        syncAfterUnlock(key: enrolled)
+        if case .password(let typed) = credential {
+            syncAfterUnlock(key: enrolled, password: typed)
+        } else {
+            syncAfterUnlock(key: enrolled)
+        }
         return nil
     }
 
@@ -814,13 +818,14 @@ public final class AppModel: ObservableObject {
 }
 
 extension AppModel: DeviceService {
-    private func syncAfterUnlock(key: DeviceKey?) {
+    private func syncAfterUnlock(key: DeviceKey?, password: Data? = nil) {
         refreshSyncStatus()
         guard syncStatus?.registered == true, scene == .active else {
             scheduleSync()
+            devices.refreshReentry()
             return
         }
-        Task { await devices.unlocked(key: key) }
+        Task { await devices.unlocked(key: key, password: password) }
     }
 
     private func syncedServer() throws -> String {
@@ -871,14 +876,40 @@ extension AppModel: DeviceService {
         }
     }
 
-    package func continueRotation(key: DeviceKey?) async throws {
+    package func continueRotation(key: DeviceKey?, password: Data?) async throws {
         #if DEBUG
         if let demo = DemoDevices.active { return try await demo.continueRotation() }
         #endif
         try await whenSyncIdle()
         try await performSync(server: syncedServer(), reportStatus: false) { store, transport in
-            try store.continueRotation(key: key, password: nil, newPasswordProfile: nil, transport: transport)
+            try store.continueRotation(key: key, password: password, newPasswordProfile: nil, transport: transport)
         }
+    }
+
+    package func passwordNeedsReentry() -> Bool {
+        guard phase == .open else { return false }
+        #if DEBUG
+        if let demo = DemoDevices.active { return demo.reentry }
+        #endif
+        return hardwareProtected && ((try? store.masterPasswordNeedsReentry()) ?? false)
+    }
+
+    package func reenterPassword(_ password: Data) async throws {
+        #if DEBUG
+        if let demo = DemoDevices.active { return try await demo.reenter() }
+        #endif
+        try await whenSyncIdle()
+        guard phase == .open, let key = try await deviceKey(reason: "Save your master password") else { throw AstraError.Locked }
+        let session = sessionGeneration
+        let store = store
+        try await Task.detached {
+            try store.setMasterPassword(
+                credential: .device(key: key), password: password, profile: .standard,
+                mayHaveLeaked: false, recoveryKey: nil, key: key
+            )
+        }.value
+        guard phase == .open, session == sessionGeneration else { throw AstraError.Locked }
+        refreshMethods()
     }
 
     package func syncForKeyUpdate() async throws {

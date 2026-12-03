@@ -17,7 +17,11 @@ private final class FakeDeviceService: DeviceService {
     var syncError: Error?
     var prompts: [String] = []
     var revoked: [(id: String, credential: Credential, key: DeviceKey?, password: Data?)] = []
-    var continued: [DeviceKey?] = []
+    var continued: [(key: DeviceKey?, password: Data?)] = []
+    var hasPassword = true
+    var needsReentry = false
+    var reentered: [Data] = []
+    var reenterError: Error?
     var syncs = 0
     var toasts: [String] = []
 
@@ -41,13 +45,31 @@ private final class FakeDeviceService: DeviceService {
             if committedBeforeRevokeError { devices.removeAll { $0.deviceId == id } }
             throw revokeError
         }
+        dropPasswordUnless(password)
         devices.removeAll { $0.deviceId == id }
     }
 
-    func continueRotation(key: DeviceKey?) async throws {
-        continued.append(key)
+    func continueRotation(key: DeviceKey?, password: Data?) async throws {
+        continued.append((key, password))
         if let continueError { throw continueError }
+        dropPasswordUnless(password)
         status = .idle
+    }
+
+    private func dropPasswordUnless(_ password: Data?) {
+        if hasPassword && password == nil {
+            hasPassword = false
+            needsReentry = true
+        }
+    }
+
+    func passwordNeedsReentry() -> Bool { needsReentry }
+
+    func reenterPassword(_ password: Data) async throws {
+        reentered.append(password)
+        if let reenterError { throw reenterError }
+        hasPassword = true
+        needsReentry = false
     }
 
     func syncForKeyUpdate() async throws {
@@ -254,7 +276,7 @@ final class DevicesModelTests: XCTestCase {
         service.status = .unconfirmed(revokingDeviceId: "aaaaaaaabbbb")
         await model.unlocked(key: service.key)
         XCTAssertEqual(service.continued.count, 1)
-        XCTAssertNotNil(service.continued.first ?? nil)
+        XCTAssertNotNil(service.continued.first?.key)
         XCTAssertTrue(service.prompts.isEmpty)
         XCTAssertEqual(service.syncs, 0)
         XCTAssertFalse(model.interrupted)
@@ -317,9 +339,140 @@ final class DevicesModelTests: XCTestCase {
         await model.load()
         model.syncFailed(.DeviceRevoked)
         model.syncFailed(.KeyUpdateRequired)
+        service.needsReentry = true
+        model.refreshReentry()
         model.reset()
         XCTAssertEqual(model.list, .loading)
         XCTAssertFalse(model.thisDeviceRevoked)
         XCTAssertFalse(model.keysReplaced)
+        XCTAssertNil(model.reentry)
+    }
+
+    func testLabelsGiveTheNameAndPlatformAndTheIdIsOnlyAFallback() async {
+        let ms = UInt64(now.timeIntervalSince1970 * 1000)
+        service.devices = [
+            SyncedDevice(deviceId: "1111111122223333", thisDevice: true, enrolledMs: ms, lastSeenMs: ms,
+                         label: DeviceLabel(name: "Work iPhone", platform: "iPhone")),
+            SyncedDevice(deviceId: "aaaaaaaabbbb", thisDevice: false, enrolledMs: ms, lastSeenMs: ms - 600_000,
+                         label: DeviceLabel(name: "Linux laptop", platform: "Linux")),
+            SyncedDevice(deviceId: "ccccccccdddd", thisDevice: false, enrolledMs: ms, lastSeenMs: nil, label: nil),
+        ]
+        await model.load()
+        XCTAssertEqual(loaded().map(\.name), ["Work iPhone", "Linux laptop", "Device cccccccc"])
+        let laptop = device("aaaa")
+        XCTAssertEqual(laptop.platform, "Linux")
+        XCTAssertEqual(laptop.systemImage, "laptopcomputer")
+        XCTAssertEqual(laptop.detail(now: now), "Linux · Last seen 10 min ago")
+        XCTAssertEqual(laptop.spoken(now: now), "Linux laptop, Linux, last seen 10 minutes ago")
+        XCTAssertNil(device("cccc").platform)
+        XCTAssertTrue(loaded()[0].detail(now: now).hasPrefix("This device · iPhone · Added "))
+
+        let outcome = await model.revoke(laptop, with: .password(Data("pw".utf8)))
+        XCTAssertEqual(outcome, .revoked)
+        XCTAssertEqual(service.prompts, ["Revoke Linux laptop"])
+        XCTAssertEqual(service.toasts, ["Linux laptop revoked. Encryption keys updated."])
+
+        service.status = .unconfirmed(revokingDeviceId: "ccccccccdddd")
+        model.refreshRotation()
+        XCTAssertEqual(model.revokingName, "Device cccccccc")
+    }
+
+    func testThePasswordIsAskedForFirstSoRevokingKeepsThisIPhonesPassword() {
+        XCTAssertEqual(DevicesModel.revokeStep(hardware: true, password: true, recoveryKey: true), .password)
+        XCTAssertEqual(DevicesModel.revokeStep(hardware: false, password: true, recoveryKey: false), .password)
+        XCTAssertEqual(DevicesModel.revokeStep(hardware: true, password: false, recoveryKey: true), .device)
+        XCTAssertEqual(DevicesModel.revokeStep(hardware: true, password: false, recoveryKey: false), .device)
+        XCTAssertEqual(DevicesModel.revokeStep(hardware: false, password: false, recoveryKey: true), .recoveryKey)
+    }
+
+    func testAKeychainOnlyIPhoneWithNoPasswordOrRecoveryKeyCannotRevoke() {
+        XCTAssertEqual(DevicesModel.revokeStep(hardware: false, password: false, recoveryKey: false),
+                       .unavailable("Revoking a device from this iPhone needs a master password or a Recovery Key, and this vault has neither. Revoke it from another device."))
+    }
+
+    func testAPasswordRevokeKeepsThePasswordAndAsksForNothingAfterwards() async {
+        await model.load()
+        _ = await model.revoke(device("aaaa"), with: .password(Data("pw".utf8)))
+        XCTAssertTrue(service.hasPassword)
+        XCTAssertNil(model.reentry)
+    }
+
+    func testARecoveryKeyRevokeThatDropsThePasswordAsksForItAgain() async {
+        await model.load()
+        _ = await model.revoke(device("aaaa"), with: .recoveryKey(Data("key".utf8)))
+        XCTAssertEqual(model.reentry, "Your encryption keys were updated. Enter your master password to continue.")
+    }
+
+    func testUnlockingWithThePasswordPassesItToTheResumeSoNothingIsAskedAgain() async {
+        service.status = .unconfirmed(revokingDeviceId: "aaaaaaaabbbb")
+        await model.unlocked(key: nil, password: Data("pw".utf8))
+        XCTAssertEqual(service.continued.first?.password, Data("pw".utf8))
+        XCTAssertTrue(service.hasPassword)
+        XCTAssertNil(model.reentry)
+    }
+
+    func testAKeyUpdateTakenAfterAPasswordUnlockKeepsThePassword() async {
+        service.syncError = AstraError.KeyUpdateRequired
+        await model.unlocked(key: service.key, password: Data("pw".utf8))
+        XCTAssertEqual(service.continued.first?.password, Data("pw".utf8))
+        XCTAssertNil(model.reentry)
+    }
+
+    func testAKeyUpdateTakenAfterFaceIDAsksForThePasswordWithTheOtherDeviceHint() async {
+        service.syncError = AstraError.KeyUpdateRequired
+        await model.unlocked(key: service.key)
+        XCTAssertNil(service.continued.first?.password)
+        XCTAssertEqual(model.reentry, "Your encryption keys were updated on another device. Enter your master password to continue.")
+
+        let error = await model.reenter(Data("pw".utf8))
+        XCTAssertNil(error)
+        XCTAssertEqual(service.reentered, [Data("pw".utf8)])
+        XCTAssertNil(model.reentry)
+        XCTAssertTrue(service.hasPassword)
+    }
+
+    func testAResumeWithoutAPasswordAsksForItWithoutClaimingAnotherDevice() async {
+        service.status = .unconfirmed(revokingDeviceId: nil)
+        model.refreshRotation()
+        await model.resume()
+        XCTAssertEqual(model.reentry, "Your encryption keys were updated. Enter your master password to continue.")
+    }
+
+    func testAnEarlierPostponedReentryIsAskedForAgainOnTheNextUnlock() async {
+        service.needsReentry = true
+        await model.unlocked(key: service.key)
+        XCTAssertNotNil(model.reentry)
+        model.postponeReentry()
+        XCTAssertNil(model.reentry)
+        XCTAssertTrue(service.reentered.isEmpty)
+        model.reset()
+        await model.unlocked(key: service.key)
+        XCTAssertEqual(model.reentry, "Your encryption keys were updated. Enter your master password to continue.")
+    }
+
+    func testReentryErrorsKeepThePromptOrCloseItWhenCancelledOrLocked() async {
+        service.needsReentry = true
+        model.refreshReentry()
+        service.reenterError = AstraError.PasswordTooWeak
+        let weak = await model.reenter(Data("a".utf8))
+        XCTAssertEqual(weak, "Use at least 8 characters with 5 different characters.")
+        XCTAssertNotNil(model.reentry)
+
+        service.reenterError = AstraError.SyncTransport
+        let failed = await model.reenter(Data("pw".utf8))
+        XCTAssertEqual(failed, "Astra couldn’t save your master password. Try again.")
+        XCTAssertNotNil(model.reentry)
+
+        service.reenterError = DeviceKeyError.Cancelled
+        let cancelled = await model.reenter(Data("pw".utf8))
+        XCTAssertNil(cancelled)
+        XCTAssertNil(model.reentry)
+        XCTAssertTrue(service.needsReentry)
+
+        model.refreshReentry()
+        service.reenterError = AstraError.Locked
+        let locked = await model.reenter(Data("pw".utf8))
+        XCTAssertNil(locked)
+        XCTAssertNil(model.reentry)
     }
 }

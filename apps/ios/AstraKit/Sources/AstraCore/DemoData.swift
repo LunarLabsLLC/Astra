@@ -73,6 +73,7 @@ package final class DemoDevices {
 
     let scenario: String
     private(set) var rotation: RotationStatus
+    private(set) var reentry: Bool
     private var devices: [SyncedDevice]
 
     private init(scenario: String) {
@@ -90,12 +91,14 @@ package final class DemoDevices {
             SyncedDevice(deviceId: "2d8c5e1f0a4b4c7d9e3f6a1b2c5d8e0f", thisDevice: false, enrolledMs: now - 2 * day, lastSeenMs: nil, label: nil),
         ]
         rotation = scenario == "interrupted" ? .unconfirmed(revokingDeviceId: Self.laptopId) : .idle
+        reentry = scenario == "reentry"
     }
 
     func seed(_ model: DevicesModel) {
         model.refreshRotation()
         if scenario == "revoked" { model.syncFailed(.DeviceRevoked) }
-        if scenario == "keys" { model.syncFailed(.KeyUpdateRequired) }
+        if scenario == "keys" || scenario == "reentry" { model.syncFailed(.KeyUpdateRequired) }
+        if scenario == "reentry" { model.refreshReentry(received: true) }
     }
 
     func status(_ store: AstraStore) -> SyncStatus {
@@ -115,6 +118,11 @@ package final class DemoDevices {
         try await Task.sleep(for: .seconds(2))
         if scenario == "fail" { throw AstraError.SyncHttp(status: 503) }
         devices.removeAll { $0.deviceId == id }
+    }
+
+    func reenter() async throws {
+        try await Task.sleep(for: .seconds(1))
+        reentry = false
     }
 
     func continueRotation() async throws {

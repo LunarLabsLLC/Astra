@@ -293,6 +293,23 @@ final class AstraUITests: XCTestCase {
         createVault(password: Self.demoPassword, arguments: size + ["-astra-devices-demo", "keys"])
         XCTAssertTrue(app.staticTexts["A device was removed from sync"].waitForExistence(timeout: 10))
         tour.shot("55-codes-keys-replaced")
+
+        createVault(password: Self.demoPassword, arguments: size + ["-astra-devices-demo", "reentry"])
+        let hint = app.staticTexts["Your encryption keys were updated on another device. Enter your master password to continue."]
+        XCTAssertTrue(hint.waitForExistence(timeout: 10))
+        tour.shot("56-password-reentry")
+        app.secureTextFields["Master password"].tap()
+        app.secureTextFields["Master password"].typeText(Self.demoPassword)
+        let again = app.secureTextFields["Type it again"]
+        again.tap()
+        again.typeText("demo horse battery")
+        XCTAssertTrue(app.staticTexts["These don't match. Type the same password in both fields."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Continue"].isEnabled)
+        tour.shot("57-password-reentry-mismatch")
+        again.typeText(" staple")
+        XCTAssertTrue(app.buttons["Continue"].isEnabled)
+        app.buttons["Continue"].tap()
+        XCTAssertTrue(hint.waitForNonExistence(timeout: 10))
     }
 
     private func openImportReview() -> XCUIElement {

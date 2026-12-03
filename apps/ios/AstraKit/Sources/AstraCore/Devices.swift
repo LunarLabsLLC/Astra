@@ -102,6 +102,13 @@ package enum RevokeCredential: Equatable {
     case recoveryKey(Data)
 }
 
+package enum RevokeStep: Equatable {
+    case device
+    case password
+    case recoveryKey
+    case unavailable(String)
+}
+
 package enum RevokeOutcome: Equatable {
     case revoked
     case cancelled
@@ -117,8 +124,10 @@ package protocol DeviceService: AnyObject {
     func rotationStatus() -> RotationStatus?
     func deviceKey(reason: String) async throws -> DeviceKey?
     func revokeDevice(_ id: String, credential: Credential, key: DeviceKey?, password: Data?) async throws
-    func continueRotation(key: DeviceKey?) async throws
+    func continueRotation(key: DeviceKey?, password: Data?) async throws
     func syncForKeyUpdate() async throws
+    func passwordNeedsReentry() -> Bool
+    func reenterPassword(_ password: Data) async throws
     func show(_ text: String, failure: Bool)
 }
 
@@ -137,6 +146,7 @@ package final class DevicesModel: ObservableObject {
     @Published package private(set) var resumeFailed = false
     @Published package private(set) var thisDeviceRevoked = false
     @Published package var keysReplaced = false
+    @Published package private(set) var reentry: String?
 
     package weak var service: DeviceService?
     private let thisPlatform: String
@@ -167,6 +177,50 @@ package final class DevicesModel: ObservableObject {
         resumeFailed = false
         thisDeviceRevoked = false
         keysReplaced = false
+        reentry = nil
+    }
+
+    package static let noRevokeCredential = "Revoking a device from this iPhone needs a master password or a Recovery Key, and this vault has neither. Revoke it from another device."
+
+    package static func revokeStep(hardware: Bool, password: Bool, recoveryKey: Bool) -> RevokeStep {
+        if password { return .password }
+        if hardware { return .device }
+        if recoveryKey { return .recoveryKey }
+        return .unavailable(noRevokeCredential)
+    }
+
+    package func refreshReentry(received: Bool = false) {
+        guard service?.passwordNeedsReentry() == true else {
+            reentry = nil
+            return
+        }
+        reentry = received
+            ? "Your encryption keys were updated on another device. Enter your master password to continue."
+            : "Your encryption keys were updated. Enter your master password to continue."
+    }
+
+    package func postponeReentry() {
+        reentry = nil
+    }
+
+    package func reenter(_ password: Data) async -> String? {
+        guard let service, reentry != nil else { return nil }
+        do {
+            try await service.reenterPassword(password)
+        } catch AstraError.PasswordTooWeak {
+            return PasswordText.tooWeak
+        } catch AstraError.Locked {
+            reentry = nil
+            return nil
+        } catch {
+            if Self.cancelled(error) {
+                reentry = nil
+                return nil
+            }
+            return "Astra couldn’t save your master password. Try again."
+        }
+        reentry = nil
+        return nil
     }
 
     package func refreshRotation() {
@@ -222,6 +276,7 @@ package final class DevicesModel: ObservableObject {
             return await failed(error, device: device, credential: credential)
         }
         refreshRotation()
+        refreshReentry()
         service.show("\(device.name) revoked. Encryption keys updated.", failure: false)
         await load()
         return .revoked
@@ -277,25 +332,30 @@ package final class DevicesModel: ObservableObject {
     }
 
     package func resume() async {
-        await finish(key: nil, cover: true)
+        await finish(key: nil, password: nil, cover: true)
+        refreshReentry()
     }
 
-    package func unlocked(key: DeviceKey?) async {
+    package func unlocked(key: DeviceKey?, password: Data? = nil) async {
         guard let service else { return }
         refreshRotation()
         if interrupted {
-            await finish(key: key, cover: false)
+            await finish(key: key, password: password, cover: false)
+            refreshReentry()
             return
         }
         do {
             try await service.syncForKeyUpdate()
         } catch AstraError.KeyUpdateRequired {
-            await finish(key: key, cover: false)
+            await finish(key: key, password: password, cover: false)
+            refreshReentry(received: true)
+            return
         } catch {
         }
+        refreshReentry()
     }
 
-    private func finish(key: DeviceKey?, cover: Bool) async {
+    private func finish(key: DeviceKey?, password: Data?, cover: Bool) async {
         guard let service, !resuming else { return }
         let wasInterrupted = interrupted
         let name = revokingName
@@ -309,7 +369,7 @@ package final class DevicesModel: ObservableObject {
             var key = key
             if key == nil { key = try await service.deviceKey(reason: "Finish the key update") }
             if cover { progress = name.map { "Revoking \($0)" } ?? "Updating encryption keys" }
-            try await service.continueRotation(key: key)
+            try await service.continueRotation(key: key, password: password)
         } catch {
             refreshRotation()
             if let error = error as? AstraError { syncFailed(error) }

@@ -66,6 +66,8 @@ struct DeviceDetailView: View {
                 }
                 if model.devices.interrupted {
                     InfoBox(title: "Finish the key update first.")
+                } else if case .unavailable(let reason) = revokeStep {
+                    InfoBox(title: reason)
                 } else {
                     Button("Revoke device") { confirming = true }
                         .astraButton(.textDanger)
@@ -123,15 +125,20 @@ struct DeviceDetailView: View {
         }
     }
 
-    private var fallback: CredentialStep {
-        model.methods.password ? .password(nil) : .recoveryKey(nil)
+    private var revokeStep: RevokeStep {
+        revokeStep(hardware: model.hardwareProtected)
     }
 
-    private func verify() {
-        if model.hardwareProtected {
-            run(.device)
-        } else {
-            step = fallback
+    private func revokeStep(hardware: Bool) -> RevokeStep {
+        DevicesModel.revokeStep(hardware: hardware, password: model.methods.password, recoveryKey: model.methods.recoveryKey)
+    }
+
+    private func verify(hardware: Bool? = nil) {
+        switch revokeStep(hardware: hardware ?? model.hardwareProtected) {
+        case .device: run(.device)
+        case .password: step = .password(nil)
+        case .recoveryKey: step = .recoveryKey(nil)
+        case .unavailable(let reason): failure = reason
         }
     }
 
@@ -143,7 +150,7 @@ struct DeviceDetailView: View {
             case .cancelled:
                 break
             case .useFallback:
-                step = fallback
+                verify(hardware: false)
             case .wrongCredential(let text):
                 if case .password = credential { step = .password(text) } else { step = .recoveryKey(text) }
             case .failed(let text):
