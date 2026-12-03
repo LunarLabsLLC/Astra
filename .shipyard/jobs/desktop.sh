@@ -78,7 +78,8 @@ if grep -aq -e ASTRA_E2E -e e2e_report target/release/astra-desktop; then
   echo "the release binary contains the e2e feature" >&2
   exit 1
 fi
-if ! cargo build --release --locked --features e2e 2>&1 | grep -q "the e2e feature is for debug test builds only"; then
+refusal=$(cargo build --release --locked --features e2e 2>&1 || true)
+if ! grep -q "the e2e feature is for debug test builds only" <<<"$refusal"; then
   echo "a release build with the e2e feature must refuse to compile" >&2
   exit 1
 fi

@@ -18,7 +18,9 @@ cargo fmt --all --check --manifest-path fuzz/Cargo.toml
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo deny --locked check
 cargo deny --locked --features astra-ffi/bindgen --config deny-bindgen.toml check
-cargo test --workspace --locked
+useradd --create-home --uid 1001 ci 2>/dev/null || true
+chown -R ci: /w "${CARGO_HOME:-/usr/local/cargo}" "${RUSTUP_HOME:-/usr/local/rustup}"
+runuser -u ci -- env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-/usr/local/cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-/usr/local/rustup}" CARGO_TERM_COLOR=always RUSTUP_AUTO_INSTALL=0 cargo test --workspace --locked
 python3 -I ../spec/tools/check_vectors.py
 cargo test -p astra-crypto --locked --test secret_types
 cargo build --workspace --release --locked
