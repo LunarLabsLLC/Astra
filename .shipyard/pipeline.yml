@@ -66,6 +66,18 @@ jobs:
       - name: tauri desktop
         run: CONTAINER_TIMEOUT=60m .shipyard/bin/container.sh desktop RUST_IMAGE .shipyard/jobs/desktop.sh
 
+  android:
+    runner:
+      os: linux
+      labels:
+        - linux
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: fetch history
+        run: .shipyard/bin/history.sh
+      - name: core for android, unit tests and debug apk
+        run: CONTAINER_TIMEOUT=45m .shipyard/bin/container.sh android RUST_IMAGE .shipyard/jobs/android.sh
+
   ios:
     runner:
       os: darwin
