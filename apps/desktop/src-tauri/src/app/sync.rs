@@ -311,7 +311,18 @@ impl Desktop {
                     destination.clone(),
                     protection,
                 ) {
-                    Ok(()) => break,
+                    Ok(()) => {
+                        if let Some(label) = device_label() {
+                            let _ = destination.set_device_label(
+                                astra_ffi::DeviceLabel {
+                                    name: label.name,
+                                    platform: label.platform,
+                                },
+                                transport.clone(),
+                            );
+                        }
+                        break;
+                    }
                     Err(AstraError::SyncHttp { status: 404 })
                         if !received.load(Ordering::SeqCst) =>
                     {
@@ -608,6 +619,7 @@ fn run_sync(
             client
                 .accept_registration(store, &request, body(&response, &[200, 201])?)
                 .map_err(from_sync)?;
+            let _ = upload_label(store, &client, transport);
         }
         client
     } else {
@@ -641,6 +653,22 @@ fn run_sync(
         }
     }
     Err(UiError::SyncMoved)
+}
+
+fn device_label() -> Option<astra_vault::DeviceLabel> {
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").ok()?;
+    astra_vault::DeviceLabel::new(&name, "Linux").ok()
+}
+
+fn upload_label(store: &VaultStore, client: &Client, transport: &Transport<'_>) -> Outcome<()> {
+    let label = device_label().ok_or(UiError::InvalidName)?;
+    let device = store.device_id();
+    let (epoch, blob) = store.seal_device_label(device, &label)?;
+    let request = client
+        .set_device_label(&store.sync_signer()?, device, epoch, blob, stamp()?)
+        .map_err(from_sync)?;
+    transport.request((&request).into())?;
+    Ok(())
 }
 
 fn push(
