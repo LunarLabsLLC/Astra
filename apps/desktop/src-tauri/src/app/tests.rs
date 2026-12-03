@@ -1788,3 +1788,22 @@ fn an_unsynced_vault_has_no_devices_and_no_key_update_to_finish() {
     assert_eq!(view["revoked"], false);
     assert_eq!(view["keysUpdated"], false);
 }
+
+#[test]
+fn finishing_a_key_update_checks_the_password_before_any_request() {
+    let fixture = fixture(false);
+    fixture.desktop.create_vault(password()).unwrap();
+    saved_recovery_key(&fixture.desktop);
+    assert_eq!(
+        fixture
+            .desktop
+            .continue_rotation(Some(Zeroizing::new("wrong password".to_owned()))),
+        Err(UiError::WrongPassword)
+    );
+    assert_eq!(
+        fixture
+            .desktop
+            .continue_rotation(Some(Zeroizing::new(PASSWORD.to_owned()))),
+        Ok(())
+    );
+}

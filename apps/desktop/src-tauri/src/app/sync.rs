@@ -494,6 +494,11 @@ impl Desktop {
     ) -> Outcome<()> {
         let setting_up = setup.is_some();
         let start = |session: &mut Session| {
+            if let Some(password) = &password {
+                session
+                    .store
+                    .reauthenticate(Unlock::Password(password.as_bytes()))?;
+            }
             let state = session.store.sync_checkpoint()?;
             session.recovered = None;
             Ok(setting_up || state.registry_receipt().is_some())
