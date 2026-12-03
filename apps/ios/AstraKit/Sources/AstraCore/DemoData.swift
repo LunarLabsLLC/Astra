@@ -1,4 +1,5 @@
 #if DEBUG
+import AstraFFI
 import Foundation
 
 extension AppModel {
@@ -56,6 +57,78 @@ package enum DemoImport {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("proton-authenticator-demo.json")
         try JSONSerialization.data(withJSONObject: ["version": 1, "entries": entries]).write(to: url)
         return url
+    }
+}
+
+@MainActor
+package final class DemoDevices {
+    package static let active: DemoDevices? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-astra-devices-demo") else { return nil }
+        return DemoDevices(scenario: arguments.indices.contains(index + 1) ? arguments[index + 1] : "list")
+    }()
+
+    private static let thisId = "5c1e0a7d93b24f6e8a10c2d4e6f80a1b"
+    private static let laptopId = "9b3f4c2a71d84e05b6a9c3e1f2d40b7c"
+
+    let scenario: String
+    private(set) var rotation: RotationStatus
+    private(set) var reentry: Bool
+    private var devices: [SyncedDevice]
+
+    private init(scenario: String) {
+        self.scenario = scenario
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        let day: UInt64 = 86_400_000
+        let this = SyncedDevice(deviceId: Self.thisId, thisDevice: true, enrolledMs: now - 3 * day, lastSeenMs: now,
+                                label: DeviceLabel(name: "Demo iPhone", platform: "iPhone"))
+        devices = scenario == "one" ? [this] : [
+            this,
+            SyncedDevice(deviceId: Self.laptopId, thisDevice: false, enrolledMs: now - 40 * day, lastSeenMs: now - 600_000,
+                         label: DeviceLabel(name: "Linux laptop", platform: "Linux")),
+            SyncedDevice(deviceId: "e07a6d1c3b5f4a2896c1d0b7e3f5a842", thisDevice: false, enrolledMs: now - 20 * day,
+                         lastSeenMs: now - day - 3_600_000, label: DeviceLabel(name: "Demo iPad", platform: "iPad")),
+            SyncedDevice(deviceId: "2d8c5e1f0a4b4c7d9e3f6a1b2c5d8e0f", thisDevice: false, enrolledMs: now - 2 * day, lastSeenMs: nil, label: nil),
+        ]
+        rotation = scenario == "interrupted" ? .unconfirmed(revokingDeviceId: Self.laptopId) : .idle
+        reentry = scenario == "reentry"
+    }
+
+    func seed(_ model: DevicesModel) {
+        model.refreshRotation()
+        if scenario == "revoked" { model.syncFailed(.DeviceRevoked) }
+        if scenario == "keys" || scenario == "reentry" { model.syncFailed(.KeyUpdateRequired) }
+        if scenario == "reentry" { model.refreshReentry(received: true) }
+    }
+
+    func status(_ store: AstraStore) -> SyncStatus {
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        let vaults = ((try? store.vaults()) ?? []).filter(\.personal)
+        return SyncStatus(accountId: "demo", serverUrl: SyncMessages.defaultServer, registered: true,
+                          vaults: vaults.map { VaultSyncStatus(vaultId: $0.id, lastSyncedMs: now) })
+    }
+
+    func syncedDevices() async throws -> [SyncedDevice] {
+        try await Task.sleep(for: .milliseconds(scenario == "loading" ? 60_000 : 600))
+        if scenario == "error" { throw AstraError.SyncHttp(status: 503) }
+        return devices
+    }
+
+    func revoke(_ id: String) async throws {
+        try await Task.sleep(for: .seconds(2))
+        if scenario == "fail" { throw AstraError.SyncHttp(status: 503) }
+        devices.removeAll { $0.deviceId == id }
+    }
+
+    func reenter() async throws {
+        try await Task.sleep(for: .seconds(1))
+        reentry = false
+    }
+
+    func continueRotation() async throws {
+        try await Task.sleep(for: .seconds(2))
+        if case .unconfirmed(let id?) = rotation { devices.removeAll { $0.deviceId == id } }
+        rotation = .idle
     }
 }
 #endif

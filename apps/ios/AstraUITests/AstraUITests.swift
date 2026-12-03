@@ -35,13 +35,22 @@ final class AstraUITests: XCTestCase {
         field.typeText(text)
     }
 
-    private func createVault(seed: Bool = false, importDemo: Bool = false) {
+    private func createVault(seed: Bool = false, importDemo: Bool = false, password: String? = nil, arguments: [String] = []) {
         app.launchArguments = ["-astra-reset"] + (seed ? ["-astra-seed"] : [])
-            + (importDemo ? ["-astra-import-demo"] : [])
+            + (importDemo ? ["-astra-import-demo"] : []) + arguments
         app.launch()
         app.buttons["create-vault"].tap()
         app.buttons["use-biometry"].tap()
-        app.buttons["Skip"].tap()
+        if let password {
+            let field = app.secureTextFields["Master password"]
+            field.tap()
+            field.typeText(password)
+            app.secureTextFields["Type it again"].tap()
+            app.secureTextFields["Type it again"].typeText(password)
+            app.buttons["Set master password"].tap()
+        } else {
+            app.buttons["Skip"].tap()
+        }
         XCTAssertTrue(app.descendants(matching: .any)["saved-key"].firstMatch.waitForExistence(timeout: 20))
         app.descendants(matching: .any)["saved-key"].firstMatch.tap()
         app.buttons["continue"].tap()
@@ -158,6 +167,149 @@ final class AstraUITests: XCTestCase {
         address.typeText("http://sync.example.com")
         XCTAssertTrue(app.staticTexts["The server address must start with https://."].waitForExistence(timeout: 5))
         XCTAssertFalse(turnOn.isEnabled)
+    }
+
+    private static let demoPassword = "demo horse battery staple"
+    private static let laptop = "device-9b3f4c2a71d84e05b6a9c3e1f2d40b7c"
+
+    private func openDevices(_ scenario: String, arguments: [String] = []) {
+        createVault(password: Self.demoPassword, arguments: arguments + ["-astra-devices-demo", scenario])
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["settings-sync"].tap()
+    }
+
+    private func reveal(_ element: XCUIElement) {
+        XCTAssertTrue(element.waitForExistence(timeout: 10))
+        for _ in 0..<5 where !element.isHittable { app.scrollViews.firstMatch.swipeUp() }
+    }
+
+    private func element(_ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any)[identifier].firstMatch
+    }
+
+    private func confirmRevoke() {
+        app.alerts.buttons["Revoke device"].tap()
+        let field = app.secureTextFields["Master password"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(Self.demoPassword)
+        app.buttons["Continue"].tap()
+    }
+
+    private func approveFace(until element: XCUIElement) {
+        for _ in 0..<20 where !element.exists {
+            matchFace()
+            if element.waitForExistence(timeout: 1) { break }
+        }
+    }
+
+    func testRevokeADeviceFromTheList() {
+        openDevices("list")
+        let laptop = element(Self.laptop)
+        reveal(laptop)
+        XCTAssertTrue(app.staticTexts["Last seen times come from sync.scala.gg and are approximate."].exists)
+        XCTAssertTrue(laptop.label.hasPrefix("Linux laptop, Linux, last seen 10 minutes ago"))
+        XCTAssertFalse(element("device-5c1e0a7d93b24f6e8a10c2d4e6f80a1b").exists)
+        laptop.tap()
+        app.buttons["revoke-device"].tap()
+        XCTAssertTrue(app.alerts["Revoke Linux laptop?"].waitForExistence(timeout: 5))
+        confirmRevoke()
+        let progress = app.staticTexts["Revoking Linux laptop"]
+        approveFace(until: progress)
+        XCTAssertTrue(progress.exists)
+        XCTAssertTrue(app.staticTexts["Linux laptop revoked. Encryption keys updated."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Sync"].waitForExistence(timeout: 5))
+        XCTAssertTrue(element(Self.laptop).waitForNonExistence(timeout: 5))
+    }
+
+    func testDevicesScreenshotTour() {
+        let tour = Tour(app: app, scheme: ProcessInfo.processInfo.environment["ASTRA_APPEARANCE"] ?? "light")
+        let size = ProcessInfo.processInfo.environment["ASTRA_CONTENT_SIZE"].flatMap { $0.isEmpty ? nil : $0 }.map { ["-UIPreferredContentSizeCategoryName", $0] } ?? []
+        let launch: (String) -> Void = { self.openDevices($0, arguments: size) }
+
+        launch("loading")
+        reveal(app.staticTexts["Loading devices…"])
+        tour.shot("40-devices-loading")
+
+        launch("error")
+        reveal(element("devices-retry"))
+        tour.shot("41-devices-error")
+
+        launch("one")
+        reveal(app.staticTexts["Only this iPhone uses this account. Pair another device to sync your codes to it."])
+        tour.shot("42-devices-one")
+
+        launch("list")
+        let laptop = element(Self.laptop)
+        reveal(laptop)
+        tour.shot("43-devices-list")
+        for _ in 0..<3 { app.scrollViews.firstMatch.swipeUp() }
+        tour.shot("43-devices-list-end")
+        for _ in 0..<3 where !laptop.isHittable { app.scrollViews.firstMatch.swipeDown() }
+        laptop.tap()
+        XCTAssertTrue(app.buttons["revoke-device"].waitForExistence(timeout: 5))
+        tour.shot("44-device-details")
+        app.buttons["revoke-device"].tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
+        tour.shot("45-revoke-confirm")
+        app.alerts.buttons["Revoke device"].tap()
+        XCTAssertTrue(app.secureTextFields["Master password"].waitForExistence(timeout: 5))
+        tour.shot("46-revoke-password")
+        app.secureTextFields["Master password"].tap()
+        app.secureTextFields["Master password"].typeText(Self.demoPassword)
+        app.buttons["Continue"].tap()
+        let progress = app.staticTexts["Revoking Linux laptop"]
+        approveFace(until: progress)
+        tour.shot("47-revoke-progress")
+        XCTAssertTrue(app.staticTexts["Linux laptop revoked. Encryption keys updated."].waitForExistence(timeout: 10))
+        tour.shot("48-revoke-success")
+
+        launch("fail")
+        reveal(element(Self.laptop))
+        element(Self.laptop).tap()
+        app.buttons["revoke-device"].tap()
+        confirmRevoke()
+        let failure = app.alerts["Couldn’t revoke Linux laptop"]
+        approveFace(until: failure)
+        XCTAssertTrue(failure.waitForExistence(timeout: 10))
+        tour.shot("49-revoke-failed")
+
+        launch("interrupted")
+        XCTAssertTrue(app.buttons["resume-key-update"].waitForExistence(timeout: 10))
+        tour.shot("50-sync-interrupted")
+        reveal(element(Self.laptop))
+        element(Self.laptop).tap()
+        XCTAssertTrue(app.staticTexts["Finish the key update first."].waitForExistence(timeout: 5))
+        tour.shot("51-details-interrupted")
+        app.tabBars.buttons["Codes"].tap()
+        tour.shot("52-codes-interrupted")
+
+        launch("revoked")
+        XCTAssertTrue(app.staticTexts["This device was removed from sync"].waitForExistence(timeout: 10))
+        tour.shot("53-sync-revoked")
+        app.tabBars.buttons["Codes"].tap()
+        tour.shot("54-codes-revoked")
+
+        createVault(password: Self.demoPassword, arguments: size + ["-astra-devices-demo", "keys"])
+        XCTAssertTrue(app.staticTexts["A device was removed from sync"].waitForExistence(timeout: 10))
+        tour.shot("55-codes-keys-replaced")
+
+        createVault(password: Self.demoPassword, arguments: size + ["-astra-devices-demo", "reentry"])
+        let hint = app.staticTexts["Your encryption keys were updated on another device. Enter your master password to continue."]
+        XCTAssertTrue(hint.waitForExistence(timeout: 10))
+        tour.shot("56-password-reentry")
+        app.secureTextFields["Master password"].tap()
+        app.secureTextFields["Master password"].typeText(Self.demoPassword)
+        let again = app.secureTextFields["Type it again"]
+        again.tap()
+        again.typeText("demo horse battery")
+        XCTAssertTrue(app.staticTexts["These don't match. Type the same password in both fields."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Continue"].isEnabled)
+        tour.shot("57-password-reentry-mismatch")
+        again.typeText(" staple")
+        XCTAssertTrue(app.buttons["Continue"].isEnabled)
+        app.buttons["Continue"].tap()
+        XCTAssertTrue(hint.waitForNonExistence(timeout: 10))
     }
 
     private func openImportReview() -> XCUIElement {

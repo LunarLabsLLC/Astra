@@ -36,6 +36,10 @@ package struct SyncView: View {
             VStack(alignment: .leading, spacing: Space.s4) {
                 if model.syncStopped {
                     SyncSecurityBanner()
+                } else if registered && model.devices.thisDeviceRevoked {
+                    RevokedDeviceBanner()
+                } else if registered && model.devices.interrupted {
+                    KeyUpdateBanner()
                 }
                 if model.syncUploadLimited && !model.syncStopped {
                     InfoBox(
@@ -61,6 +65,11 @@ package struct SyncView: View {
         .onDisappear { invite = "" }
         .onChange(of: model.scrub) { _, _ in invite = "" }
         .task(id: registered) { await model.refreshScalaCloudLink() }
+        .task(id: registered) {
+            guard registered, !model.syncStopped, !model.devices.thisDeviceRevoked else { return }
+            model.devices.refreshRotation()
+            await model.devices.load()
+        }
         .onChange(of: address) { _, _ in
             inviteRequired = false
             setupError = nil
@@ -180,27 +189,30 @@ package struct SyncView: View {
 
     private var status: some View {
         let canPair = !(model.syncOffline || model.syncStopped || model.syncBusy || !model.syncReady || !model.methods.deviceKey || !hasVerifiedVaults)
+        let revoked = model.devices.thisDeviceRevoked
         return Group {
-            Card {
-                if !model.syncStopped {
-                    ListRow(systemImage: model.syncOffline ? "icloud.slash" : "arrow.triangle.2.circlepath",
-                            title: model.syncSummary, detail: (model.syncUploadLimited ? nil : model.syncError) ?? (model.syncOffline ? "Your codes still work offline." : nil),
-                            chevron: false, verticalPadding: Space.s3)
+            if !revoked {
+                Card {
+                    if !model.syncStopped {
+                        ListRow(systemImage: model.syncOffline ? "icloud.slash" : "arrow.triangle.2.circlepath",
+                                title: model.syncSummary, detail: (model.syncUploadLimited ? nil : model.syncError) ?? (model.syncOffline ? "Your codes still work offline." : nil),
+                                chevron: false, verticalPadding: Space.s3)
+                    }
+                    if !model.syncReady && !model.syncBusy && !model.syncStopped {
+                        InlineError(text: "Sync is unavailable for this vault in its current state.")
+                            .padding(.horizontal, Space.s4)
+                            .padding(.bottom, Space.s3)
+                    }
+                    if !model.syncStopped {
+                        RowDivider()
+                    }
+                    Button(model.syncError == nil ? "Sync now" : "Try again") {
+                        Task { try? await model.syncNow(server: server) }
+                    }
+                    .astraButton(.secondary, busy: model.syncBusy)
+                    .disabled(model.syncBusy || model.syncOffline || model.syncStopped || !model.syncReady)
+                    .padding(Space.s4)
                 }
-                if !model.syncReady && !model.syncBusy && !model.syncStopped {
-                    InlineError(text: "Sync is unavailable for this vault in its current state.")
-                        .padding(.horizontal, Space.s4)
-                        .padding(.bottom, Space.s3)
-                }
-                if !model.syncStopped {
-                    RowDivider()
-                }
-                Button(model.syncError == nil ? "Sync now" : "Try again") {
-                    Task { try? await model.syncNow(server: server) }
-                }
-                .astraButton(.secondary, busy: model.syncBusy)
-                .disabled(model.syncBusy || model.syncOffline || model.syncStopped || !model.syncReady)
-                .padding(Space.s4)
             }
             SectionLabel(text: "Vaults")
             Card {
@@ -239,21 +251,29 @@ package struct SyncView: View {
                 }
                 if let cloudError { InlineError(text: cloudError) }
             }
-            SectionLabel(text: "Other devices")
-            Card {
-                Button { pairing = true } label: {
-                    ListRow(
-                        systemImage: "qrcode.viewfinder",
-                        title: "Pair a new device",
-                        detail: pairingHelp,
-                        tint: canPair ? Palette.textPrimary : Palette.textDisabled,
-                        chevron: canPair,
-                        verticalPadding: Space.s3
-                    )
+            if !revoked && !model.syncStopped {
+                SectionLabel(text: "Devices")
+                Card {
+                    deviceRows
+                    Button { pairing = true } label: {
+                        ListRow(
+                            systemImage: "qrcode.viewfinder",
+                            title: "Pair a new device",
+                            detail: pairingHelp,
+                            tint: canPair ? Palette.textPrimary : Palette.textDisabled,
+                            chevron: canPair,
+                            verticalPadding: Space.s3
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canPair)
+                    .accessibilityIdentifier("pair-device")
                 }
-                .buttonStyle(.plain)
-                .disabled(!canPair)
-                .accessibilityIdentifier("pair-device")
+                if let footnote = devicesFootnote {
+                    Text(footnote)
+                        .textStyle(.captionRegular)
+                        .foregroundStyle(Palette.textSecondary)
+                }
             }
             Card {
                 SyncDisclosureHeader(
@@ -273,6 +293,44 @@ package struct SyncView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var deviceRows: some View {
+        switch model.devices.list {
+        case .loading:
+            HStack(spacing: Space.s3) {
+                ProgressView().frame(width: Size.iconLg)
+                Text("Loading devices…").textStyle(.body).foregroundStyle(Palette.textSecondary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Space.s4)
+            .frame(minHeight: Size.setting)
+            .accessibilityElement(children: .combine)
+            RowDivider()
+        case .failed:
+            VStack(alignment: .leading, spacing: Space.s2) {
+                InlineError(text: "Astra couldn’t load your devices. Check your connection and try again.")
+                Button("Try again") { Task { await model.devices.load() } }
+                    .astraButton(.text, compact: true)
+                    .accessibilityIdentifier("devices-retry")
+            }
+            .padding(Space.s4)
+            RowDivider()
+        case .loaded(let devices):
+            ForEach(devices) { device in
+                DeviceRow(device: device)
+                RowDivider()
+            }
+        }
+    }
+
+    private var devicesFootnote: String? {
+        guard case .loaded(let devices) = model.devices.list else { return nil }
+        if devices.allSatisfy(\.thisDevice) {
+            return "Only this iPhone uses this account. Pair another device to sync your codes to it."
+        }
+        return "Last seen times come from \(SyncMessages.host(server)) and are approximate."
     }
 
     private var pairingHelp: String {

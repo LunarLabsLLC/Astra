@@ -27,6 +27,10 @@ package struct CodesView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if model.syncStopped {
                         SyncSecurityBanner().padding(.bottom, Space.s3)
+                    } else if model.syncStatus?.registered == true, model.devices.thisDeviceRevoked {
+                        RevokedDeviceBanner { showingSync = true }.padding(.bottom, Space.s3)
+                    } else if model.syncStatus?.registered == true, model.devices.interrupted {
+                        KeyUpdateBanner().padding(.bottom, Space.s3)
                     } else if model.syncStatus?.registered == true, model.syncError != nil, !model.syncOffline {
                         VStack(alignment: .leading, spacing: Space.s2) {
                             InfoBox(systemImage: "exclamationmark.triangle", title: "Couldn’t sync",
@@ -34,6 +38,8 @@ package struct CodesView: View {
                             Button("Open Sync") { showingSync = true }.astraButton(.secondary)
                         }
                         .padding(.bottom, Space.s3)
+                    } else if model.devices.keysReplaced {
+                        KeysReplacedNotice().padding(.bottom, Space.s3)
                     } else if let notice = model.notice {
                         InfoBox(systemImage: "faceid", title: notice.title, text: notice.body)
                             .padding(.bottom, Space.s3)

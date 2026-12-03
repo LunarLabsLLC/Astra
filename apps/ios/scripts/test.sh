@@ -32,7 +32,8 @@ run -resultBundlePath "$build/tests.xcresult" \
   -only-testing:AstraUITests/AstraUITests/testCreateAddCopyLockAndUnlock \
   -only-testing:AstraUITests/AstraUITests/testSyncSetupRequiresInviteAndHTTPS \
   -only-testing:AstraUITests/AstraUITests/testImportShowsProgressThenImported \
-  -only-testing:AstraUITests/AstraUITests/testLeavingReviewAndLockingDuringImportClearsTheFlow
+  -only-testing:AstraUITests/AstraUITests/testLeavingReviewAndLockingDuringImportClearsTheFlow \
+  -only-testing:AstraUITests/AstraUITests/testRevokeADeviceFromTheList
 
 if [ "${1:-}" = "--screenshots" ]; then
   for appearance in light dark; do
@@ -41,7 +42,8 @@ if [ "${1:-}" = "--screenshots" ]; then
     mkdir -p "$build/screenshots/$appearance"
     TEST_RUNNER_ASTRA_APPEARANCE="$appearance" run -resultBundlePath "$build/tour-$appearance.xcresult" \
       -only-testing:AstraUITests/AstraUITests/testScreenshotTour \
-      -only-testing:AstraUITests/AstraUITests/testImportShowsProgressThenImported
+      -only-testing:AstraUITests/AstraUITests/testImportShowsProgressThenImported \
+      -only-testing:AstraUITests/AstraUITests/testDevicesScreenshotTour
     xcrun xcresulttool export attachments --path "$build/tour-$appearance.xcresult" \
       --output-path "$build/screenshots/$appearance"
   done
