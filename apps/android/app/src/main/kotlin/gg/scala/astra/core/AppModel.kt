@@ -101,6 +101,7 @@ class AppModel(
     @Volatile
     var promptOpen = false
     private var foreground = true
+    private var backgroundedAt = 0L
     private var session = 0
     private var lastActivity = clock()
     private var vaultCreated = false
@@ -397,19 +398,23 @@ class AppModel(
             clearSession()
             phase = Phase.LOCKED
         }
-        if ((open || (phase == Phase.CREATING && vaultCreated)) && !promptOpen && clock() - lastActivity >= IDLE_LOCK_MS) {
+        val unlocked = open || (phase == Phase.CREATING && vaultCreated)
+        val idle = !promptOpen && clock() - lastActivity >= IDLE_LOCK_MS
+        val away = !foreground && clock() - backgroundedAt >= IDLE_LOCK_MS
+        if (unlocked && (idle || away)) {
             lock()
         }
     }
 
     fun backgrounded() {
         foreground = false
+        backgroundedAt = clock()
         if (!promptOpen) lock()
     }
 
     fun foregrounded() {
-        foreground = true
         tick()
+        foreground = true
         if (syncQueued) scheduleSync()
     }
 

@@ -61,7 +61,7 @@ jobs:
               apps/desktop/*) desktop=true ;;
               apps/android/*) android=true ;;
               core/*) verify=true; desktop=true; android=true ;;
-              *) verify=true; desktop=true ;;
+              *) verify=true; desktop=true; android=true ;;
             esac
           done <<< "$files"
           echo "verify=$verify" | tee -a "$GITHUB_OUTPUT"

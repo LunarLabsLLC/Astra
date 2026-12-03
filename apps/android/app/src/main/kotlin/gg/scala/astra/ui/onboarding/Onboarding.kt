@@ -40,7 +40,6 @@ import gg.scala.astra.core.keys.UnlockMethod
 import gg.scala.astra.ffi.DeviceKeyException
 import gg.scala.astra.ffi.PasswordStrength
 import gg.scala.astra.ffi.passwordStrength
-import gg.scala.astra.ui.SecureWindow
 import gg.scala.astra.ui.components.AstraButton
 import gg.scala.astra.ui.components.Banner
 import gg.scala.astra.ui.components.Body
@@ -182,7 +181,6 @@ fun RecoveryKeyStep(model: AppModel, step: String?, done: () -> Unit) {
     val key = remember { model.pendingRecoveryKey() }
     var saved by remember { mutableStateOf(false) }
     var confirmSkip by remember { mutableStateOf(false) }
-    SecureWindow()
 
     fun finish(kept: Boolean) {
         if (model.finishRecoveryKey(kept)) done()

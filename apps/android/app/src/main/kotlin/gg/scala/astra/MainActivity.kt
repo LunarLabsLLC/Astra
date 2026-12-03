@@ -48,11 +48,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            setRecentsScreenshotEnabled(false)
-        } else {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         (model.keys as KeystoreDeviceKeys).activity = this
         enableEdgeToEdge()
         setContent { AstraTheme { Root(model) } }
@@ -101,8 +97,7 @@ class ClipboardCopier(private val clipboard: ClipboardManager?) : Copier {
         clipboard.setPrimaryClip(clip)
         handler.removeCallbacksAndMessages(null)
         handler.postDelayed({
-            val label = runCatching { clipboard.primaryClipDescription?.label }.getOrNull()
-            if (label == "Astra code") runCatching { clipboard.clearPrimaryClip() }
+            runCatching { clipboard.clearPrimaryClip() }
         }, Messages.CLIPBOARD_SECONDS * 1000L)
     }
 }
