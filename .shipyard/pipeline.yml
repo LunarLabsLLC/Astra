@@ -9,6 +9,8 @@ on:
 
 jobs:
   conventional-commits:
+    secrets:
+      - ASTRA_CI_GITHUB_TOKEN
     runner:
       os: linux
       labels:
@@ -21,6 +23,8 @@ jobs:
         run: CONTAINER_ENV=ASTRA_CI_GITHUB_TOKEN CONTAINER_TIMEOUT=5m .shipyard/bin/container.sh always NODE_IMAGE .shipyard/jobs/commits.sh
 
   secrets:
+    secrets:
+      - ASTRA_CI_GITHUB_TOKEN
     runner:
       os: linux
       labels:
@@ -43,6 +47,8 @@ jobs:
         run: CONTAINER_TIMEOUT=15m .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/scan.sh
 
   verify:
+    secrets:
+      - ASTRA_CI_GITHUB_TOKEN
     runner:
       os: linux
       labels:
@@ -55,6 +61,8 @@ jobs:
         run: CONTAINER_TIMEOUT=45m .shipyard/bin/container.sh verify RUST_IMAGE .shipyard/jobs/verify.sh
 
   desktop:
+    secrets:
+      - ASTRA_CI_GITHUB_TOKEN
     runner:
       os: linux
       labels:
@@ -67,6 +75,8 @@ jobs:
         run: CONTAINER_TIMEOUT=60m .shipyard/bin/container.sh desktop RUST_IMAGE .shipyard/jobs/desktop.sh
 
   android:
+    secrets:
+      - ASTRA_CI_GITHUB_TOKEN
     runner:
       os: linux
       labels:
@@ -79,6 +89,8 @@ jobs:
         run: CONTAINER_TIMEOUT=45m .shipyard/bin/container.sh android RUST_IMAGE .shipyard/jobs/android.sh
 
   ios:
+    secrets:
+      - ASTRA_CI_GITHUB_TOKEN
     runner:
       os: darwin
       labels:
