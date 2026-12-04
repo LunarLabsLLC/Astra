@@ -3,10 +3,14 @@ use astra_sync::{
     AccountCreateRequest, AccountCreateResponse, AccountLinkOutcome, AccountLinkRequest,
     AccountLinkResponse, AccountLinkStatusResponse, Client, CommitWriteRequest,
     CommitWriteResponse, CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod,
-    PushOutcome, ReceiptVault, RegistryResponse, RequestProof, RequestStamp, ServerReceipt,
-    SyncError, SyncErrorBody, VaultHead, WireRecordState,
+    PushOutcome, ReceiptVault, RegistryAppendResponse, RegistryResponse, RequestProof,
+    RequestStamp, ServerReceipt, SnapshotPageResponse, SyncError, SyncErrorBody, VaultHead,
+    WireRecordState,
 };
-use astra_vault::{Protection, Unlock, VaultError, VaultId, VaultStore};
+use astra_vault::{
+    Protection, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError, VaultId,
+    VaultStore,
+};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -1217,4 +1221,153 @@ fn paged_history_is_verified_page_by_page() {
     };
     pull.accept_vault(&history, &genuine.to_cbor().unwrap())
         .unwrap();
+}
+
+const PASSWORD: &[u8] = b"correct horse battery";
+
+fn push_vault(store: &mut VaultStore, client: &mut Client, server: &mut Server, vault: VaultId) {
+    let push = client
+        .push_vault(
+            &store.sync_signer().unwrap(),
+            &store.sync_state().unwrap(),
+            vault,
+            server.stamp(),
+        )
+        .unwrap();
+    let (seq, hash, counter) = store.sync_state().unwrap().vault_head(vault).unwrap();
+    let response = CommitWriteResponse {
+        receipt: server
+            .receipt(
+                client,
+                client.state().registry_head(),
+                vec![ReceiptVault {
+                    vault,
+                    seq,
+                    hash,
+                    counter,
+                }],
+            )
+            .to_cbor(),
+    };
+    assert_eq!(
+        client.accept_push(store, push, 201, &response.to_cbor().unwrap()),
+        Ok(PushOutcome::Accepted)
+    );
+}
+
+fn rotate_keys(store: &mut VaultStore, client: &Client, server: &mut Server, vault: VaultId) {
+    let outgoing = store
+        .rotate_keys_synced(Rotation {
+            recovery: RotationRecovery::None,
+            device_key: None,
+            password: Some(RotationPassword::Current(PASSWORD)),
+        })
+        .unwrap();
+    let request = client
+        .append_rotation(&store.sync_signer().unwrap(), &outgoing, server.stamp())
+        .unwrap();
+    let response = RegistryAppendResponse {
+        receipt: server
+            .receipt(client, outgoing.head, vec![head(client, vault)])
+            .to_cbor(),
+    };
+    let receipt = client
+        .accept_rotation_append(&request, &response.to_cbor().unwrap())
+        .unwrap();
+    store
+        .install_outgoing(None, Some(RotationPassword::Current(PASSWORD)), &receipt)
+        .unwrap();
+}
+
+fn pull_rekey(with_tombstone: bool, paged: bool) -> Result<(), SyncError> {
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    store.create_folder(vault, "Kept", None).unwrap();
+    push_vault(&mut store, &mut client, &mut server, vault);
+    if with_tombstone {
+        let (_, live) = client.state().vault_snapshot(vault).unwrap();
+        store.delete_folder(vault, live[0].item).unwrap();
+        push_vault(&mut store, &mut client, &mut server, vault);
+    }
+    rotate_keys(&mut store, &client, &mut server, vault);
+    drop(client);
+    let mut client = Client::open(&store).unwrap();
+    let local = store.sync_state().unwrap();
+    assert!(local.is_rekey_head(vault));
+    let (commit, records) = local.vault_snapshot(vault).unwrap();
+    let (seq, hash, counter) = local.vault_head(vault).unwrap();
+    let target = ReceiptVault {
+        vault,
+        seq,
+        hash,
+        counter,
+    };
+    let registry = local.registry_head();
+    assert_eq!(client.state().registry_head(), registry);
+    assert_eq!(client.state().vault_head(vault).unwrap().0 + 1, seq);
+    let signer = store.sync_signer().unwrap();
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let heads = server.heads(&client, registry, vec![target.clone()]);
+    let mut pull = client.begin_pull(&store, &request, &heads)?;
+    let read = pull.vault(&signer, vault, server.stamp())?.unwrap();
+    if !paged {
+        let response = CommitsReadResponse {
+            commits: vec![commit],
+            records,
+            receipt: None,
+        }
+        .to_cbor()
+        .unwrap();
+        pull.accept_vault(&read, &response)?;
+        return pull.finish(&mut store);
+    }
+    assert!(pull.page_vault(&read)?);
+    let history = pull.vault(&signer, vault, server.stamp())?.unwrap();
+    assert!(history.url().contains("?history="));
+    let response = CommitsReadResponse {
+        commits: vec![commit.clone()],
+        records: Vec::new(),
+        receipt: None,
+    }
+    .to_cbor()
+    .unwrap();
+    pull.accept_vault(&history, &response)?;
+    let stamp = server.stamp();
+    let snapshot = pull.vault(&signer, vault, stamp)?.unwrap();
+    assert!(snapshot.url().ends_with("/snapshot"));
+    let response = SnapshotPageResponse {
+        commit,
+        records,
+        next_page: None,
+        receipt: ServerReceipt::sign(
+            &server.key,
+            SERVER,
+            local.account(),
+            local.device(),
+            stamp.jti,
+            200_000,
+            registry,
+            vec![target],
+        )
+        .unwrap()
+        .to_cbor(),
+    }
+    .to_cbor()
+    .unwrap();
+    pull.accept_vault(&snapshot, &response)?;
+    pull.finish(&mut store)
+}
+
+#[test]
+fn an_inline_pull_of_a_rekey_with_a_tombstone_is_accepted() {
+    assert_eq!(pull_rekey(true, false), Ok(()));
+}
+
+#[test]
+fn a_paged_pull_of_a_rekey_without_tombstones_is_accepted() {
+    assert_eq!(pull_rekey(false, true), Ok(()));
+}
+
+#[test]
+fn a_paged_pull_of_a_rekey_with_a_tombstone_is_accepted() {
+    assert_eq!(pull_rekey(true, true), Ok(()));
 }
