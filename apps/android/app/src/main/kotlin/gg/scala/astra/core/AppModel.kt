@@ -32,6 +32,7 @@ import gg.scala.astra.ffi.PasswordProfile
 import gg.scala.astra.ffi.ProtectionLevel
 import gg.scala.astra.ffi.RotationStatus
 import gg.scala.astra.ffi.SyncStatus
+import gg.scala.astra.ffi.SyncTransport
 import gg.scala.astra.ffi.SyncedDevice
 import gg.scala.astra.ffi.UnlockMethods
 import java.io.File
@@ -76,6 +77,7 @@ class AppModel(
     private val deviceName: String,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val transportFactory: (String) -> SyncTransport = ::HttpSyncTransport,
 ) : ViewModel() {
     var phase by mutableStateOf(if (store.exists()) Phase.LOCKED else Phase.WELCOME)
         private set
@@ -704,6 +706,33 @@ class AppModel(
         }
     }
 
+    fun copySyncAccountId() {
+        val id = syncStatus?.accountId ?: return
+        copier.copy(id)
+        show("Account ID copied.")
+    }
+
+    suspend fun deleteSyncAccount(): String? {
+        val server = syncStatus?.serverUrl
+        if (phase != Phase.OPEN || syncStatus?.registered != true || server == null) {
+            return "Sync isn’t set up on this phone."
+        }
+        return try {
+            performSync(server, reportStatus = false, allowWhenStopped = true) { store, transport ->
+                store.deleteSyncAccount(transport)
+            }
+            syncError = null
+            syncStopped = false
+            devices = null
+            refreshMethods()
+            refreshSyncStatus()
+            show("Sync account deleted.")
+            null
+        } catch (error: AstraException) {
+            SyncText.deleteFailure(error, server)
+        }
+    }
+
     private fun syncedServer(): String {
         val status = syncStatus
         val server = status?.serverUrl
@@ -737,16 +766,17 @@ class AppModel(
     private suspend fun <T> performSync(
         server: String,
         reportStatus: Boolean = true,
-        operation: (AstraStore, HttpSyncTransport) -> T,
+        allowWhenStopped: Boolean = false,
+        operation: (AstraStore, SyncTransport) -> T,
     ): T {
         if (phase != Phase.OPEN) throw AstraException.Locked()
         if (syncBusy) throw AstraException.Busy()
-        if (syncStopped) throw AstraException.NotAllowed()
+        if (syncStopped && !allowWhenStopped) throw AstraException.NotAllowed()
         val started = session
         syncBusy = true
         if (reportStatus) syncError = null
         try {
-            val result = withContext(io) { operation(store, HttpSyncTransport(server)) }
+            val result = withContext(io) { operation(store, transportFactory(server)) }
             if (phase != Phase.OPEN || started != session) throw AstraException.Locked()
             return result
         } catch (error: AstraException) {

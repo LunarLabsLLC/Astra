@@ -173,6 +173,7 @@ impl Cloud {
                     receipt_key: self.key.verifying_key(),
                     limits: ServerLimits::default(),
                     pairing_commit_reveal: true,
+                    account_delete: true,
                 }
                 .to_cbor()
                 .unwrap(),

@@ -31,6 +31,12 @@ object SyncText {
         else -> "Astra couldn’t complete the sync request."
     }
 
+    fun deleteFailure(error: AstraException, server: String): String = when (error) {
+        is AstraException.Unsupported -> "This server doesn’t support deleting sync accounts."
+        is AstraException.DeviceRevoked -> "This phone was revoked. Delete the sync account from another device."
+        else -> failure(error, server)
+    }
+
     fun host(server: String): String = runCatching { URI(server).host }.getOrNull() ?: server
 
     fun receipt(milliseconds: ULong?): String {

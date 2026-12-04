@@ -208,4 +208,18 @@ class AppModelTest {
         assertEquals(1u, summary.added)
         assertEquals(2, model.entries.size)
     }
+
+    @Test
+    fun copiesSyncAccountIdAndRefusesDeleteWhenUnsynced() = runTest(dispatcher) {
+        val model = created()
+        model.addGithub()
+        val status = model.syncStatus!!
+        assertEquals(32, status.accountId.length)
+        assertTrue(status.accountId.all { it in '0'..'9' || it in 'a'..'f' })
+        model.copySyncAccountId()
+        assertEquals(listOf(status.accountId), copied)
+        assertEquals("Account ID copied.", model.toast?.text)
+        assertEquals("Sync isn’t set up on this phone.", model.deleteSyncAccount())
+        assertEquals(1, model.entries.size)
+    }
 }

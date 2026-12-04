@@ -361,6 +361,10 @@ impl SyncSigner<'_> {
         Ok(commits)
     }
 
+    pub fn verifying_key(&self) -> VerifyingKey {
+        self.key.verifying_key()
+    }
+
     pub fn sign_proof(
         &self,
         server: &str,
@@ -1267,6 +1271,177 @@ impl VaultStore {
         keys: &EpochKeys<'_>,
     ) -> Result<(), VaultError> {
         self.persist_sync_with(state, receipt_bytes, SyncScope::Pull, Some(keys))
+    }
+
+    pub fn return_to_local_only(&mut self) -> Result<(), VaultError> {
+        const CHUNK_SIZE: usize = 500;
+        if let Some(error) = self.read_only {
+            return Err(error);
+        }
+        if self.registry.active(self.device) != Some(self.signer.verifying_key()) {
+            return Err(VaultError::UnknownSigner);
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        if db::slot(&tx, ACCOUNT_SLOT)? != self.account_slot {
+            return Err(VaultError::Stale);
+        }
+        check_outbox_index(&tx, &self.account.slots, self.legacy_outbox.as_ref())?;
+        if db::slot(&tx, DEVICE_SLOT)?.is_none() && db::slot(&tx, PASSWORD_SLOT)?.is_none() {
+            return Err(VaultError::NotEnrolled);
+        }
+        let new_account = AccountId(crate::envelope::random_id()?);
+        let keyring = Keyring::generate(None)?;
+        let personal = self.registry.personal();
+        let encryption = SealingKey::from_seed(&self.encryption)?.public_key();
+        let (mut registry, mut entries) = new_registry(
+            new_account,
+            &self.user_key,
+            &keyring,
+            (self.device, &self.signer),
+            encryption,
+            personal,
+            None,
+        )?;
+        for (&vault_id, state) in &self.vaults {
+            if vault_id != personal {
+                entries.push(registry.append(
+                    EntryKind::VaultAdd {
+                        vault: vault_id,
+                        kind: state.vault.kind(),
+                    },
+                    Signer::Device(self.device),
+                    &[&self.signer],
+                )?);
+            }
+        }
+        let mut vault_leaves = BTreeMap::new();
+        for &vault_id in self.vaults.keys() {
+            vault_leaves.insert(vault_id, db::record_leaves(&tx, vault_id)?);
+        }
+        db::clear_for_local_reset(&tx)?;
+        for (seq, entry) in (0u64..).zip(&entries) {
+            db::put_registry(&tx, seq, entry)?;
+        }
+        let mut new_heads = BTreeMap::new();
+        let mut vault_pins = BTreeMap::new();
+        for (&vault_id, state) in &self.vaults {
+            let leaves = vault_leaves.remove(&vault_id).unwrap_or_default();
+            let wrapped_vault_key = WrappedKey::wrap(
+                &self.user_key.derive(Purpose::KeyWrap),
+                &WrapContext::VaultKey { vault: vault_id },
+                &state.key,
+            )?;
+            let min_suite = state.head.header().min_suite.max(Suite::One.id());
+            let chunks: Vec<&[(ItemId, u64, Hash, Hash)]> = if leaves.is_empty() {
+                vec![&[][..]]
+            } else {
+                leaves.chunks(CHUNK_SIZE).collect()
+            };
+            let mut accumulated = Vec::with_capacity(leaves.len());
+            let mut previous: Option<Commit> = None;
+            for chunk in chunks {
+                let mut header = CommitHeader::after(
+                    previous.as_ref(),
+                    vault_id,
+                    state.vault.kind(),
+                    self.device,
+                )?;
+                header.registry = registry.head();
+                header.epoch = registry.epoch();
+                header.min_suite = min_suite;
+                header.argon2 = self.argon2;
+                if previous.is_none() {
+                    header.vault_key = Some(wrapped_vault_key);
+                }
+                header.hlc = self.next_hlc()?;
+                let mut changes = Vec::with_capacity(chunk.len());
+                for &(item, version, env_hash, key_hash) in chunk {
+                    let hlc = self.next_hlc()?;
+                    changes.push(RecordChange {
+                        item,
+                        version,
+                        base: 0,
+                        hlc,
+                        put: Some((env_hash, key_hash)),
+                    });
+                    accumulated.push(Leaf {
+                        item,
+                        version,
+                        live: Some((env_hash, key_hash)),
+                    });
+                }
+                header.changes = changes;
+                header.records = (
+                    accumulated.len() as u64,
+                    record_set_digest(vault_id, header.epoch, &accumulated),
+                );
+                let commit = Commit::seal(&self.signer, header, &state.key, &state.vault)?;
+                match &previous {
+                    Some(prev) => commit.check_follows(prev)?,
+                    None => commit.check_genesis()?,
+                }
+                verify_signer(&registry, &commit)?;
+                db::put_commit(&tx, vault_id, commit.header().seq, &commit.to_cbor())?;
+                previous = Some(commit);
+            }
+            let head = previous.ok_or(VaultError::NotFound)?;
+            vault_pins.insert(vault_id, (head.header().seq, head.hash()));
+            new_heads.insert(vault_id, head);
+        }
+        for slot in [
+            SYNC_SLOT,
+            OUTGOING_EPOCH_SLOT,
+            ROTATION_BLOBS_SLOT,
+            PENDING_EPOCH_SLOT,
+            PENDING_REVOKE_SLOT,
+            RECOVERY_SLOT,
+            RECOVERY_PUBLIC_SLOT,
+            BACKUP_AUTH_SLOT,
+            RECOVERY_DISPLAYED_SLOT,
+            RECOVERY_PENDING_SLOT,
+        ] {
+            db::delete_slot(&tx, slot)?;
+        }
+        let account = AccountState {
+            account: new_account,
+            generation: next_position(self.account.generation)?,
+            epoch: registry.epoch(),
+            registry: registry.head(),
+            vaults: vault_pins,
+            slots: slot_digests(&tx)?,
+            stale: BTreeSet::new(),
+            password_reentry: self.account.password_reentry,
+            restored: self.account.restored.clone(),
+            server: crate::registry::LOCAL_SERVER.to_owned(),
+            receipt_key: None,
+        };
+        let sealed = account.seal(&self.user_key, self.store)?;
+        db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
+        tx.commit()?;
+        self.revision = self.revision.wrapping_add(1);
+        self.registry = registry;
+        self.pending.clear();
+        self.enrolment_until = None;
+        self.keyring = keyring;
+        self.account = account;
+        self.account_slot = Some(sealed);
+        self.recovery_public = None;
+        self.recovery_displayed = false;
+        for (vault_id, head) in new_heads {
+            if let Some(state) = self.vaults.get_mut(&vault_id) {
+                state.head = head;
+                state.tombstones.clear();
+            }
+        }
+        self.outbox.clear();
+        self.outbox_sizes.clear();
+        self.legacy_outbox = None;
+        self.authenticated_ms = None;
+        self.remember_owed_anchor()?;
+        self.publish_anchor()
     }
 
     fn persist_sync_with(
@@ -2525,5 +2700,185 @@ mod tests {
                 Err(VaultError::Tampered)
             );
         }
+    }
+
+    #[test]
+    fn return_to_local_only_keeps_vaults_entries_and_folders_and_clears_sync_state() {
+        use std::sync::Mutex;
+
+        use crate::AnchorStamp;
+
+        struct MemoryAnchor(Mutex<BTreeMap<StoreId, AnchorStamp>>);
+
+        impl FreshnessAnchor for MemoryAnchor {
+            fn read(&self, store: StoreId) -> Result<Option<AnchorStamp>, VaultError> {
+                Ok(self.0.lock().unwrap().get(&store).copied())
+            }
+
+            fn write(
+                &self,
+                store: StoreId,
+                generation: u64,
+                digest: [u8; astra_crypto::KEY_LEN],
+            ) -> Result<(), VaultError> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .insert(store, AnchorStamp { generation, digest });
+                Ok(())
+            }
+        }
+
+        let fixture = super::super::tests::fixture();
+        let password = b"correct horse battery";
+        let anchor = Arc::new(MemoryAnchor(Mutex::new(BTreeMap::new())));
+        let mut store = VaultStore::create_anchored(
+            &fixture.path,
+            Protection::Password(password, Argon2Profile::Constrained),
+            anchor.clone(),
+        )
+        .unwrap();
+        let personal = store.personal_vault();
+        let folder = store.create_folder(personal, "Work", None).unwrap();
+        let otp = OtpUri::parse("otpauth://totp/GitHub:luna?secret=JBSWY3DPEHPK3PXP").unwrap();
+        let AddOutcome::Added(entry_id) = store.add_entry(personal, otp, false).unwrap() else {
+            panic!("expected added entry");
+        };
+        store
+            .edit_entry(personal, entry_id, EntryEdit::Folder(Some(folder)))
+            .unwrap();
+        let removed_otp =
+            OtpUri::parse("otpauth://totp/Temp:luna?secret=JBSWY3DPEHPK3PXP").unwrap();
+        let AddOutcome::Added(removed_id) = store.add_entry(personal, removed_otp, false).unwrap()
+        else {
+            panic!("expected temporary entry");
+        };
+        store.trash_entry(personal, removed_id).unwrap();
+        store.delete_forever(personal, removed_id).unwrap();
+        let extra = store.create_vault("Shared").unwrap();
+        let extra_otp = OtpUri::parse("otpauth://totp/Extra:luna?secret=JBSWY3DPEHPK3PXP").unwrap();
+        let AddOutcome::Added(extra_entry) = store.add_entry(extra, extra_otp, false).unwrap()
+        else {
+            panic!("expected extra entry");
+        };
+        store
+            .install_recovery_key(&RecoveryKey::generate().unwrap(), true)
+            .unwrap();
+        let (peer, _) = super::super::tests::paired_device(&mut store);
+        let server_key = SigningKey::generate().unwrap();
+        store
+            .pin_server("https://sync.example/astra", server_key.verifying_key())
+            .unwrap();
+        let mut state = store.sync_checkpoint().unwrap();
+        let old_account = state.account();
+        let now = unix_now_ms().unwrap();
+        let make_receipt = |state: &SyncState, time: u64, vaults: &[VaultId]| {
+            let mut entries: Vec<_> = vaults
+                .iter()
+                .map(|&vault| {
+                    let (seq, hash, counter) = state.vault_head(vault).unwrap();
+                    crate::ReceiptVault {
+                        vault,
+                        seq,
+                        hash,
+                        counter,
+                    }
+                })
+                .collect();
+            entries.sort_by_key(|entry| entry.vault);
+            Receipt::sign(
+                &server_key,
+                "https://sync.example/astra",
+                state.account(),
+                state.device(),
+                [0; crate::JTI_LEN],
+                time,
+                state.registry_head(),
+                entries,
+            )
+            .unwrap()
+            .to_cbor()
+        };
+        let registered = make_receipt(&state, now, &[]);
+        store
+            .persist_sync(&mut state, &registered, SyncScope::Registration)
+            .unwrap();
+        let pushed_personal = make_receipt(&state, now + 1, &[personal]);
+        store
+            .persist_sync(&mut state, &pushed_personal, SyncScope::Push(personal))
+            .unwrap();
+        let pushed_extra = make_receipt(&state, now + 2, &[personal, extra]);
+        store
+            .persist_sync(&mut state, &pushed_extra, SyncScope::Push(extra))
+            .unwrap();
+        store
+            .edit_entry(personal, entry_id, EntryEdit::Name(Some("Offline".into())))
+            .unwrap();
+        assert!(!store.outbox.is_empty());
+        assert!(store.is_synced());
+        assert!(store.authenticated_time().is_some());
+
+        store.return_to_local_only().unwrap();
+
+        assert!(!store.is_synced());
+        assert!(store.authenticated_time().is_none());
+        assert!(store.outbox.is_empty());
+        assert!(db::outbox_rows(&store.connection).unwrap().is_empty());
+        assert!(
+            db::outbox_item_digests(&store.connection)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(db::tombstones(&store.connection).unwrap().is_empty());
+        assert!(db::slot(&store.connection, SYNC_SLOT).unwrap().is_none());
+        let checkpoint = store.sync_checkpoint().unwrap();
+        assert_ne!(checkpoint.account(), old_account);
+        assert!(checkpoint.server_pin().is_none());
+        assert!(checkpoint.registry_receipt().is_none());
+        assert_eq!(store.registry.active(peer), None);
+        assert!(
+            !VaultStore::unlock_methods(&fixture.path)
+                .unwrap()
+                .recovery_key
+        );
+
+        let kept = store.entry(personal, entry_id).unwrap();
+        assert_eq!(kept.name(), Some("Offline"));
+        assert_eq!(kept.folder(), Some(folder));
+        assert_eq!(store.folders(personal).unwrap().len(), 1);
+        assert_eq!(
+            store.entry(extra, extra_entry).unwrap().issuer(),
+            Some("Extra")
+        );
+
+        drop(store);
+        let mut reopened =
+            VaultStore::unlock_anchored(&fixture.path, Unlock::Password(password), anchor.clone())
+                .unwrap();
+        assert!(!reopened.is_synced());
+        assert_eq!(
+            reopened.entry(personal, entry_id).unwrap().name(),
+            Some("Offline")
+        );
+        assert_eq!(reopened.folders(personal).unwrap().len(), 1);
+        assert_eq!(
+            reopened.entry(extra, extra_entry).unwrap().issuer(),
+            Some("Extra")
+        );
+        reopened
+            .edit_entry(personal, entry_id, EntryEdit::Tags(vec!["local".into()]))
+            .unwrap();
+        let next_key = SigningKey::generate().unwrap();
+        reopened
+            .pin_server("https://other.example/astra", next_key.verifying_key())
+            .unwrap();
+        assert_eq!(
+            reopened
+                .sync_checkpoint()
+                .unwrap()
+                .server_pin()
+                .map(|(url, _)| url),
+            Some("https://other.example/astra")
+        );
     }
 }

@@ -800,6 +800,48 @@ pub(crate) fn clear_outbox(connection: &Connection, vault: VaultId) -> Result<()
     Ok(())
 }
 
+pub(crate) fn record_leaves(
+    connection: &Connection,
+    vault: VaultId,
+) -> Result<Vec<(ItemId, u64, Hash, Hash)>, VaultError> {
+    let mut statement = connection.prepare(
+        "SELECT item_id, version, envelope, wrapped_key FROM records WHERE vault_id = ?1",
+    )?;
+    let mut leaves = Vec::new();
+    for row in statement.query_map([vault.0], |row| {
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, Vec<u8>>(2)?,
+            row.get::<_, Vec<u8>>(3)?,
+        ))
+    })? {
+        let (item, version, envelope, wrapped_key) = row?;
+        leaves.push((
+            ItemId(id(&item)?),
+            from_sql(version)?,
+            sha256(&envelope),
+            sha256(&wrapped_key),
+        ));
+    }
+    leaves.sort_by_key(|(item, ..)| *item);
+    Ok(leaves)
+}
+
+pub(crate) fn clear_for_local_reset(connection: &Connection) -> Result<(), VaultError> {
+    for table in [
+        "registry",
+        "commits",
+        "tombstones",
+        "outbox",
+        "outbox_items",
+        "sync_state",
+    ] {
+        connection.execute(&format!("DELETE FROM {table}"), [])?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

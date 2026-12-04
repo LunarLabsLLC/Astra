@@ -1,5 +1,6 @@
 package gg.scala.astra.core.sync
 
+import gg.scala.astra.ffi.AstraException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,6 +17,7 @@ class HttpSyncTransportTest {
     @Test
     fun acceptsOnlyHttpsUrlsUnderTheServer() {
         assertTrue(HttpSyncTransport.accepts(server, "$server/v1/heads"))
+        assertTrue(HttpSyncTransport.accepts(server, "$server/v1/account"))
         assertTrue(HttpSyncTransport.accepts("$server/", "$server/v1/heads"))
         assertFalse(HttpSyncTransport.accepts(server, "https://evil.example.com/v1/heads"))
         assertFalse(HttpSyncTransport.accepts(server, "$server/v2/heads"))
@@ -31,6 +33,18 @@ class HttpSyncTransportTest {
         assertEquals(
             "Enter only the server address, without a username, query or fragment.",
             SyncText.addressError("https://user@example.com"),
+        )
+    }
+
+    @Test
+    fun formatsDeleteAccountErrors() {
+        assertEquals(
+            "This server doesn’t support deleting sync accounts.",
+            SyncText.deleteFailure(AstraException.Unsupported(), server),
+        )
+        assertEquals(
+            "This phone was revoked. Delete the sync account from another device.",
+            SyncText.deleteFailure(AstraException.DeviceRevoked(), server),
         )
     }
 

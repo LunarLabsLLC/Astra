@@ -7,10 +7,10 @@ use crate::{
     AccountCreateRequest, AccountCreateResponse, AccountLinkOutcome, AccountLinkRequest,
     AccountLinkResponse, AccountLinkStatusResponse, CommitWriteRequest, CommitWriteResponse,
     CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, JTI_LEN,
-    MAX_COMMIT_REQUEST_LEN, MAX_RECORDS_PER_VAULT, RegistryResponse, RequestProof, ServerReceipt,
-    SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, UploadChunkRequest,
-    UploadCreateResponse, WireRecord, WireRecordState, counter_drift, pairing_session::QUERY_VALUE,
-    validate_server_url,
+    MAX_COMMIT_REQUEST_LEN, MAX_RECORDS_PER_VAULT, RegistryResponse, RequestProof, ServerInfo,
+    ServerReceipt, SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode,
+    UploadChunkRequest, UploadCreateResponse, WIRE_VERSION, WireRecord, WireRecordState,
+    counter_drift, pairing_session::QUERY_VALUE, validate_server_url,
 };
 
 const UPLOAD_CHUNK_BUDGET: usize = MAX_COMMIT_REQUEST_LEN - 4096;
@@ -36,6 +36,7 @@ pub(crate) enum Operation {
     Register,
     AccountLinkStatus,
     AccountLink,
+    DeleteAccount,
     Heads,
     Registry(HeadRef),
     ReadVault(VaultId, Option<HeadRef>),
@@ -89,6 +90,27 @@ impl ClientRequest {
 pub enum PushOutcome {
     Accepted,
     HeadMoved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteAccountOutcome {
+    Deleted,
+    AlreadyDeleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteAccountError {
+    InvalidRequest,
+    TooLarge,
+    Proof,
+    DeviceRevoked,
+    Conflict,
+    Internal,
+    UnexpectedStatus {
+        status: u16,
+        code: Option<SyncErrorCode>,
+    },
+    MalformedResponse,
 }
 
 pub struct VaultPush {
@@ -270,6 +292,40 @@ impl Client {
         let receipt = response.parsed_receipt()?;
         self.verify_link_receipt(request, &receipt)?;
         Ok(response.status)
+    }
+
+    pub fn delete_account(
+        &self,
+        signer: &SyncSigner<'_>,
+        info: &ServerInfo,
+        stamp: RequestStamp,
+    ) -> Result<ClientRequest, SyncError> {
+        if self.state.registry_receipt().is_none() {
+            return Err(SyncError::InvalidField);
+        }
+        if !info.versions.contains(&WIRE_VERSION) || !info.account_delete {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        self.request(
+            Some(signer),
+            Operation::DeleteAccount,
+            "/account",
+            stamp,
+            Vec::new(),
+        )
+    }
+
+    pub fn accept_delete_account(
+        &self,
+        request: &ClientRequest,
+        status: u16,
+        body: &[u8],
+    ) -> Result<DeleteAccountOutcome, DeleteAccountError> {
+        if self.state.registry_receipt().is_none() || request.operation != Operation::DeleteAccount
+        {
+            return Err(DeleteAccountError::MalformedResponse);
+        }
+        parse_delete_account_response(status, body)
     }
 
     pub fn push_vault(
@@ -593,6 +649,7 @@ impl Client {
         let server = self.state.server_pin().ok_or(SyncError::InvalidField)?.0;
         let url = format!("{}/v1{path}", server.trim_end_matches('/'));
         let method = match operation {
+            Operation::DeleteAccount => HttpMethod::Delete,
             Operation::Register
             | Operation::AccountLink
             | Operation::StartUpload(_)
@@ -1222,4 +1279,30 @@ fn check_counter(local: u64, server: u64) -> Result<(), SyncError> {
         return Err(SyncError::Counter(drift));
     }
     Ok(())
+}
+
+pub fn parse_delete_account_response(
+    status: u16,
+    body: &[u8],
+) -> Result<DeleteAccountOutcome, DeleteAccountError> {
+    if status == 204 {
+        return if body.is_empty() {
+            Ok(DeleteAccountOutcome::Deleted)
+        } else {
+            Err(DeleteAccountError::MalformedResponse)
+        };
+    }
+    let code = SyncErrorBody::from_cbor(body)
+        .ok()
+        .map(|parsed| parsed.error);
+    match (status, code) {
+        (404, Some(SyncErrorCode::AccountGone)) => Ok(DeleteAccountOutcome::AlreadyDeleted),
+        (400, Some(SyncErrorCode::InvalidRequest)) => Err(DeleteAccountError::InvalidRequest),
+        (413, Some(SyncErrorCode::TooLarge)) => Err(DeleteAccountError::TooLarge),
+        (401, Some(SyncErrorCode::Proof)) => Err(DeleteAccountError::Proof),
+        (401, Some(SyncErrorCode::DeviceRevoked)) => Err(DeleteAccountError::DeviceRevoked),
+        (409, Some(SyncErrorCode::Conflict)) => Err(DeleteAccountError::Conflict),
+        (500, Some(SyncErrorCode::Internal)) => Err(DeleteAccountError::Internal),
+        (_, code) => Err(DeleteAccountError::UnexpectedStatus { status, code }),
+    }
 }

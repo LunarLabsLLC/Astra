@@ -17,6 +17,17 @@ final class PresentationTests: XCTestCase {
         XCTAssertFalse(SyncMessages.isUploadLimit(.SyncHttp(status: 429)))
     }
 
+    func testSyncDeleteFailureMessages() {
+        XCTAssertEqual(
+            SyncMessages.deleteFailure(.Unsupported, server: SyncMessages.defaultServer),
+            "This server doesn’t support deleting sync accounts."
+        )
+        XCTAssertEqual(
+            SyncMessages.deleteFailure(.DeviceRevoked, server: SyncMessages.defaultServer),
+            "This iPhone was revoked. Delete the sync account from another device."
+        )
+    }
+
     func testTitleIsTheCustomNameThenTheServiceThenTheAccount() {
         XCTAssertEqual(AccountText.title(entry()), "GitHub")
         XCTAssertEqual(AccountText.title(entry(custom: "Calder release bot")), "Calder release bot")

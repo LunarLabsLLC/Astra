@@ -37,6 +37,14 @@ package enum SyncMessages {
         }
     }
 
+    package static func deleteFailure(_ error: AstraError, server: String) -> String {
+        switch error {
+        case .Unsupported: "This server doesn’t support deleting sync accounts."
+        case .DeviceRevoked: "This iPhone was revoked. Delete the sync account from another device."
+        default: failure(error, server: server)
+        }
+    }
+
     package static func scalaCloudFailure(_ error: Error, server: String) -> String? {
         switch error {
         case ScalaCloudConnectError.cancelled:

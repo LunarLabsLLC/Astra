@@ -57,6 +57,8 @@ macro_rules! commands {
             shell::ipc::sync_status,
             shell::ipc::sync_now,
             shell::ipc::turn_on_sync,
+            shell::ipc::copy_sync_account_id,
+            shell::ipc::delete_sync_account,
             shell::ipc::cloud_status,
             shell::ipc::cloud_connect,
             shell::ipc::cloud_cancel,

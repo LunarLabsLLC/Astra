@@ -2630,6 +2630,7 @@ fn sync_pins_once_and_rejects_unsigned_registration() {
                     status: 200,
                     body: ServerInfo {
                         pairing_commit_reveal: false,
+                        account_delete: false,
                         versions: vec![1],
                         signup_mode: SignupMode::Invite,
                         connect_url: None,
@@ -2650,6 +2651,7 @@ fn sync_pins_once_and_rejects_unsigned_registration() {
                     body: vec![0],
                 })
             }
+            SyncMethod::Delete => unreachable!(),
         }
     }));
     for _ in 0..2 {
@@ -2739,6 +2741,7 @@ fn sync_verification_failures_map_to_sync_integrity_and_keep_wrong_credential_di
                 status: 200,
                 body: ServerInfo {
                     pairing_commit_reveal: false,
+                    account_delete: false,
                     versions: vec![WIRE_VERSION],
                     signup_mode: SignupMode::Invite,
                     connect_url: None,
@@ -2774,6 +2777,7 @@ fn sync_verification_failures_map_to_sync_integrity_and_keep_wrong_credential_di
                     .unwrap(),
                 })
             }
+            SyncMethod::Delete => unreachable!(),
         }
     }));
     assert_eq!(
@@ -3047,6 +3051,7 @@ fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential
                 status: 200,
                 body: ServerInfo {
                     pairing_commit_reveal: false,
+                    account_delete: false,
                     versions: vec![WIRE_VERSION],
                     signup_mode: SignupMode::Open,
                     connect_url: None,
@@ -3242,6 +3247,7 @@ fn pairing_transport(reveal_status: u16) -> Arc<dyn astra_ffi::SyncTransport> {
         let (status, body) = if request.url.ends_with("/v1/info") {
             let info = ServerInfo {
                 pairing_commit_reveal: true,
+                account_delete: false,
                 versions: vec![1],
                 signup_mode: SignupMode::Invite,
                 connect_url: None,
@@ -3291,6 +3297,7 @@ fn pairing_transport(reveal_status: u16) -> Arc<dyn astra_ffi::SyncTransport> {
                     assert!(request.proof.is_some());
                     (200, reveal.lock().unwrap().take().unwrap())
                 }
+                SyncMethod::Delete => unreachable!(),
             }
         };
         Ok(SyncResponse { status, body })
@@ -3321,6 +3328,7 @@ fn pairing_retries_transient_reveal_without_rereading_challenge() {
         if request.url.ends_with("/v1/info") {
             let info = ServerInfo {
                 pairing_commit_reveal: true,
+                account_delete: false,
                 versions: vec![1],
                 signup_mode: SignupMode::Invite,
                 connect_url: None,
@@ -3385,6 +3393,7 @@ fn pairing_refuses_missing_capability_and_wrong_reveal() {
             assert!(request.url.ends_with("/v1/info"));
             let info = ServerInfo {
                 pairing_commit_reveal: false,
+                account_delete: false,
                 versions: vec![1],
                 signup_mode: SignupMode::Open,
                 connect_url: None,
@@ -3432,6 +3441,7 @@ fn pairing_refuses_missing_capability_and_wrong_reveal() {
             if request.url.ends_with("/v1/info") {
                 let info = ServerInfo {
                     pairing_commit_reveal: true,
+                    account_delete: false,
                     versions: vec![1],
                     signup_mode: SignupMode::Open,
                     connect_url: None,
@@ -3484,6 +3494,7 @@ fn pairing_refuses_missing_capability_and_wrong_reveal() {
         if request.url.ends_with("/v1/info") {
             let info = ServerInfo {
                 pairing_commit_reveal: true,
+                account_delete: false,
                 versions: vec![1],
                 signup_mode: SignupMode::Open,
                 connect_url: None,
@@ -4425,6 +4436,7 @@ fn sync_server_info_and_existing_vault_link_enforce_binding_and_preserve_entries
                 status: 200,
                 body: ServerInfo {
                     pairing_commit_reveal: false,
+                    account_delete: false,
                     versions: vec![WIRE_VERSION],
                     signup_mode: SignupMode::Invite,
                     connect_url: Some(connect_cb.clone()),
@@ -4976,6 +4988,7 @@ fn an_error_answer_to_a_rotation_append_never_discards_the_new_device_key() {
                     receipt_key: server_key.verifying_key(),
                     limits: ServerLimits::default(),
                     pairing_commit_reveal: false,
+                    account_delete: false,
                 }
                 .to_cbor()
                 .unwrap(),
@@ -5272,6 +5285,7 @@ fn a_landed_rotation_confirms_when_the_registry_head_moves_past_it() {
                     receipt_key: server_key.verifying_key(),
                     limits: ServerLimits::default(),
                     pairing_commit_reveal: false,
+                    account_delete: false,
                 }
                 .to_cbor()
                 .unwrap(),
@@ -5599,6 +5613,7 @@ fn reads_and_reunlock_succeed_while_sync_is_in_flight() {
                 status: 200,
                 body: ServerInfo {
                     pairing_commit_reveal: false,
+                    account_delete: false,
                     versions: vec![1],
                     signup_mode: SignupMode::Open,
                     connect_url: None,
@@ -5830,4 +5845,351 @@ fn add_manual_distinguishes_invalid_account_text_from_invalid_secret() {
         Err(AstraError::InvalidOtp)
     );
     assert!(store.entries(personal).unwrap().is_empty());
+}
+
+#[test]
+fn delete_sync_account_enforces_capability_maps_errors_and_returns_to_local_only() {
+    use astra_crypto::{SigningKey, SymmetricKey};
+    use astra_ffi::{
+        SyncMethod, SyncRequest, SyncResponse, SyncTransport, SyncTransportError, sync_server_info,
+    };
+    use astra_sync::{
+        AccountCreateResponse, CommitWriteResponse, HeadsResponse, HttpMethod, RequestProof,
+        ServerInfo, ServerLimits, SignupMode, SyncErrorBody, SyncErrorCode, WIRE_VERSION,
+    };
+    use astra_vault::{Receipt as ServerReceipt, Unlock, VaultStore};
+
+    const SYNC_SERVER: &str = "https://sync.example/astra";
+
+    for finish_with_gone in [false, true] {
+        let directory = TempDir::new();
+        let path = directory.0.join("vault.sqlite");
+        let store = directory.store("vault.sqlite");
+        let password = b"correct horse battery";
+        create(
+            &store,
+            NewProtection::Password {
+                password: SecretBytes::from(password.to_vec()),
+                profile: PasswordProfile::Constrained,
+            },
+        );
+        let personal = store.vaults().unwrap()[0].id.clone();
+        let folder = store
+            .create_folder(personal.clone(), "Work".to_owned(), None)
+            .unwrap();
+        let AddResult::Added { entry_id } = store
+            .add_from_uri(
+                personal.clone(),
+                SecretBytes::from(b"otpauth://totp/GitHub:luna?secret=JBSWY3DPEHPK3PXP".to_vec()),
+                false,
+            )
+            .unwrap()
+        else {
+            panic!("expected added entry");
+        };
+        store
+            .move_entry_to_folder(personal.clone(), entry_id.clone(), Some(folder.clone()))
+            .unwrap();
+
+        let server_key = SigningKey::from_seed(SymmetricKey::from_bytes([0x71; 32]));
+        let (
+            account_id,
+            device_id,
+            device_verifying,
+            head,
+            vault_id,
+            vault_seq,
+            vault_hash,
+            vault_counter,
+        ) = {
+            let mut raw = VaultStore::unlock(&path, Unlock::Password(password)).unwrap();
+            raw.pin_server(SYNC_SERVER, server_key.verifying_key())
+                .unwrap();
+            let state = raw.sync_state().unwrap();
+            let vault_id = raw.personal_vault();
+            let (vault_seq, vault_hash, vault_counter) = state.vault_head(vault_id).unwrap();
+            let device_verifying = raw.sync_signer().unwrap().verifying_key();
+            (
+                state.account(),
+                state.device(),
+                device_verifying,
+                state.registry_head(),
+                vault_id,
+                vault_seq,
+                vault_hash,
+                vault_counter,
+            )
+        };
+        store.lock();
+        store
+            .unlock(Credential::Password {
+                password: SecretBytes::from(password.to_vec()),
+            })
+            .unwrap();
+
+        let advertise_delete = Arc::new(Mutex::new(false));
+        let delete_mode = Arc::new(Mutex::new("ok"));
+        let delete_calls = Arc::new(Mutex::new(0usize));
+        let pushed = Arc::new(Mutex::new(false));
+        let clock = Arc::new(Mutex::new(1_700_000_000_000u64));
+
+        let advertise_cb = advertise_delete.clone();
+        let mode_cb = delete_mode.clone();
+        let calls_cb = delete_calls.clone();
+        let pushed_cb = pushed.clone();
+        let clock_cb = clock.clone();
+
+        let transport: Arc<dyn SyncTransport> =
+            Arc::new(SyncCallback(move |request: SyncRequest| {
+                if request.url.ends_with("/v1/info") {
+                    return Ok::<_, SyncTransportError>(SyncResponse {
+                        status: 200,
+                        body: ServerInfo {
+                            pairing_commit_reveal: false,
+                            account_delete: *advertise_cb.lock().unwrap(),
+                            versions: vec![WIRE_VERSION],
+                            signup_mode: SignupMode::Open,
+                            connect_url: None,
+                            receipt_key: server_key.verifying_key(),
+                            limits: ServerLimits::default(),
+                        }
+                        .to_cbor()
+                        .unwrap(),
+                    });
+                }
+                if request.url.ends_with("/v1/accounts") {
+                    let receipt = ServerReceipt::sign(
+                        &server_key,
+                        SYNC_SERVER,
+                        account_id,
+                        device_id,
+                        [0x21; 16],
+                        1_700_000_000_000,
+                        head,
+                        Vec::new(),
+                    )
+                    .unwrap();
+                    return Ok(SyncResponse {
+                        status: 201,
+                        body: AccountCreateResponse {
+                            receipt: receipt.to_cbor(),
+                        }
+                        .to_cbor()
+                        .unwrap(),
+                    });
+                }
+                let proof = RequestProof::from_header(request.proof.as_deref().unwrap()).unwrap();
+                let current_vaults = || {
+                    if *pushed_cb.lock().unwrap() {
+                        vec![astra_vault::ReceiptVault {
+                            vault: vault_id,
+                            seq: vault_seq,
+                            hash: vault_hash,
+                            counter: vault_counter,
+                        }]
+                    } else {
+                        Vec::new()
+                    }
+                };
+                let next_time = || {
+                    let mut now = clock_cb.lock().unwrap();
+                    *now += 1_000;
+                    *now
+                };
+                if request.url.ends_with("/v1/heads") {
+                    let vaults = current_vaults();
+                    let receipt = ServerReceipt::sign(
+                        &server_key,
+                        SYNC_SERVER,
+                        account_id,
+                        device_id,
+                        *proof.jti(),
+                        next_time(),
+                        head,
+                        vaults.clone(),
+                    )
+                    .unwrap();
+                    return Ok(SyncResponse {
+                        status: 200,
+                        body: HeadsResponse {
+                            registry: astra_sync::HeadRef {
+                                seq: head.0,
+                                hash: head.1,
+                            },
+                            vaults: vaults
+                                .iter()
+                                .map(|v| astra_sync::VaultHead {
+                                    vault: v.vault,
+                                    seq: v.seq,
+                                    hash: v.hash,
+                                    counter: v.counter,
+                                })
+                                .collect(),
+                            receipt: receipt.to_cbor(),
+                        }
+                        .to_cbor()
+                        .unwrap(),
+                    });
+                }
+                if request.url.contains("/v1/vaults/") && request.url.ends_with("/commits") {
+                    *pushed_cb.lock().unwrap() = true;
+                    let receipt = ServerReceipt::sign(
+                        &server_key,
+                        SYNC_SERVER,
+                        account_id,
+                        device_id,
+                        *proof.jti(),
+                        next_time(),
+                        head,
+                        current_vaults(),
+                    )
+                    .unwrap();
+                    return Ok(SyncResponse {
+                        status: 201,
+                        body: CommitWriteResponse {
+                            receipt: receipt.to_cbor(),
+                        }
+                        .to_cbor()
+                        .unwrap(),
+                    });
+                }
+                if request.url.ends_with("/v1/account") {
+                    assert!(matches!(request.method, SyncMethod::Delete));
+                    assert_eq!(request.url, format!("{SYNC_SERVER}/v1/account"));
+                    assert!(request.body.is_empty());
+                    assert_eq!(proof.account(), account_id);
+                    assert_eq!(proof.device(), device_id);
+                    assert_eq!(proof.htm(), HttpMethod::Delete);
+                    assert_eq!(proof.htu(), format!("{SYNC_SERVER}/v1/account"));
+                    proof
+                        .verify(
+                            &device_verifying,
+                            HttpMethod::Delete,
+                            &request.url,
+                            &[],
+                            account_id,
+                            device_id,
+                            proof.iat(),
+                        )
+                        .unwrap();
+                    *calls_cb.lock().unwrap() += 1;
+                    let mode = *mode_cb.lock().unwrap();
+                    return Ok(match mode {
+                        "revoked" => SyncResponse {
+                            status: 401,
+                            body: SyncErrorBody {
+                                error: SyncErrorCode::DeviceRevoked,
+                                head: None,
+                                retry_after: None,
+                            }
+                            .to_cbor()
+                            .unwrap(),
+                        },
+                        "conflict" => SyncResponse {
+                            status: 409,
+                            body: SyncErrorBody {
+                                error: SyncErrorCode::Conflict,
+                                head: None,
+                                retry_after: None,
+                            }
+                            .to_cbor()
+                            .unwrap(),
+                        },
+                        "internal" => SyncResponse {
+                            status: 500,
+                            body: SyncErrorBody {
+                                error: SyncErrorCode::Internal,
+                                head: None,
+                                retry_after: None,
+                            }
+                            .to_cbor()
+                            .unwrap(),
+                        },
+                        "gone" => SyncResponse {
+                            status: 404,
+                            body: SyncErrorBody {
+                                error: SyncErrorCode::AccountGone,
+                                head: None,
+                                retry_after: None,
+                            }
+                            .to_cbor()
+                            .unwrap(),
+                        },
+                        _ => SyncResponse {
+                            status: 204,
+                            body: Vec::new(),
+                        },
+                    });
+                }
+                unreachable!("unexpected request {}", request.url)
+            }));
+
+        store
+            .turn_on_sync(SYNC_SERVER.to_owned(), None, transport.clone())
+            .unwrap();
+        let before = store.sync_status().unwrap();
+        assert!(before.registered);
+        assert_eq!(before.server_url.as_deref(), Some(SYNC_SERVER));
+        assert_eq!(before.account_id.len(), 32);
+
+        let info_false = sync_server_info(SYNC_SERVER.to_owned(), transport.clone()).unwrap();
+        assert!(!info_false.account_delete);
+        assert_eq!(
+            store.delete_sync_account(transport.clone()),
+            Err(AstraError::Unsupported)
+        );
+        assert_eq!(*delete_calls.lock().unwrap(), 0);
+        assert!(store.sync_status().unwrap().registered);
+
+        *advertise_delete.lock().unwrap() = true;
+        let info_true = sync_server_info(SYNC_SERVER.to_owned(), transport.clone()).unwrap();
+        assert!(info_true.account_delete);
+
+        *delete_mode.lock().unwrap() = "revoked";
+        assert_eq!(
+            store.delete_sync_account(transport.clone()),
+            Err(AstraError::DeviceRevoked)
+        );
+        assert!(store.sync_status().unwrap().registered);
+
+        *delete_mode.lock().unwrap() = "conflict";
+        assert_eq!(
+            store.delete_sync_account(transport.clone()),
+            Err(AstraError::SyncHttp { status: 409 })
+        );
+        assert!(store.sync_status().unwrap().registered);
+
+        *delete_mode.lock().unwrap() = "internal";
+        assert_eq!(
+            store.delete_sync_account(transport.clone()),
+            Err(AstraError::SyncHttp { status: 500 })
+        );
+        assert!(store.sync_status().unwrap().registered);
+
+        *delete_mode.lock().unwrap() = if finish_with_gone { "gone" } else { "ok" };
+        store.delete_sync_account(transport.clone()).unwrap();
+
+        let after = store.sync_status().unwrap();
+        assert!(!after.registered);
+        assert_eq!(after.server_url, None);
+        assert_ne!(after.account_id, before.account_id);
+        assert_eq!(store.folders(personal.clone()).unwrap().len(), 1);
+        let kept_entries = store.entries(personal.clone()).unwrap();
+        assert_eq!(kept_entries.len(), 1);
+        assert_eq!(kept_entries[0].id, entry_id);
+        assert_eq!(kept_entries[0].folder_id.as_deref(), Some(folder.as_str()));
+        assert_eq!(
+            store.delete_sync_account(transport),
+            Err(AstraError::NotAllowed)
+        );
+
+        store.lock();
+        store
+            .unlock(Credential::Password {
+                password: SecretBytes::from(password.to_vec()),
+            })
+            .unwrap();
+        assert!(!store.sync_status().unwrap().registered);
+        assert_eq!(store.entries(personal).unwrap().len(), 1);
+    }
 }

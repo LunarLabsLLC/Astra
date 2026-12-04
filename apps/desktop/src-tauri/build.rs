@@ -48,6 +48,8 @@ const COMMANDS: &[&str] = &[
     "sync_status",
     "sync_now",
     "turn_on_sync",
+    "copy_sync_account_id",
+    "delete_sync_account",
     "cloud_status",
     "cloud_connect",
     "cloud_cancel",

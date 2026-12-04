@@ -31,7 +31,11 @@ class HttpSyncTransport(private val server: String) : SyncTransport {
             connection.useCaches = false
             connection.connectTimeout = TIMEOUT_MS
             connection.readTimeout = TIMEOUT_MS
-            connection.requestMethod = if (request.method == SyncMethod.POST) "POST" else "GET"
+            connection.requestMethod = when (request.method) {
+                SyncMethod.GET -> "GET"
+                SyncMethod.POST -> "POST"
+                SyncMethod.DELETE -> "DELETE"
+            }
             connection.setRequestProperty("Accept", CBOR)
             request.proof?.let { connection.setRequestProperty("Astra-Proof", it) }
             request.mailboxReadSecret?.let { connection.setRequestProperty("Authorization", "Bearer " + base64Url(it)) }

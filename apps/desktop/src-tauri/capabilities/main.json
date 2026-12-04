@@ -53,6 +53,8 @@
     "allow-sync-status",
     "allow-sync-now",
     "allow-turn-on-sync",
+    "allow-copy-sync-account-id",
+    "allow-delete-sync-account",
     "allow-cloud-status",
     "allow-cloud-connect",
     "allow-cloud-cancel",

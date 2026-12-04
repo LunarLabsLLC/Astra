@@ -27,7 +27,11 @@ package final class SyncSessionTransport: SyncTransport {
             throw SyncTransportError.Failed
         }
         var outgoing = URLRequest(url: url)
-        outgoing.httpMethod = request.method == .post ? "POST" : "GET"
+        outgoing.httpMethod = switch request.method {
+        case .get: "GET"
+        case .post: "POST"
+        case .delete: "DELETE"
+        }
         outgoing.setValue("application/cbor", forHTTPHeaderField: "Accept")
         if request.method == .post {
             outgoing.httpBody = request.body
