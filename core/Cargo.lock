@@ -147,6 +147,7 @@ dependencies = [
  "astra-otp",
  "astra-sync",
  "astra-vault",
+ "ciborium",
  "data-encoding",
  "p256",
  "static_assertions",
