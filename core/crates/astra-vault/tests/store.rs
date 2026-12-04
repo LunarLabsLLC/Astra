@@ -1455,6 +1455,7 @@ fn hotp(account: &str, counter: u64) -> astra_otp::OtpUri {
     .unwrap()
 }
 
+#[cfg(unix)]
 #[test]
 fn advancing_a_counter_is_stored_before_the_next_code_is_shown() {
     use std::os::unix::fs::PermissionsExt;
