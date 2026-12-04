@@ -146,6 +146,7 @@ async function start() {
     state.syncError = result.Err ?? null;
     if (!state.syncError) state.resumeFailed = false;
     await refreshSync();
+    if (state.screen !== "recovery" && (await refreshStatus()).recoveryPending) return recoveryStep();
     if (state.view === "settings" && state.pane === "sync" && state.sync?.registered) {
       const current = document.querySelector(".sync-pane");
       if (current && !current.querySelector("[aria-busy=true]") && !current.contains(document.activeElement)) current.replaceWith(syncPane());
@@ -2499,6 +2500,7 @@ function syncPane() {
     } finally {
       done();
     }
+    if ((await refreshStatus()).recoveryPending) return recoveryStep();
     await repaint(state.syncError === "syncInvite" ? "#sync-token" : ".sync-action");
     if (!state.syncError) announce("Sync complete.");
   };

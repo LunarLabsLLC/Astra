@@ -3458,6 +3458,9 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
         Some(AstraError::NotAllowed)
     );
 
+    let pre_revoke_backup = first
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
     second
         .rename_vault(vault.clone(), "Edited before the key update".to_owned())
         .unwrap();
@@ -3472,6 +3475,29 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
         )
         .unwrap();
     assert!(first.pending_new_recovery_key().unwrap().unwrap().grouped() == replacement.grouped());
+    assert!(
+        first
+            .preview_restore(
+                pre_revoke_backup,
+                BackupCredential::RecoveryKey {
+                    recovery_key: replacement.grouped().into_bytes().into(),
+                },
+            )
+            .is_err()
+    );
+    let post_revoke_backup = first
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
+    assert!(
+        first
+            .preview_restore(
+                post_revoke_backup,
+                BackupCredential::RecoveryKey {
+                    recovery_key: replacement.grouped().into_bytes().into(),
+                },
+            )
+            .is_ok()
+    );
     first.finish_new_recovery_key(true).unwrap();
     assert_eq!(first.rotation_status().unwrap(), RotationStatus::Idle);
     assert_eq!(first.synced_devices(transport.clone()).unwrap().len(), 2);

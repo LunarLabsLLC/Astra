@@ -649,7 +649,7 @@ class AppModel(
             return "Astra couldn’t revoke ${deviceTitle(device)}. Check your connection and try again."
         }
         show("${deviceTitle(device)} revoked. Encryption keys updated.")
-        runCatching { loadDevices() }
+        if (phase == Phase.OPEN) runCatching { loadDevices() }
         return null
     }
 
@@ -706,7 +706,7 @@ class AppModel(
     private fun afterUnlock(key: DeviceKey?, password: ByteArray?) {
         refreshSyncStatus()
         val server = syncStatus?.serverUrl
-        if (syncStatus?.registered != true || server == null) return
+        if (phase != Phase.OPEN || syncStatus?.registered != true || server == null) return
         viewModelScope.launch {
             try {
                 if (rotationStatus() !is RotationStatus.Idle) {

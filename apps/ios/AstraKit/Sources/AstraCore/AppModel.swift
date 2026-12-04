@@ -823,7 +823,7 @@ public final class AppModel: ObservableObject {
 extension AppModel: DeviceService {
     private func syncAfterUnlock(key: DeviceKey?, password: Data? = nil) {
         refreshSyncStatus()
-        guard syncStatus?.registered == true, scene == .active else {
+        guard phase == .open, syncStatus?.registered == true, scene == .active else {
             scheduleSync()
             devices.refreshReentry()
             return

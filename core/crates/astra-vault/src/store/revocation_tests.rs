@@ -383,3 +383,80 @@ fn any_altered_rekey_record_is_refused() {
         .receive_vault(vault, std::slice::from_ref(&rekey), records)
         .unwrap();
 }
+
+#[test]
+fn a_revoked_device_cannot_forge_a_recovery_key_backup_with_the_old_backup_auth() {
+    use crate::backup::{BackupFile, BackupProtection, BackupUnlock};
+
+    let (victim_fixture, attacker_fixture) = (fixture(), fixture());
+    let mut store = VaultStore::create(&victim_fixture.path, password()).unwrap();
+    let original_key = store.create_recovery_key().unwrap();
+    store.mark_recovery_key_displayed().unwrap();
+    let (paired, _) = super::tests::paired_device(&mut store);
+    let old_public = store.recovery_public().unwrap();
+    let old_auth = store.backup_auth().unwrap();
+
+    let replacement = store
+        .revoke_device(
+            paired,
+            Unlock::Password(PASSWORD),
+            Rotation {
+                recovery: RotationRecovery::Entered(&original_key),
+                device_key: None,
+                password: Some(RotationPassword::Current(PASSWORD)),
+            },
+        )
+        .unwrap();
+    assert_eq!(store.epoch(), 1);
+    assert!(!store.active_devices().contains(&paired));
+    let new_public = store.recovery_public().unwrap();
+    let new_auth = store.backup_auth().unwrap();
+    assert_ne!(new_public, old_public);
+    assert_ne!(new_auth.as_slice(), old_auth.as_slice());
+
+    let mut attacker = VaultStore::create(&attacker_fixture.path, password()).unwrap();
+    let planted = attacker.personal_vault();
+    let otp = OtpUri::parse("otpauth://totp/Planted:luna?secret=JBSWY3DPEHPK3PXP").unwrap();
+    attacker.add_entry(planted, otp, false).unwrap();
+    let attacker_bytes = attacker
+        .create_backup(BackupProtection::Password(PASSWORD), None)
+        .unwrap();
+    let plaintext = BackupFile::from_bytes(&attacker_bytes)
+        .unwrap()
+        .open(BackupUnlock::Password(PASSWORD))
+        .unwrap()
+        .to_cbor();
+
+    let forged_with_old_keys =
+        BackupFile::seal(&plaintext, Some(&old_public), None, 1, Some(&old_auth))
+            .unwrap()
+            .to_bytes();
+    assert!(
+        BackupFile::from_bytes(&forged_with_old_keys)
+            .unwrap()
+            .open(BackupUnlock::RecoveryKey(&replacement))
+            .is_err()
+    );
+
+    let forged_with_old_auth =
+        BackupFile::seal(&plaintext, Some(&new_public), None, 1, Some(&old_auth))
+            .unwrap()
+            .to_bytes();
+    assert_eq!(
+        BackupFile::from_bytes(&forged_with_old_auth)
+            .unwrap()
+            .open(BackupUnlock::RecoveryKey(&replacement))
+            .err(),
+        Some(VaultError::Tampered)
+    );
+
+    let genuine = store
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
+    assert!(
+        BackupFile::from_bytes(&genuine)
+            .unwrap()
+            .open(BackupUnlock::RecoveryKey(&replacement))
+            .is_ok()
+    );
+}
