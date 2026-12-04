@@ -873,3 +873,71 @@ fn a_pending_slot_from_another_key_is_refused() {
         Some(VaultError::Tampered)
     );
 }
+
+fn outbox(path: &std::path::Path, vault: VaultId) -> Option<(Vec<u8>, Vec<u8>)> {
+    open(path)
+        .query_row(
+            "SELECT nonce, data FROM outbox WHERE vault_id = ?1",
+            [vault.0],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()
+}
+
+fn put_outbox(path: &std::path::Path, vault: VaultId, row: Option<&(Vec<u8>, Vec<u8>)>) {
+    let connection = open(path);
+    match row {
+        Some((nonce, data)) => connection
+            .execute(
+                "INSERT OR REPLACE INTO outbox (vault_id, nonce, data) VALUES (?1, ?2, ?3)",
+                params![vault.0, nonce, data],
+            )
+            .unwrap(),
+        None => connection
+            .execute("DELETE FROM outbox WHERE vault_id = ?1", [vault.0])
+            .unwrap(),
+    };
+}
+
+#[test]
+fn a_replayed_or_deleted_outbox_row_is_refused() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let mut store = VaultStore::create(
+        &path,
+        Protection::Password(PASSWORD, Argon2Profile::Constrained),
+    )
+    .unwrap();
+    let personal = store.personal_vault();
+    let item = added(
+        store
+            .add_entry(personal, otp("GitHub", "luna", b"first seed bytes"), false)
+            .unwrap(),
+    );
+    store
+        .edit_entry(personal, item, EntryEdit::Name(Some("First".to_owned())))
+        .unwrap();
+    drop(store);
+    let older = outbox(&path, personal).unwrap();
+    let mut store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
+    store
+        .edit_entry(personal, item, EntryEdit::Name(Some("Final".to_owned())))
+        .unwrap();
+    drop(store);
+    let current = outbox(&path, personal).unwrap();
+    assert_ne!(older, current);
+
+    put_outbox(&path, personal, Some(&older));
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Password(PASSWORD)).err(),
+        Some(VaultError::Tampered)
+    );
+    put_outbox(&path, personal, None);
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Password(PASSWORD)).err(),
+        Some(VaultError::Tampered)
+    );
+    put_outbox(&path, personal, Some(&current));
+    let store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
+    assert_eq!(store.entry(personal, item).unwrap().name(), Some("Final"));
+}
