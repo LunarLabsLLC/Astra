@@ -1293,7 +1293,7 @@ impl VaultStore {
             return Err(VaultError::NotEnrolled);
         }
         let new_account = AccountId(crate::envelope::random_id()?);
-        let keyring = Keyring::generate(None)?;
+        let mut keyring = Keyring::generate(None)?;
         let personal = self.registry.personal();
         let encryption = SealingKey::from_seed(&self.encryption)?.public_key();
         let (mut registry, mut entries) = new_registry(
@@ -1316,6 +1316,22 @@ impl VaultStore {
                     &[&self.signer],
                 )?);
             }
+        }
+        let mut recovery_slots = Vec::new();
+        let mut recovery_public = None;
+        if self.recovery_public.is_some() {
+            let recovery_key = RecoveryKey::generate()?;
+            let (changes, recovery_keyring, public) =
+                self.recovery_changes(&mut registry, &keyring, &recovery_key, false, true)?;
+            for change in changes {
+                match change {
+                    Change::Registry(entry) => entries.push(entry),
+                    Change::Slot(slot, data) => recovery_slots.push((slot, data)),
+                    _ => return Err(VaultError::Tampered),
+                }
+            }
+            keyring = recovery_keyring;
+            recovery_public = Some(public);
         }
         let mut vault_leaves = BTreeMap::new();
         for &vault_id in self.vaults.keys() {
@@ -1405,6 +1421,9 @@ impl VaultStore {
         ] {
             db::delete_slot(&tx, slot)?;
         }
+        for (slot, data) in &recovery_slots {
+            db::put_slot(&tx, slot, data)?;
+        }
         let account = AccountState {
             account: new_account,
             generation: next_position(self.account.generation)?,
@@ -1428,7 +1447,7 @@ impl VaultStore {
         self.keyring = keyring;
         self.account = account;
         self.account_slot = Some(sealed);
-        self.recovery_public = None;
+        self.recovery_public = recovery_public;
         self.recovery_displayed = false;
         for (vault_id, head) in new_heads {
             if let Some(state) = self.vaults.get_mut(&vault_id) {
@@ -1441,7 +1460,8 @@ impl VaultStore {
         self.legacy_outbox = None;
         self.authenticated_ms = None;
         self.remember_owed_anchor()?;
-        self.publish_anchor()
+        let _ = self.publish_anchor();
+        Ok(())
     }
 
     fn persist_sync_with(
@@ -2831,13 +2851,19 @@ mod tests {
         );
         assert!(db::tombstones(&store.connection).unwrap().is_empty());
         assert!(db::slot(&store.connection, SYNC_SLOT).unwrap().is_none());
+        assert!(store.pending_recovery_key().unwrap().is_some());
+        assert_eq!(
+            store.sync_checkpoint().err(),
+            Some(VaultError::RecoveryKeyUnconfirmed)
+        );
+        store.confirm_recovery_key().unwrap();
         let checkpoint = store.sync_checkpoint().unwrap();
         assert_ne!(checkpoint.account(), old_account);
         assert!(checkpoint.server_pin().is_none());
         assert!(checkpoint.registry_receipt().is_none());
         assert_eq!(store.registry.active(peer), None);
         assert!(
-            !VaultStore::unlock_methods(&fixture.path)
+            VaultStore::unlock_methods(&fixture.path)
                 .unwrap()
                 .recovery_key
         );
@@ -2880,5 +2906,41 @@ mod tests {
                 .map(|(url, _)| url),
             Some("https://other.example/astra")
         );
+    }
+    #[test]
+    fn return_to_local_only_requires_a_new_recovery_key_and_keeps_device_unlock() {
+        let fixture = super::super::tests::fixture();
+        let device_key = super::super::tests::FixedKey::fixed();
+        let mut store = VaultStore::create(&fixture.path, Protection::Device(&device_key)).unwrap();
+        let old_key = store.create_recovery_key().unwrap();
+        store.mark_recovery_key_displayed().unwrap();
+        let personal = store.personal_vault();
+        let otp = OtpUri::parse("otpauth://totp/GitHub:luna?secret=JBSWY3DPEHPK3PXP").unwrap();
+        let AddOutcome::Added(entry_id) = store.add_entry(personal, otp, false).unwrap() else {
+            panic!("expected added entry");
+        };
+
+        store.return_to_local_only().unwrap();
+
+        let new_key = store.pending_recovery_key().unwrap().unwrap();
+        assert!(!store.recovery_key_displayed());
+        store.confirm_recovery_key().unwrap();
+        assert!(store.pending_recovery_key().unwrap().is_none());
+        let backup = store
+            .create_backup(crate::BackupProtection::RecoveryKey, None)
+            .unwrap();
+        crate::BackupFile::from_bytes(&backup)
+            .unwrap()
+            .open(crate::BackupUnlock::RecoveryKey(&new_key))
+            .unwrap();
+        drop(store);
+
+        assert!(VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&old_key)).is_err());
+        let recovered = VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&new_key)).unwrap();
+        assert!(recovered.entry(personal, entry_id).is_ok());
+        drop(recovered);
+        let unlocked = VaultStore::unlock(&fixture.path, Unlock::Device(&device_key)).unwrap();
+        assert!(unlocked.entry(personal, entry_id).is_ok());
+        assert!(!unlocked.is_synced());
     }
 }

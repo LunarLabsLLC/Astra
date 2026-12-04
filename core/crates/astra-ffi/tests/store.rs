@@ -6169,6 +6169,9 @@ fn delete_sync_account_enforces_capability_maps_errors_and_returns_to_local_only
         *delete_mode.lock().unwrap() = if finish_with_gone { "gone" } else { "ok" };
         store.delete_sync_account(transport.clone()).unwrap();
 
+        assert_eq!(store.sync_status().err(), Some(AstraError::NotAllowed));
+        assert!(store.pending_new_recovery_key().unwrap().is_some());
+        store.finish_new_recovery_key(true).unwrap();
         let after = store.sync_status().unwrap();
         assert!(!after.registered);
         assert_eq!(after.server_url, None);

@@ -178,7 +178,7 @@ private fun SyncOnScreen(model: AppModel, back: () -> Unit, pair: () -> Unit) {
             onDismissRequest = { if (!deleting) confirmingDelete = false },
             title = { Text("Delete sync account?") },
             text = {
-                Text("This deletes your synced data from ${SyncText.host(server)} and stops syncing on all devices. Your vault stays on this phone.")
+                Text("This deletes your synced data from ${SyncText.host(server)} and stops syncing on all devices. Your vault stays on this phone. Your current Recovery Key stops working, and Astra creates a new one for you to save.")
             },
             confirmButton = {
                 TextButton(

@@ -1197,8 +1197,13 @@ impl VaultStore {
         pending: bool,
     ) -> Result<(), VaultError> {
         let mut registry = self.registry.clone();
-        let (changes, keyring, public) =
-            self.recovery_changes(&mut registry, recovery_key, displayed, pending)?;
+        let (changes, keyring, public) = self.recovery_changes(
+            &mut registry,
+            &self.keyring,
+            recovery_key,
+            displayed,
+            pending,
+        )?;
         self.apply(changes)?;
         self.keyring = keyring;
         self.recovery_public = Some(public);
@@ -1209,6 +1214,7 @@ impl VaultStore {
     fn recovery_changes(
         &self,
         registry: &mut Registry,
+        keyring: &Keyring,
         recovery_key: &RecoveryKey,
         displayed: bool,
         pending: bool,
@@ -1231,7 +1237,7 @@ impl VaultStore {
         let sealed_auth =
             WrappedKey::seal_bytes(&wrapping, &WrapContext::BackupAuth, &backup_auth)?;
         let recovery_signer = recovery_key.signing_key();
-        let keyring = self.keyring.with_recovery(
+        let keyring = keyring.with_recovery(
             Some(RecoveryPublic {
                 seal: public,
                 sign: recovery_signer.verifying_key(),

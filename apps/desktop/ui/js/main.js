@@ -2612,6 +2612,7 @@ function syncPane() {
         sentences: [
           `This deletes your sync account on ${host} and stops syncing across your devices.`,
           "Your vault, codes, and folders stay on this device.",
+          "Your current Recovery Key stops working, and Astra creates a new one for you to save.",
         ],
         cancel: "Cancel",
         confirm: {

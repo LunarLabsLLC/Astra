@@ -81,7 +81,7 @@ package struct SyncView: View {
             Button("Cancel", role: .cancel) {}
             Button("Delete sync account", role: .destructive) { deleteAccount() }
         } message: {
-            Text("This deletes your synced data from \(SyncMessages.host(server)) and stops syncing on all devices. Your vault stays on this iPhone.")
+            Text("This deletes your synced data from \(SyncMessages.host(server)) and stops syncing on all devices. Your vault stays on this iPhone. Your current Recovery Key stops working, and Astra creates a new one for you to save.")
         }
     }
 
