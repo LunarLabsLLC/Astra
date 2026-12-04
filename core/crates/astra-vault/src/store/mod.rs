@@ -188,6 +188,7 @@ pub(crate) enum Change {
     Entry(VaultId, ItemId, Box<Entry>),
     Folder(VaultId, ItemId, Folder),
     Delete(VaultId, ItemId),
+    RestoredVault(VaultId, VaultId),
 }
 
 pub(crate) enum Fallback {
@@ -343,6 +344,7 @@ impl VaultStore {
                 slots: BTreeMap::new(),
                 stale: BTreeSet::new(),
                 password_reentry: false,
+                restored: BTreeMap::new(),
                 server,
                 receipt_key,
             },
@@ -993,6 +995,9 @@ impl VaultStore {
         credential: Option<Unlock<'_>>,
     ) -> Result<(), VaultError> {
         let enrolled = !self.needs_device_enrolment();
+        if enrolled && self.is_synced() {
+            return Err(VaultError::SyncRequired);
+        }
         let allowance = self.enrolment_until;
         let (via, opened) = match credential {
             Some(credential) => {
@@ -1063,6 +1068,9 @@ impl VaultStore {
             return Err(VaultError::Downgrade);
         }
         let rotate = self.has_master_password()?;
+        if rotate && self.is_synced() {
+            return Err(VaultError::SyncRequired);
+        }
         if rotate && db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
             self.check_device_key(device_key.ok_or(VaultError::CredentialRequired)?)?;
         }
@@ -1289,6 +1297,11 @@ impl VaultStore {
     }
 
     pub(crate) fn restored_vault_id(&self, backup: VaultId) -> Result<VaultId, VaultError> {
+        if let Some(target) = self.account.restored.get(&backup)
+            && self.vaults.contains_key(target)
+        {
+            return Ok(*target);
+        }
         derive_restored_vault_id(&self.user_key, backup, |id| self.registry.retired(id))
     }
 
@@ -1307,6 +1320,9 @@ impl VaultStore {
     }
 
     pub fn create_vault(&mut self, name: &str) -> Result<VaultId, VaultError> {
+        if self.is_synced() {
+            return Err(VaultError::SyncRequired);
+        }
         let id = VaultId(crate::envelope::random_id()?);
         let order = after_last(self.vaults.values().map(|state| state.vault.order()))?;
         self.apply(vec![Change::Vault(
@@ -1340,6 +1356,9 @@ impl VaultStore {
     }
 
     pub fn delete_vault(&mut self, vault: VaultId, into_trash: bool) -> Result<(), VaultError> {
+        if self.is_synced() {
+            return Err(VaultError::SyncRequired);
+        }
         let personal = self.registry.personal();
         if vault == personal {
             return Err(VaultError::PersonalVault);
@@ -2065,6 +2084,12 @@ impl VaultStore {
         account.adopt_server(&registry);
         for vault in &deleted {
             account.vaults.remove(vault);
+            account.restored.retain(|_, target| target != vault);
+        }
+        for change in &changes {
+            if let Change::RestoredVault(backup, target) = change {
+                account.restored.insert(*backup, *target);
+            }
         }
         for (vault, head) in &staged.heads {
             account
@@ -2293,7 +2318,7 @@ impl VaultStore {
         match change {
             Change::Slot(name, data) => db::put_slot(connection, name, data)?,
             Change::DeleteSlot(name) => db::delete_slot(connection, name)?,
-            Change::Registry(_) => {}
+            Change::Registry(_) | Change::RestoredVault(..) => {}
             Change::Vault(id, vault) => {
                 if !self.vaults.contains_key(id) && !staged.vault_keys.contains_key(id) {
                     let key = SymmetricKey::generate()?;
@@ -2649,7 +2674,10 @@ impl VaultStore {
     fn absorb(&mut self, changes: Vec<Change>, mut staged: Staged) {
         for change in changes {
             match change {
-                Change::Slot(..) | Change::DeleteSlot(_) | Change::Registry(_) => {}
+                Change::Slot(..)
+                | Change::DeleteSlot(_)
+                | Change::Registry(_)
+                | Change::RestoredVault(..) => {}
                 Change::Vault(id, vault) => {
                     if let Some((key, _)) = staged.vault_keys.remove(&id)
                         && let Some(head) = staged.heads.get(&id)
@@ -3229,6 +3257,9 @@ mod rebase_tests;
 
 #[cfg(test)]
 mod receiver_tests;
+
+#[cfg(test)]
+mod rebase_folder_tests;
 
 #[cfg(test)]
 mod revocation_tests;

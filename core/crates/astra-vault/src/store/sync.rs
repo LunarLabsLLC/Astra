@@ -640,6 +640,7 @@ impl SyncState {
             slots: slot_digests(&tx)?,
             stale: BTreeSet::new(),
             password_reentry: false,
+            restored: BTreeMap::new(),
             server: String::new(),
             receipt_key: None,
         };
@@ -825,7 +826,7 @@ impl SyncState {
         let mut unsealed = BTreeSet::new();
         for commit in &commits {
             let header = commit.header();
-            let epoch = head.map_or(self.registry.epoch(), |head| head.header().epoch);
+            let epoch = head.map_or(header.epoch, |head| head.header().epoch);
             let expected = if header.rekey {
                 head.and(epoch.checked_add(1))
             } else {
@@ -843,6 +844,13 @@ impl SyncState {
                 commit.check_follows(previous)?;
             } else {
                 commit.check_genesis()?;
+            }
+            let cited = self
+                .entries
+                .get(usize::try_from(header.registry.0).map_err(|_| VaultError::InvalidField)?)
+                .ok_or(VaultError::Rollback)?;
+            if RegistryEntry::from_cbor(cited)?.epoch != header.epoch {
+                return Err(VaultError::Tampered);
             }
             verify_signer(&self.registry, commit)?;
             if header.rekey {
@@ -883,6 +891,9 @@ impl SyncState {
             head = Some(commit);
         }
         let head = head.ok_or(VaultError::Rollback)?;
+        if previous.is_none() && head.header().epoch != self.registry.epoch() {
+            return Err(VaultError::Tampered);
+        }
         let mut received = BTreeMap::new();
         for record in records {
             let leaf = record.leaf();
@@ -980,6 +991,15 @@ impl SyncState {
         }
         self.registry_receipt = Some(receipt);
         self.encode_checkpoint()
+    }
+
+    pub fn commits_include_rekey(commits: &[Vec<u8>]) -> Result<bool, VaultError> {
+        for commit in commits {
+            if Commit::from_cbor(commit)?.header().rekey {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn is_rekey_head(&self, vault: VaultId) -> bool {
@@ -1570,6 +1590,7 @@ impl VaultStore {
                 db::delete_vault(&tx, id, state.entries.len() + state.folders.len())?;
                 db::clear_outbox(&tx, id)?;
                 account.vaults.remove(&id);
+                account.restored.retain(|_, target| *target != id);
                 removed.insert(id);
             }
             for id in next.vault_ids() {
@@ -1842,6 +1863,9 @@ impl VaultStore {
             if before == Some(record) || remote.records.get(item) == Some(record) {
                 outbox.items.remove(item);
                 continue;
+            }
+            if previous.folders.contains_key(item) || target.folders.contains_key(item) {
+                outbox.items.remove(item);
             }
             if !previous.folders.contains_key(item)
                 && !target.folders.contains_key(item)

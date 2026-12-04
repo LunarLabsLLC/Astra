@@ -874,6 +874,10 @@ impl AstraStore {
                     return Err(AstraError::NoPendingRestore);
                 }
             };
+            if session.store.is_synced() && preview.report().vaults_created > 0 {
+                session.pending_restore = Some((ticket, preview));
+                return Err(AstraError::NotAllowed);
+            }
             Ok(summary(&session.store.apply_restore(preview)?))
         })
     }
