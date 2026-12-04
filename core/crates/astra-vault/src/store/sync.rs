@@ -1985,7 +1985,17 @@ impl VaultStore {
             }
             let local_folder = previous.folders.get(item);
             let remote_folder = target.folders.get(item);
-            if local_folder.map(|row| &row.value) == remote_folder.map(|row| &row.value) {
+            let same_folder = match (local_folder, remote_folder) {
+                (Some(local), Some(remote)) => {
+                    local.value.same_fields(&remote.value)
+                        && (!write_folder_field_clocks()
+                            || local.value == remote.value
+                            || local.value.clocks().zip(remote.value.clocks()).is_none())
+                }
+                (None, None) => true,
+                _ => false,
+            };
+            if same_folder {
                 continue;
             }
             if remote.records.get(item) != before {
@@ -2008,26 +2018,36 @@ impl VaultStore {
                             let local = &local.value;
                             let remote = &remote.value;
                             let auth = Some(authenticated);
-                            let (name, _) = pick_scalar(
+                            let clocks = local.clocks().zip(remote.clocks());
+                            let (
+                                [local_name, local_parent, local_order],
+                                [remote_name, remote_parent, remote_order],
+                            ) = clocks.unwrap_or(([local_clock; 3], [remote_clock; 3]));
+                            let (name, name_clock) = pick_scalar(
                                 Some(&base.name()),
-                                (&local.name(), local_clock),
-                                (&remote.name(), remote_clock),
+                                (&local.name(), local_name),
+                                (&remote.name(), remote_name),
                                 auth,
                             );
-                            let (parent, _) = pick_scalar(
+                            let (parent, parent_clock) = pick_scalar(
                                 Some(&base.parent()),
-                                (&local.parent(), local_clock),
-                                (&remote.parent(), remote_clock),
+                                (&local.parent(), local_parent),
+                                (&remote.parent(), remote_parent),
                                 auth,
                             );
-                            let (order, _) = pick_scalar(
+                            let (order, order_clock) = pick_scalar(
                                 Some(&base.order()),
-                                (&local.order(), local_clock),
-                                (&remote.order(), remote_clock),
+                                (&local.order(), local_order),
+                                (&remote.order(), remote_order),
                                 auth,
                             );
-                            let folder = Folder::new(name.to_owned(), parent, order)?;
-                            if &folder != remote {
+                            let mut folder = Folder::new(name.to_owned(), parent, order)?;
+                            folder.set_clocks([name_clock, parent_clock, order_clock]);
+                            if !folder.same_fields(remote)
+                                || (write_folder_field_clocks()
+                                    && clocks.is_some()
+                                    && &folder != remote)
+                            {
                                 changes.push(Change::Folder(id, *item, folder));
                             }
                             continue;
@@ -2081,10 +2101,13 @@ impl VaultStore {
         for item in misplaced {
             let mut lifted = merged_folders[&item].clone();
             lifted.set_parent(None);
-            let same_as_remote = target
-                .folders
-                .get(&item)
-                .is_some_and(|row| row.value == lifted);
+            let same_as_remote = target.folders.get(&item).is_some_and(|row| {
+                if write_folder_field_clocks() {
+                    row.value == lifted
+                } else {
+                    row.value.same_fields(&lifted)
+                }
+            });
             if same_as_remote {
                 changes.retain(|existing| {
                     !matches!(existing, Change::Folder(_, changed, _) if *changed == item)

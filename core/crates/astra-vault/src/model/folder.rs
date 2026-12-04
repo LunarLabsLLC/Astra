@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 
 use crate::cbor::{decode_canonical, encode};
+use crate::hlc::{Hlc, WireHlc};
 use crate::model::entry::{MAX_RECORD_LEN, is_valid_display_text};
 use crate::{ID_LEN, ItemId, VaultError};
 
@@ -12,6 +13,7 @@ pub struct Folder {
     name: String,
     parent: Option<ItemId>,
     order: u64,
+    clocks: [Option<Hlc>; 3],
 }
 
 impl Folder {
@@ -21,6 +23,7 @@ impl Folder {
                 name,
                 parent,
                 order,
+                clocks: [None; 3],
             })
         } else {
             Err(VaultError::InvalidField)
@@ -40,16 +43,47 @@ impl Folder {
     }
 
     pub(crate) fn set_name(&mut self, name: String) -> Result<(), VaultError> {
-        *self = Self::new(name, self.parent, self.order)?;
+        if !is_valid_display_text(&name) {
+            return Err(VaultError::InvalidField);
+        }
+        if self.name != name {
+            self.name = name;
+            self.clocks[0] = None;
+        }
         Ok(())
     }
 
     pub(crate) fn set_parent(&mut self, parent: Option<ItemId>) {
-        self.parent = parent;
+        if self.parent != parent {
+            self.parent = parent;
+            self.clocks[1] = None;
+        }
     }
 
     pub(crate) fn set_order(&mut self, order: u64) {
-        self.order = order;
+        if self.order != order {
+            self.order = order;
+            self.clocks[2] = None;
+        }
+    }
+
+    pub(crate) fn clocks(&self) -> Option<[Hlc; 3]> {
+        let [name, parent, order] = self.clocks;
+        Some([name?, parent?, order?])
+    }
+
+    pub(crate) fn set_clocks(&mut self, clocks: [Hlc; 3]) {
+        self.clocks = clocks.map(Some);
+    }
+
+    pub(crate) fn prepare_write(&mut self, enabled: bool, hlc: Hlc) {
+        self.clocks = self
+            .clocks
+            .map(|clock| enabled.then_some(clock.unwrap_or(hlc)));
+    }
+
+    pub(crate) fn same_fields(&self, other: &Self) -> bool {
+        self.name == other.name && self.parent == other.parent && self.order == other.order
     }
 
     pub(crate) fn to_cbor(&self) -> Vec<u8> {
@@ -58,6 +92,7 @@ impl Folder {
             kind: FOLDER_TYPE.to_owned(),
             order: self.order,
             parent: self.parent.map(|parent| ByteArray::new(parent.0)),
+            clocks: self.clocks().map(|clocks| clocks.map(Hlc::wire)),
         })
     }
 
@@ -66,11 +101,19 @@ impl Folder {
         if wire.kind != FOLDER_TYPE {
             return Err(VaultError::InvalidField);
         }
-        Self::new(
+        let mut folder = Self::new(
             wire.name,
             wire.parent.map(|parent| ItemId(parent.into_array())),
             wire.order,
-        )
+        )?;
+        if let Some([name, parent, order]) = wire.clocks {
+            folder.set_clocks([
+                Hlc::from_wire(name)?,
+                Hlc::from_wire(parent)?,
+                Hlc::from_wire(order)?,
+            ]);
+        }
+        Ok(folder)
     }
 }
 
@@ -82,6 +125,8 @@ struct WireFolder {
     order: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent: Option<ByteArray<ID_LEN>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clocks: Option<[WireHlc; 3]>,
 }
 
 #[derive(Deserialize)]
@@ -102,5 +147,40 @@ pub(crate) fn record_kind(bytes: &[u8]) -> Result<RecordKind, VaultError> {
         FOLDER_TYPE => Ok(RecordKind::Folder),
         "totp" | "hotp" => Ok(RecordKind::Entry),
         _ => Err(VaultError::InvalidField),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ciborium::Value;
+
+    #[test]
+    fn both_folder_encodings_round_trip_and_reject_unknown_fields() {
+        let mut folder = Folder::new("Work".to_owned(), Some(ItemId([1; ID_LEN])), 5).unwrap();
+        let legacy = hex::decode(concat!(
+            "a4646e616d6564576f726b647479706566666f6c646572656f7264657205",
+            "66706172656e745001010101010101010101010101010101"
+        ))
+        .unwrap();
+        assert_eq!(folder.to_cbor(), legacy);
+        let clocks = [10, 20, 30].map(|ms| Hlc::at(ms, crate::DeviceId([2; ID_LEN])));
+        folder.set_clocks(clocks);
+        for (bytes, expected_clocks) in [(legacy, None), (folder.to_cbor(), Some(clocks))] {
+            let decoded = Folder::from_cbor(&bytes).unwrap();
+            assert!(decoded.same_fields(&folder));
+            assert_eq!(decoded.clocks(), expected_clocks);
+            assert_eq!(decoded.to_cbor(), bytes);
+
+            let mut value: Value = ciborium::from_reader(bytes.as_slice()).unwrap();
+            let Value::Map(fields) = &mut value else {
+                panic!("expected folder map");
+            };
+            fields.push((Value::Text("extra".to_owned()), Value::Bool(true)));
+            assert_eq!(
+                Folder::from_cbor(&encode(&value)).err(),
+                Some(VaultError::NonCanonical)
+            );
+        }
     }
 }
