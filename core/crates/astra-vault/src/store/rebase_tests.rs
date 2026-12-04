@@ -300,6 +300,99 @@ fn concurrent_renames_of_one_folder_keep_the_later_one_and_keep_syncing() {
     reopen(&mut synced, &fixture.path);
     assert_eq!(pull(&mut synced, id, 1), Ok(()));
     assert_eq!(folder_name(&synced.store, id, ctx.work), "Remote");
+    let legacy = synced.store.folder(id, ctx.work).unwrap();
+    assert!(legacy.clocks().is_none());
+    assert_eq!(
+        legacy.to_cbor(),
+        synced.remote.folder(id, ctx.work).unwrap().to_cbor()
+    );
+}
+
+#[test]
+fn a_later_reorder_does_not_override_a_newer_peer_rename() {
+    let fixture = fixture();
+    let (mut synced, ctx) = synced(&fixture.path);
+    let (id, item) = (ctx.id, ctx.work);
+    assert!(synced.store.folder(id, item).unwrap().clocks().is_none());
+    TEST_WRITE_FOLDER_FIELD_CLOCKS.set(true);
+
+    let a = synced.store.device;
+    let b = synced.remote.device;
+    let start = synced.now + HOUR;
+    synced.store.clock.set(Some(Hlc::at(start + 10, a)));
+    synced.store.rename_folder(id, item, "Personal").unwrap();
+    assert_eq!(
+        synced.store.folder(id, item).unwrap().clocks().unwrap()[0].ms(),
+        start + 10
+    );
+    synced.remote.clock.set(Some(Hlc::at(start + 20, b)));
+    synced.remote.rename_folder(id, item, "Projects").unwrap();
+    synced.store.clock.set(Some(Hlc::at(start + 30, a)));
+    synced.store.reorder_folder(id, item, 2).unwrap();
+    let reordered = synced.store.folder(id, item).unwrap().order();
+    let order_clock = synced.store.folder(id, item).unwrap().clocks().unwrap()[2];
+    let peer_name_clock = synced.remote.folder(id, item).unwrap().clocks().unwrap()[0];
+    assert_eq!(order_clock.ms(), start + 30);
+    assert_eq!(peer_name_clock.ms(), start + 20);
+    synced.now = start + 50;
+
+    reopen(&mut synced, &fixture.path);
+    assert_eq!(pull(&mut synced, id, 0), Ok(()));
+    let folder = synced.store.folder(id, item).unwrap();
+    assert_eq!(folder.name(), "Projects");
+    assert_eq!(folder.order(), reordered);
+    let clocks = folder.clocks().unwrap();
+    assert_eq!(clocks[0], peer_name_clock);
+    assert_eq!(clocks[2], order_clock);
+
+    reopen(&mut synced, &fixture.path);
+    assert_eq!(
+        synced.store.folder(id, item).unwrap().clocks(),
+        Some(clocks)
+    );
+    synced.remote.clock.set(Some(Hlc::at(start + 40, b)));
+    synced.remote.rename_folder(id, item, "Shared").unwrap();
+    assert_eq!(pull(&mut synced, id, 1), Ok(()));
+    reopen(&mut synced, &fixture.path);
+    let folder = synced.store.folder(id, item).unwrap();
+    assert_eq!(folder.name(), "Shared");
+    assert_eq!(folder.order(), reordered);
+    assert_eq!(folder.clocks().unwrap()[2], order_clock);
+    TEST_WRITE_FOLDER_FIELD_CLOCKS.set(false);
+}
+
+#[test]
+fn a_clocked_peer_and_legacy_writer_merge_using_the_record_clocks() {
+    let fixture = fixture();
+    let (mut synced, ctx) = synced(&fixture.path);
+    let (id, item) = (ctx.id, ctx.work);
+    let start = synced.now + HOUR;
+
+    TEST_WRITE_FOLDER_FIELD_CLOCKS.set(true);
+    let b = synced.remote.device;
+    synced.remote.clock.set(Some(Hlc::at(start + 10, b)));
+    synced.remote.rename_folder(id, item, "Peer").unwrap();
+    TEST_WRITE_FOLDER_FIELD_CLOCKS.set(false);
+
+    let a = synced.store.device;
+    synced.store.clock.set(Some(Hlc::at(start + 20, a)));
+    synced.store.rename_folder(id, item, "Local").unwrap();
+    TEST_WRITE_FOLDER_FIELD_CLOCKS.set(true);
+    synced.remote.clock.set(Some(Hlc::at(start + 30, b)));
+    synced.remote.reorder_folder(id, item, 2).unwrap();
+    TEST_WRITE_FOLDER_FIELD_CLOCKS.set(false);
+    let reordered = synced.remote.folder(id, item).unwrap().order();
+
+    synced.now = start + 50;
+    assert_eq!(pull(&mut synced, id, 0), Ok(()));
+    reopen(&mut synced, &fixture.path);
+    let folder = synced.store.folder(id, item).unwrap();
+    assert_eq!(folder.name(), "Peer");
+    assert_eq!(folder.order(), reordered);
+    assert!(folder.clocks().is_some());
+    synced.store.rename_folder(id, item, "Local edit").unwrap();
+    reopen(&mut synced, &fixture.path);
+    assert!(synced.store.folder(id, item).unwrap().clocks().is_none());
 }
 
 #[test]

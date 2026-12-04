@@ -217,6 +217,21 @@ struct Opened {
     combined_slot: bool,
 }
 
+const WRITE_FOLDER_FIELD_CLOCKS: bool = false;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_WRITE_FOLDER_FIELD_CLOCKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn write_folder_field_clocks() -> bool {
+    #[cfg(test)]
+    if TEST_WRITE_FOLDER_FIELD_CLOCKS.get() {
+        return true;
+    }
+    WRITE_FOLDER_FIELD_CLOCKS
+}
+
 #[derive(Default)]
 struct Staged {
     vault_keys: BTreeMap<VaultId, (SymmetricKey, WrappedKey)>,
@@ -228,6 +243,7 @@ struct Staged {
     tombstones: BTreeMap<(VaultId, ItemId), u64>,
     kinds: BTreeMap<(VaultId, ItemId), RecordKind>,
     entry_counts: BTreeMap<VaultId, usize>,
+    written_folders: BTreeMap<(VaultId, ItemId), Folder>,
     outbox: BTreeMap<VaultId, VaultOutbox>,
 }
 
@@ -2361,17 +2377,23 @@ impl VaultStore {
                 staged,
                 *vault,
                 *item,
-                RecordKind::Entry,
+                (RecordKind::Entry, self.next_hlc()?),
                 &entry.to_cbor(),
             )?,
-            Change::Folder(vault, item, folder) => self.write_record(
-                connection,
-                staged,
-                *vault,
-                *item,
-                RecordKind::Folder,
-                &folder.to_cbor(),
-            )?,
+            Change::Folder(vault, item, folder) => {
+                let hlc = self.next_hlc()?;
+                let mut folder = folder.clone();
+                folder.prepare_write(write_folder_field_clocks(), hlc);
+                self.write_record(
+                    connection,
+                    staged,
+                    *vault,
+                    *item,
+                    (RecordKind::Folder, hlc),
+                    &folder.to_cbor(),
+                )?;
+                staged.written_folders.insert((*vault, *item), folder);
+            }
             Change::Delete(vault, item) => {
                 let base = self.base_version(*vault, *item);
                 let version = next_position(
@@ -2421,7 +2443,7 @@ impl VaultStore {
         staged: &mut Staged,
         vault: VaultId,
         item: ItemId,
-        kind: RecordKind,
+        (kind, hlc): (RecordKind, Hlc),
         plaintext: &[u8],
     ) -> Result<(), VaultError> {
         let state = self.vaults.get(&vault);
@@ -2502,7 +2524,6 @@ impl VaultStore {
         staged.versions.insert((vault, item), version);
         staged.kinds.insert((vault, item), kind);
         staged.tombstones.remove(&(vault, item));
-        let hlc = self.next_hlc()?;
         staged.changes.entry(vault).or_default().insert(
             item,
             RecordChange {
@@ -2750,6 +2771,10 @@ impl VaultStore {
                     }
                 }
                 Change::Folder(vault, item, folder) => {
+                    let folder = staged
+                        .written_folders
+                        .remove(&(vault, item))
+                        .unwrap_or(folder);
                     let version = staged.versions.get(&(vault, item)).copied().unwrap_or(1);
                     let fresh = staged.item_keys.remove(&(vault, item));
                     if let Some(state) = self.vaults.get_mut(&vault) {
