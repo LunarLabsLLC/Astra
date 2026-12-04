@@ -695,7 +695,7 @@ fn three_way<T: Clone + PartialEq>(
     }
 }
 
-fn pick_scalar<T: Clone + PartialEq>(
+pub(crate) fn pick_scalar<T: Clone + PartialEq>(
     base: Option<&T>,
     local: (&T, Hlc),
     remote: (&T, Hlc),
@@ -1565,13 +1565,13 @@ mod tests {
         let mut local = base.clone();
         local.fields.trashed = Some(5);
         local.clock.trashed = hlc(20, 1);
+        local.fields.folder = Some(MISSING_FOLDER);
+        local.clock.folder = hlc(20, 1);
         local.fields.name = Some("Local".to_owned());
         local.clock.name = hlc(20, 1);
         let mut remote = base.clone();
         remote.fields.trashed = None;
         remote.clock.trashed = hlc(40, 2);
-        remote.fields.folder = Some(MISSING_FOLDER);
-        remote.clock.folder = hlc(40, 2);
         let merged = merge_one(
             Some(&base),
             &Presence::Live(Box::new(local)),

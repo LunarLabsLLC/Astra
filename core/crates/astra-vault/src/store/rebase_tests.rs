@@ -318,16 +318,22 @@ fn a_later_local_rename_wins_over_an_earlier_remote_rename() {
 }
 
 #[test]
-fn reordering_one_folder_on_each_device_merges_without_going_stale() {
+fn a_local_folder_rename_survives_a_later_peer_reorder() {
     let fixture = fixture();
     let (mut synced, ctx) = synced(&fixture.path);
     let id = ctx.id;
+    let original = synced.store.folder(id, ctx.work).unwrap().order();
     synced.store.rename_folder(id, ctx.work, "Local").unwrap();
-    synced.remote.reorder_folder(id, ctx.solo, 0).unwrap();
+    pause();
+    synced.remote.reorder_folder(id, ctx.work, 2).unwrap();
+    let reordered = synced.remote.folder(id, ctx.work).unwrap().order();
+    assert_ne!(original, reordered);
     assert_eq!(pull(&mut synced, id, 0), Ok(()));
     reopen(&mut synced, &fixture.path);
     assert_eq!(pull(&mut synced, id, 1), Ok(()));
-    assert!(synced.store.folder(id, ctx.play).is_ok());
+    let folder = synced.store.folder(id, ctx.work).unwrap();
+    assert_eq!(folder.name(), "Local");
+    assert_eq!(folder.order(), reordered);
 }
 
 #[test]

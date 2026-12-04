@@ -1,6 +1,6 @@
 use super::*;
 use crate::commit::{Leaf, RekeyRecords, SealedRecord, verify_rekey};
-use crate::merge::remote_hlc_accepted;
+use crate::merge::{pick_scalar, remote_hlc_accepted};
 use crate::store::rotation::{
     EpochRecovery, ExpectedRotationBlob, RotationSeals, open_rotation_blob,
 };
@@ -71,6 +71,21 @@ pub enum SyncRecordState {
 }
 
 impl SyncRecord {
+    fn row(
+        &self,
+        vault: VaultId,
+        envelope: &[u8],
+        wrapped_key: &[u8],
+    ) -> Result<db::RecordRow, VaultError> {
+        Ok(db::RecordRow {
+            vault,
+            item: self.item,
+            version: self.version,
+            envelope: Envelope::from_cbor(envelope)?,
+            wrapped_key: WrappedKey::from_cbor(wrapped_key)?,
+        })
+    }
+
     fn leaf(&self) -> Leaf {
         Leaf {
             item: self.item,
@@ -1826,13 +1841,7 @@ impl VaultStore {
                 SyncRecordState::Live {
                     envelope,
                     wrapped_key,
-                } => remote.open_record(&db::RecordRow {
-                    vault: id,
-                    item: record.item,
-                    version: record.version,
-                    envelope: Envelope::from_cbor(envelope)?,
-                    wrapped_key: WrappedKey::from_cbor(wrapped_key)?,
-                })?,
+                } => remote.open_record(&record.row(id, envelope, wrapped_key)?)?,
                 SyncRecordState::Deleted => {
                     remote.tombstones.insert(record.item, record.version);
                 }
@@ -1970,6 +1979,46 @@ impl VaultStore {
                 match remote_suffix_clocks.get(item).copied() {
                     Some(remote_clock) => {
                         let local_clock = *local_clocks.get(item).ok_or(VaultError::NotFound)?;
+                        if let (Some(local), Some(remote), Some(base_record)) =
+                            (local_folder, remote_folder, before)
+                            && let SyncRecordState::Live {
+                                envelope,
+                                wrapped_key,
+                            } = &base_record.state
+                        {
+                            let (_, plaintext) = db::open_record(
+                                &base_record.row(id, envelope, wrapped_key)?,
+                                &previous.key,
+                                base.head.header().min_suite,
+                            )?;
+                            let base = Folder::from_cbor(plaintext.as_bytes())?;
+                            let local = &local.value;
+                            let remote = &remote.value;
+                            let auth = Some(authenticated);
+                            let (name, _) = pick_scalar(
+                                Some(&base.name()),
+                                (&local.name(), local_clock),
+                                (&remote.name(), remote_clock),
+                                auth,
+                            );
+                            let (parent, _) = pick_scalar(
+                                Some(&base.parent()),
+                                (&local.parent(), local_clock),
+                                (&remote.parent(), remote_clock),
+                                auth,
+                            );
+                            let (order, _) = pick_scalar(
+                                Some(&base.order()),
+                                (&local.order(), local_clock),
+                                (&remote.order(), remote_clock),
+                                auth,
+                            );
+                            let folder = Folder::new(name.to_owned(), parent, order)?;
+                            if &folder != remote {
+                                changes.push(Change::Folder(id, *item, folder));
+                            }
+                            continue;
+                        }
                         if remote_folder.is_none()
                             || (remote_hlc_accepted(remote_clock, Some(authenticated))
                                 && local_clock < remote_clock)
