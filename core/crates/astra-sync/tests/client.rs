@@ -1079,3 +1079,72 @@ fn account_link_status_and_claim_verify_proof_and_receipt() {
         Err(SyncError::Tampered)
     );
 }
+
+#[test]
+fn paged_history_is_verified_page_by_page() {
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    store.create_folder(vault, "Paged", None).unwrap();
+    let local = store.sync_state().unwrap();
+    let (commit, _) = local.vault_snapshot(vault).unwrap();
+    let (seq, hash, _) = local.vault_head(vault).unwrap();
+    let signer = store.sync_signer().unwrap();
+
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let response = server.heads(
+        &client,
+        registry,
+        vec![ReceiptVault {
+            seq: 1 << 40,
+            hash: [7; 32],
+            ..previous
+        }],
+    );
+    let mut pull = client.begin_pull(&store, &request, &response).unwrap();
+    let read = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+    assert!(pull.page_vault(&read).unwrap());
+    let history = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+    let garbage = CommitsReadResponse {
+        commits: vec![vec![0]; 1000],
+        records: Vec::new(),
+        receipt: None,
+    };
+    assert!(
+        pull.accept_vault(&history, &garbage.to_cbor().unwrap())
+            .is_err()
+    );
+    let history = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+    let forged = CommitsReadResponse {
+        commits: vec![commit.clone()[..commit.len() - 1].to_vec()],
+        records: Vec::new(),
+        receipt: None,
+    };
+    assert!(
+        pull.accept_vault(&history, &forged.to_cbor().unwrap())
+            .is_err()
+    );
+    drop(pull);
+
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let response = server.heads(
+        &client,
+        registry,
+        vec![ReceiptVault {
+            seq,
+            hash,
+            ..previous
+        }],
+    );
+    let mut pull = client.begin_pull(&store, &request, &response).unwrap();
+    let read = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+    assert!(pull.page_vault(&read).unwrap());
+    let history = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+    let genuine = CommitsReadResponse {
+        commits: vec![commit],
+        records: Vec::new(),
+        receipt: None,
+    };
+    pull.accept_vault(&history, &genuine.to_cbor().unwrap())
+        .unwrap();
+}
