@@ -3202,6 +3202,9 @@ fn password_identity_slot(
 }
 
 #[cfg(test)]
+mod rebase_tests;
+
+#[cfg(test)]
 mod receiver_tests;
 
 #[cfg(test)]
