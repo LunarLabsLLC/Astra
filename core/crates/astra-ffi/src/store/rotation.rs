@@ -390,23 +390,7 @@ impl SyncLink<'_> {
                 client.accept_rotation_append(&request, response.body_for(&[200, 201])?)?
             }
             (401, Some(SyncErrorCode::DeviceRevoked)) => {
-                let fresh = store.outgoing_signer()?;
-                let request =
-                    client.rotation_heads(&fresh.signer(store), fresh.device(), stamp()?)?;
-                let response = self.send((&request).into())?;
-                if response.status == 401 {
-                    store.cancel_rotation()?;
-                    return Err(AstraError::DeviceRevoked);
-                }
-                let receipt = client.accept_rotation_heads(
-                    &request,
-                    fresh.device(),
-                    response.body_for(&[200])?,
-                )?;
-                if receipt.registry != outgoing.head {
-                    return Err(AstraError::SyncHeadMoved);
-                }
-                receipt.to_cbor()
+                self.landed_rotation(store, &client, &outgoing, AstraError::DeviceRevoked)?
             }
             (408 | 429 | 500..=599, _) => {
                 return Err(AstraError::SyncHttp {
@@ -422,15 +406,50 @@ impl SyncLink<'_> {
                     | SyncErrorCode::InvalidRequest),
                 ),
             ) => {
-                store.cancel_rotation()?;
-                return Err(match code {
+                let refused = match code {
                     SyncErrorCode::RekeyPending => AstraError::RekeyPending,
                     _ => AstraError::SyncHeadMoved,
-                });
+                };
+                self.landed_rotation(store, &client, &outgoing, refused)?
             }
             (status, _) => return Err(AstraError::SyncHttp { status }),
         };
         Ok(store.install_outgoing(device_key, password, &receipt)?)
+    }
+
+    fn landed_rotation(
+        &self,
+        store: &mut VaultStore,
+        client: &Client,
+        outgoing: &astra_vault::OutgoingRotation,
+        refused: AstraError,
+    ) -> Result<Vec<u8>, AstraError> {
+        let fresh = store.outgoing_signer()?;
+        let request = client.rotation_heads(&fresh.signer(store), fresh.device(), stamp()?)?;
+        let response = self.send((&request).into())?;
+        if response.status != 401 {
+            let receipt = client.accept_rotation_heads(
+                &request,
+                fresh.device(),
+                response.body_for(&[200])?,
+            )?;
+            if receipt.registry != outgoing.head {
+                return Err(AstraError::SyncHeadMoved);
+            }
+            return Ok(receipt.to_cbor());
+        }
+        let device = store.device_id();
+        let request = client.rotation_heads(&store.sync_signer()?, device, stamp()?)?;
+        let response = self.send((&request).into())?;
+        if response.status == 401 {
+            return Err(AstraError::DeviceRevoked);
+        }
+        let receipt = client.accept_rotation_heads(&request, device, response.body_for(&[200])?)?;
+        if receipt.registry == outgoing.head {
+            return Err(AstraError::SyncIntegrity);
+        }
+        store.cancel_rotation()?;
+        Err(refused)
     }
 
     fn deliver_rotation(&self, store: &mut VaultStore) -> Result<(), AstraError> {
