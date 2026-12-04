@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en" class="t-dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Astra · Scala Studios</title>
+<meta name="description" content="Astra keeps your sign-in codes in one encrypted vault on your phone, with import, sync and no account needed.">
+<link rel="icon" href="../../assets/brand/app-icon/small/app-icon-24.svg" type="image/svg+xml">
+<link rel="stylesheet" href="store.css">
+<style>
+  body { min-height: 100vh; display: grid; place-items: center; padding: 64px 16px; }
+  .showcase { width: 100%; max-width: 1136px; display: grid; grid-template-columns: 1fr; grid-template-areas: "tabs" "phone" "platform" "copy"; }
+  [role="tablist"] { grid-area: tabs; display: flex; border-bottom: 1px solid var(--border-subtle); }
+  [role="tab"] { position: relative; flex: 1; min-width: 0; height: 44px; padding: 0 8px; border: 0; background: none; font: 500 14px/1 var(--font-body); color: var(--text-tertiary); cursor: pointer; border-radius: var(--radius-xs); transition: color var(--duration-fast) var(--easing-standard); }
+  [role="tab"]:hover { color: var(--text-secondary); }
+  [role="tab"][aria-selected="true"] { color: var(--text-primary); }
+  [role="tab"][aria-selected="true"]::after { content: ""; position: absolute; inset: auto 0 -1px; height: 2px; background: var(--accent); }
+  [role="tab"] .long { display: none; }
+  :focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset); }
+  .phones { grid-area: phone; display: grid; justify-self: center; width: clamp(240px, 70vw, 300px); margin-top: 40px; }
+  .phones > .phone { grid-area: 1 / 1; align-self: center; justify-self: center; width: 100%; opacity: 0; visibility: hidden; transition: opacity var(--duration-slow) var(--easing-standard), visibility var(--duration-slow); }
+  .phones > .phone[data-platform="android"] { width: 96.4%; }
+  .phones > .phone.on { opacity: 1; visibility: visible; }
+  [role="tabpanel"] { grid-area: copy; margin-top: 40px; display: flex; flex-direction: column; gap: 16px; max-width: 560px; border-radius: var(--radius-sm); }
+  h2 { font-size: 36px; line-height: 1.08; }
+  [role="tabpanel"] p { font-size: 18px; line-height: 1.5; color: var(--text-secondary); max-width: 52ch; }
+  .platform { grid-area: platform; justify-self: center; margin-top: 32px; display: inline-flex; padding: 4px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); }
+  .platform button { height: 36px; padding: 0 20px; border: 0; border-radius: var(--radius-xs); background: none; font: 500 14px/1 var(--font-body); color: var(--text-tertiary); cursor: pointer; transition: color var(--duration-fast) var(--easing-standard), background var(--duration-fast) var(--easing-standard); }
+  .platform button:hover { color: var(--text-primary); }
+  .platform button[aria-pressed="true"] { background: var(--bg-raised); color: var(--text-primary); }
+  @media (min-width: 640px) {
+    [role="tab"] .short { display: none; }
+    [role="tab"] .long { display: inline; }
+  }
+  @media (min-width: 1024px) {
+    .showcase { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 1fr auto auto 1fr auto; grid-template-areas: ". phone" "tabs phone" "copy phone" ". phone" ". platform"; column-gap: 96px; }
+    [role="tablist"] { flex-direction: column; width: fit-content; border-bottom: 0; border-left: 1px solid var(--border-subtle); }
+    [role="tab"] { flex: none; height: 48px; padding: 0 24px; text-align: left; font-size: 18px; }
+    [role="tab"][aria-selected="true"]::after { inset: 0 auto 0 -1px; width: 2px; height: auto; }
+    .phones { width: 340px; margin-top: 0; }
+    [role="tabpanel"] { margin-top: 32px; }
+    h2 { font-size: 52px; }
+  }
+  @media (min-width: 1280px) { .phones { width: 380px; } }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main class="showcase">
+  <div role="tablist" aria-label="Astra features"></div>
+  <div class="phones"></div>
+  <div role="tabpanel" tabindex="0"><h2></h2><p></p></div>
+  <div class="platform" role="group" aria-label="Platform"></div>
+</main>
+<script src="frames.js"></script>
+<script>
+  const short = { codes: "Codes", add: "Add", import: "Import", detail: "Details", locked: "Unlock", sync: "Sync" };
+  const tablist = document.querySelector("[role=tablist]");
+  const panel = document.querySelector("[role=tabpanel]");
+  const phones = document.querySelector(".phones");
+  const group = document.querySelector(".platform");
+  const state = { active: 0, platform: "ios" };
+
+  const tabs = frames.map((frame, i) => {
+    const tab = document.createElement("button");
+    tab.type = "button";
+    tab.role = "tab";
+    tab.id = `tab-${frame.id}`;
+    tab.setAttribute("aria-controls", "panel");
+    tab.innerHTML = `<span class="short">${short[frame.id]}</span><span class="long">${frame.label}</span>`;
+    tab.addEventListener("click", () => select(i));
+    tablist.append(tab);
+    for (const id of Object.keys(platforms)) {
+      const figure = phone(id, frame.id, frame.alt);
+      figure.dataset.platform = id;
+      figure.dataset.frame = frame.id;
+      phones.append(figure);
+    }
+    return tab;
+  });
+  panel.id = "panel";
+
+  const buttons = Object.entries(platforms).map(([id, p]) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = p.label;
+    button.addEventListener("click", () => { state.platform = id; render(); });
+    group.append(button);
+    return [id, button];
+  });
+
+  const keys = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+  tablist.addEventListener("keydown", (event) => {
+    let next = state.active;
+    if (event.key in keys) next = (state.active + keys[event.key] + frames.length) % frames.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = frames.length - 1;
+    else return;
+    event.preventDefault();
+    select(next);
+    tabs[next].focus();
+  });
+
+  function select(i) { state.active = i; render(); }
+
+  function render() {
+    const frame = frames[state.active];
+    tabs.forEach((tab, i) => {
+      tab.setAttribute("aria-selected", String(i === state.active));
+      tab.tabIndex = i === state.active ? 0 : -1;
+    });
+    panel.setAttribute("aria-labelledby", tabs[state.active].id);
+    panel.querySelector("h2").innerHTML = frame.title;
+    panel.querySelector("p").textContent = frame.text[state.platform];
+    for (const figure of phones.children) {
+      const on = figure.dataset.frame === frame.id && figure.dataset.platform === state.platform;
+      figure.classList.toggle("on", on);
+      figure.setAttribute("aria-hidden", String(!on));
+    }
+    for (const [id, button] of buttons) button.setAttribute("aria-pressed", String(id === state.platform));
+  }
+
+  render();
+</script>
+</body>
+</html>
