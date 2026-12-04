@@ -349,6 +349,23 @@ fn a_remote_folder_delete_wins_over_a_local_rename_of_the_same_folder() {
 }
 
 #[test]
+fn a_local_rename_then_delete_converges_with_a_remote_delete_of_the_same_folder() {
+    let fixture = fixture();
+    let (mut synced, ctx) = synced(&fixture.path);
+    let id = ctx.id;
+    synced.remote.delete_folder(id, ctx.work).unwrap();
+    pause();
+    synced.store.rename_folder(id, ctx.work, "Local").unwrap();
+    synced.store.delete_folder(id, ctx.work).unwrap();
+    assert_eq!(pull(&mut synced, id, 0), Ok(()));
+    assert!(synced.store.folder(id, ctx.work).is_err());
+    reopen(&mut synced, &fixture.path);
+    assert_eq!(pull(&mut synced, id, 1), Ok(()));
+    assert!(synced.store.folder(id, ctx.work).is_err());
+    assert!(synced.remote.folder(id, ctx.work).is_err());
+}
+
+#[test]
 fn a_folder_created_under_a_folder_deleted_remotely_moves_to_the_top_level() {
     merged_tree_case(
         |store, ctx| {

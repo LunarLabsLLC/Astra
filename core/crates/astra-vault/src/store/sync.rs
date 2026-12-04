@@ -1942,7 +1942,14 @@ impl VaultStore {
         let remote_rekeyed = history.remote.iter().any(|commit| commit.header().rekey);
         for (item, record) in &local.records {
             let before = base.records.get(item);
-            if before == Some(record) || remote.records.get(item) == Some(record) {
+            if before == Some(record)
+                || remote.records.get(item) == Some(record)
+                || (matches!(record.state, SyncRecordState::Deleted)
+                    && remote
+                        .records
+                        .get(item)
+                        .is_some_and(|remote| matches!(remote.state, SyncRecordState::Deleted)))
+            {
                 outbox.items.remove(item);
                 continue;
             }
