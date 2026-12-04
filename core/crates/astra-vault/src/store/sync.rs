@@ -671,6 +671,34 @@ impl SyncState {
         }
     }
 
+    pub fn check_history(
+        &self,
+        vault: VaultId,
+        buffered: &[Vec<u8>],
+        page: &[Vec<u8>],
+        pinned: Option<u64>,
+    ) -> Result<(), VaultError> {
+        let mut previous = match buffered.last() {
+            Some(bytes) => Some(Commit::from_cbor(bytes)?),
+            None => self.vaults.get(&vault).map(|state| state.head.clone()),
+        };
+        for bytes in page {
+            let commit = Commit::from_cbor(bytes)?;
+            if commit.header().vault != vault {
+                return Err(VaultError::InvalidField);
+            }
+            match &previous {
+                Some(previous) => commit.check_follows(previous)?,
+                None => commit.check_genesis()?,
+            }
+            if pinned.is_none_or(|pinned| commit.header().seq > pinned) {
+                verify_signer(&self.registry, &commit)?;
+            }
+            previous = Some(commit);
+        }
+        Ok(())
+    }
+
     pub fn receive_pairing_snapshot(
         &mut self,
         vault: VaultId,

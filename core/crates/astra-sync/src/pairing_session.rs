@@ -555,6 +555,22 @@ impl PairingBootstrap {
         Ok(())
     }
 
+    pub fn check_history(
+        &self,
+        vault: VaultId,
+        history: &[Vec<u8>],
+        page: &[Vec<u8>],
+    ) -> Result<(), SyncError> {
+        let pin = self
+            .vault_pins()
+            .iter()
+            .find(|pin| pin.vault == vault)
+            .ok_or(SyncError::MissingVault)?;
+        self.state
+            .check_history(vault, history, page, Some(pin.seq))
+            .map_err(pairing_vault_error)
+    }
+
     pub fn receive_snapshot(
         &mut self,
         vault: VaultId,
