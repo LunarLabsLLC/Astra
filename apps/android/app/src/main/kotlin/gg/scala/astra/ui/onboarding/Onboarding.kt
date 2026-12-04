@@ -178,6 +178,7 @@ private fun PasswordStep(model: AppModel, method: UnlockMethod, onBack: () -> Un
 
 @Composable
 fun RecoveryKeyStep(model: AppModel, step: String?, done: () -> Unit) {
+    val replacement = model.syncStatus?.registered == true
     val key = remember { model.pendingRecoveryKey() }
     var saved by remember { mutableStateOf(false) }
     var confirmSkip by remember { mutableStateOf(false) }
@@ -188,11 +189,11 @@ fun RecoveryKeyStep(model: AppModel, step: String?, done: () -> Unit) {
 
     Screen(bottom = {
         AstraButton("Continue", { finish(true) }, enabled = saved)
-        AstraButton("Skip", { confirmSkip = true }, kind = ButtonKind.TEXT)
+        if (!replacement) AstraButton("Skip", { confirmSkip = true }, kind = ButtonKind.TEXT)
     }) {
         step?.let { Text(it, style = Type.labelSmall, color = Palette.textSecondary) }
         Heading("Save your Recovery Key", Type.display)
-        Body(Messages.RECOVERY_KEY_STEP)
+        Body(if (replacement) "Save this key to recover your vault. It replaces your previous Recovery Key." else Messages.RECOVERY_KEY_STEP)
         if (key != null) {
             FlowRow(
                 Modifier.fillMaxWidth(),
@@ -203,7 +204,9 @@ fun RecoveryKeyStep(model: AppModel, step: String?, done: () -> Unit) {
             }
             AstraButton("Copy", { model.copy(key) }, kind = ButtonKind.SECONDARY)
         }
-        Banner("It doesn't replace a lost phone", "This vault lives only on this phone. The key has nothing else to open.")
+        if (!replacement) {
+            Banner("It doesn't replace a lost phone", "This vault lives only on this phone. The key has nothing else to open.")
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(saved, { saved = it }, colors = CheckboxDefaults.colors(checkedColor = Palette.accent))
             Text("I've saved it somewhere safe", style = Type.body, color = Palette.text)

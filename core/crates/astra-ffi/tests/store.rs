@@ -3449,27 +3449,34 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
     let second_id = this(&second);
     let third_id = this(&third);
     assert_eq!(
-        first.revoke_synced_device(
-            first_id.clone(),
-            password_credential(),
-            None,
-            password(),
-            recovery_text(),
-            transport.clone(),
-        ),
-        Err(AstraError::NotFound)
+        first
+            .revoke_synced_device(
+                first_id.clone(),
+                password_credential(),
+                None,
+                password(),
+                recovery_text(),
+                transport.clone(),
+            )
+            .err(),
+        Some(AstraError::NotFound)
     );
     assert_eq!(
-        first.revoke_device(
-            third_id.clone(),
-            password_credential(),
-            None,
-            password(),
-            recovery_text(),
-        ),
-        Err(AstraError::NotAllowed)
+        first
+            .revoke_device(
+                third_id.clone(),
+                password_credential(),
+                None,
+                password(),
+                recovery_text(),
+            )
+            .err(),
+        Some(AstraError::NotAllowed)
     );
 
+    let pre_revoke_backup = first
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
     second
         .rename_vault(vault.clone(), "Edited before the key update".to_owned())
         .unwrap();
@@ -3483,6 +3490,31 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
             transport.clone(),
         )
         .unwrap();
+    let replacement = first.pending_new_recovery_key().unwrap().unwrap();
+    assert!(
+        first
+            .preview_restore(
+                pre_revoke_backup,
+                BackupCredential::RecoveryKey {
+                    recovery_key: replacement.grouped().into_bytes().into(),
+                },
+            )
+            .is_err()
+    );
+    let post_revoke_backup = first
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
+    assert!(
+        first
+            .preview_restore(
+                post_revoke_backup,
+                BackupCredential::RecoveryKey {
+                    recovery_key: replacement.grouped().into_bytes().into(),
+                },
+            )
+            .is_ok()
+    );
+    first.finish_new_recovery_key(true).unwrap();
     assert_eq!(first.rotation_status().unwrap(), RotationStatus::Idle);
     assert_eq!(first.synced_devices(transport.clone()).unwrap().len(), 2);
     assert_eq!(
@@ -3525,15 +3557,17 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
 
     proxy_registry_response.store(true, Ordering::SeqCst);
     assert_eq!(
-        first.revoke_synced_device(
-            second_id.clone(),
-            password_credential(),
-            None,
-            password(),
-            recovery_text(),
-            lossy.clone(),
-        ),
-        Err(AstraError::SyncHttp { status: 403 })
+        first
+            .revoke_synced_device(
+                second_id.clone(),
+                password_credential(),
+                None,
+                password(),
+                Some(replacement.grouped().into_bytes().into()),
+                lossy.clone(),
+            )
+            .err(),
+        Some(AstraError::SyncHttp { status: 403 })
     );
     assert_eq!(
         first.rotation_status().unwrap(),
@@ -3566,6 +3600,8 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
         .continue_rotation(None, password(), None, transport.clone())
         .unwrap();
     assert_eq!(first.rotation_status().unwrap(), RotationStatus::Idle);
+    assert!(first.pending_new_recovery_key().unwrap().is_some());
+    first.finish_new_recovery_key(true).unwrap();
     let remaining = first.synced_devices(transport.clone()).unwrap();
     assert_eq!(remaining.len(), 1);
     assert!(remaining[0].this_device);
@@ -3756,6 +3792,7 @@ fn labels_devices_and_rotates_without_forks_through_scala_cloud() {
         ]
     );
 
+    first.finish_new_recovery_key(true).unwrap();
     let replacement = first.replace_recovery_key(password_credential()).unwrap();
     assert_eq!(
         first.confirm_recovery_key(None, password()),

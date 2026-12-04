@@ -207,13 +207,7 @@ fn a_synced_store_replaces_its_recovery_key_only_through_the_server() {
         .collect();
     assert_eq!(
         kinds,
-        [
-            "set-recovery",
-            "keyring",
-            "add-device",
-            "replace-device",
-            "epoch"
-        ]
+        ["set-recovery", "add-device", "replace-device", "epoch"]
     );
     assert_eq!(first.sync_state().err(), Some(VaultError::RotationRequired));
 
@@ -284,10 +278,12 @@ fn an_unsent_synced_rotation_is_dropped_and_a_sent_one_waits_for_the_server() {
         mut first, second, ..
     } = pair(&fixture.path);
     let revoked = second.device;
-    registered(&mut first);
+    let receipt_key = registered(&mut first);
     assert_eq!(
-        first.revoke_device_synced(first.device, Unlock::Password(PASSWORD), rotation()),
-        Err(VaultError::NotFound)
+        first
+            .revoke_device_synced(first.device, Unlock::Password(PASSWORD), rotation())
+            .err(),
+        Some(VaultError::NotFound)
     );
 
     first
@@ -299,7 +295,7 @@ fn an_unsent_synced_rotation_is_dropped_and_a_sent_one_waits_for_the_server() {
     assert!(!first.rotation_pending().unwrap());
     assert!(first.active_devices().contains(&revoked));
 
-    let outgoing = first
+    let (outgoing, _) = first
         .revoke_device_synced(revoked, Unlock::Password(PASSWORD), rotation())
         .unwrap();
     assert_eq!(outgoing.revoking, Some(revoked));
@@ -317,6 +313,24 @@ fn an_unsent_synced_rotation_is_dropped_and_a_sent_one_waits_for_the_server() {
     assert_eq!(first.outgoing_rotation().unwrap(), None);
     assert!(!first.rotation_pending().unwrap());
     assert!(first.sync_state().is_ok());
+    assert!(first.pending_recovery_key().unwrap().is_none());
+
+    let (outgoing, replacement) = first
+        .revoke_device_synced(revoked, Unlock::Password(PASSWORD), rotation())
+        .unwrap();
+    drop(first);
+    let mut first = VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
+    let receipt = receipt(&first, &receipt_key, outgoing.head);
+    first
+        .install_outgoing(None, Some(RotationPassword::Current(PASSWORD)), &receipt)
+        .unwrap();
+    assert!(!first.active_devices().contains(&revoked));
+    assert!(first.sync_checkpoint().is_ok());
+    drop(first);
+    let mut first = VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
+    assert!(first.pending_recovery_key().unwrap().unwrap().encode() == replacement.encode());
+    first.confirm_recovery_key().unwrap();
+    assert!(first.pending_recovery_key().unwrap().is_none());
 }
 
 #[test]
@@ -368,4 +382,383 @@ fn any_altered_rekey_record_is_refused() {
     state
         .receive_vault(vault, std::slice::from_ref(&rekey), records)
         .unwrap();
+}
+
+#[test]
+fn a_revoked_device_cannot_forge_a_recovery_key_backup_with_the_old_backup_auth() {
+    use crate::backup::{BackupFile, BackupProtection, BackupUnlock};
+
+    let (victim_fixture, attacker_fixture) = (fixture(), fixture());
+    let mut store = VaultStore::create(&victim_fixture.path, password()).unwrap();
+    let original_key = store.create_recovery_key().unwrap();
+    store.mark_recovery_key_displayed().unwrap();
+    let (paired, _) = super::tests::paired_device(&mut store);
+    let old_public = store.recovery_public().unwrap();
+    let old_auth = store.backup_auth().unwrap();
+
+    let replacement = store
+        .revoke_device(
+            paired,
+            Unlock::Password(PASSWORD),
+            Rotation {
+                recovery: RotationRecovery::Entered(&original_key),
+                device_key: None,
+                password: Some(RotationPassword::Current(PASSWORD)),
+            },
+        )
+        .unwrap();
+    assert_eq!(store.epoch(), 1);
+    assert!(!store.active_devices().contains(&paired));
+    let new_public = store.recovery_public().unwrap();
+    let new_auth = store.backup_auth().unwrap();
+    assert_ne!(new_public, old_public);
+    assert_ne!(new_auth.as_slice(), old_auth.as_slice());
+
+    let mut attacker = VaultStore::create(&attacker_fixture.path, password()).unwrap();
+    let planted = attacker.personal_vault();
+    let otp = OtpUri::parse("otpauth://totp/Planted:luna?secret=JBSWY3DPEHPK3PXP").unwrap();
+    attacker.add_entry(planted, otp, false).unwrap();
+    let attacker_bytes = attacker
+        .create_backup(BackupProtection::Password(PASSWORD), None)
+        .unwrap();
+    let plaintext = BackupFile::from_bytes(&attacker_bytes)
+        .unwrap()
+        .open(BackupUnlock::Password(PASSWORD))
+        .unwrap()
+        .to_cbor();
+
+    let forged_with_old_keys =
+        BackupFile::seal(&plaintext, Some(&old_public), None, 1, Some(&old_auth))
+            .unwrap()
+            .to_bytes();
+    assert!(
+        BackupFile::from_bytes(&forged_with_old_keys)
+            .unwrap()
+            .open(BackupUnlock::RecoveryKey(&replacement))
+            .is_err()
+    );
+
+    let forged_with_old_auth =
+        BackupFile::seal(&plaintext, Some(&new_public), None, 1, Some(&old_auth))
+            .unwrap()
+            .to_bytes();
+    assert_eq!(
+        BackupFile::from_bytes(&forged_with_old_auth)
+            .unwrap()
+            .open(BackupUnlock::RecoveryKey(&replacement))
+            .err(),
+        Some(VaultError::Tampered)
+    );
+
+    let genuine = store
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
+    assert!(
+        BackupFile::from_bytes(&genuine)
+            .unwrap()
+            .open(BackupUnlock::RecoveryKey(&replacement))
+            .is_ok()
+    );
+}
+
+#[test]
+fn an_incoming_epoch_does_not_wipe_a_pending_recovery_key() {
+    let fixture = fixture();
+    let mut first = VaultStore::create(&fixture.path, password()).unwrap();
+    let original_key = first.create_recovery_key().unwrap();
+    first.mark_recovery_key_displayed().unwrap();
+    let vault = first.personal_vault();
+    let otp = OtpUri::parse("otpauth://totp/PendingKey?secret=JBSWY3DPEHPK3PXP").unwrap();
+    first.add_entry(vault, otp, false).unwrap();
+
+    let add_peer = |store: &mut VaultStore| {
+        let device = DeviceId(crate::envelope::random_id().unwrap());
+        let signer = SigningKey::generate().unwrap();
+        let encryption = SymmetricKey::generate().unwrap();
+        let entry = store
+            .registry
+            .clone()
+            .append(
+                EntryKind::AddDevice {
+                    device,
+                    key: signer.verifying_key(),
+                    encryption: public_of(&encryption),
+                    via: Via::Pairing,
+                },
+                Signer::Device(store.device),
+                &[&store.signer],
+            )
+            .unwrap();
+        store.apply(vec![Change::Registry(entry)]).unwrap();
+        (device, signer, encryption)
+    };
+    let (second_device, second_signer, second_encryption) = add_peer(&mut first);
+    let (third_device, _, _) = add_peer(&mut first);
+
+    let receipt_key = SigningKey::generate().unwrap();
+    first
+        .pin_server("https://example.test", receipt_key.verifying_key())
+        .unwrap();
+
+    let second_path = fixture.path.with_file_name("second.sqlite");
+    std::fs::copy(&fixture.path, &second_path).unwrap();
+    let mut second = VaultStore::unlock(&second_path, Unlock::Password(PASSWORD)).unwrap();
+    second.device = second_device;
+    second.signer = second_signer;
+    second.encryption = second_encryption;
+
+    let mut now = unix_now_ms().unwrap();
+    let mut sign_receipt = |state: &SyncState, include_vault: bool| {
+        now = now.max(unix_now_ms().unwrap()) + 1;
+        let vaults = if include_vault {
+            let (seq, hash, counter) = state.vault_head(vault).unwrap();
+            vec![crate::ReceiptVault {
+                vault,
+                seq,
+                hash,
+                counter,
+            }]
+        } else {
+            Vec::new()
+        };
+        Receipt::sign(
+            &receipt_key,
+            "https://example.test",
+            state.account(),
+            state.device(),
+            [0; crate::JTI_LEN],
+            now,
+            state.registry_head(),
+            vaults,
+        )
+        .unwrap()
+        .to_cbor()
+    };
+
+    let mut first_reg = first.sync_checkpoint().unwrap();
+    let first_reg_receipt = sign_receipt(&first_reg, false);
+    first
+        .persist_sync(&mut first_reg, &first_reg_receipt, SyncScope::Registration)
+        .unwrap();
+    let first_push_receipt = sign_receipt(&first_reg, true);
+    first
+        .persist_sync(&mut first_reg, &first_push_receipt, SyncScope::Push(vault))
+        .unwrap();
+    let mut second_reg = second.sync_checkpoint().unwrap();
+    let second_reg_receipt = sign_receipt(&second_reg, false);
+    second
+        .persist_sync(
+            &mut second_reg,
+            &second_reg_receipt,
+            SyncScope::Registration,
+        )
+        .unwrap();
+    let second_push_receipt = sign_receipt(&second_reg, true);
+    second
+        .persist_sync(
+            &mut second_reg,
+            &second_push_receipt,
+            SyncScope::Push(vault),
+        )
+        .unwrap();
+
+    let base_before_a = db::registry(&first.connection).unwrap().len();
+    let (a_outgoing, replacement) = first
+        .revoke_device_synced(third_device, Unlock::Password(PASSWORD), rotation())
+        .unwrap();
+    let a_install_receipt = receipt(&first, &receipt_key, a_outgoing.head);
+    first
+        .install_outgoing(
+            None,
+            Some(RotationPassword::Current(PASSWORD)),
+            &a_install_receipt,
+        )
+        .unwrap();
+    let a_deliveries = first.rotation_deliveries().unwrap();
+    let b_blob = a_deliveries
+        .iter()
+        .find(|delivery| delivery.device == Some(second_device))
+        .unwrap()
+        .blob
+        .clone();
+    let a_recovery_blob = a_deliveries
+        .iter()
+        .find(|delivery| delivery.device.is_none())
+        .unwrap()
+        .blob
+        .clone();
+    first.clear_rotation_deliveries().unwrap();
+    let a_entries = appended(&first, base_before_a);
+    let a_rekey = head(&first, vault);
+    let (_, a_records) = first.sync_state().unwrap().vault_snapshot(vault).unwrap();
+    let mut a_pushed = first.sync_checkpoint().unwrap();
+    a_pushed
+        .receive_vault(vault, std::slice::from_ref(&a_rekey), a_records.clone())
+        .unwrap();
+    let a_push_receipt = sign_receipt(&a_pushed, true);
+    first
+        .persist_sync(&mut a_pushed, &a_push_receipt, SyncScope::Push(vault))
+        .unwrap();
+    assert!(first.pending_recovery_key().unwrap().unwrap().encode() == replacement.encode());
+    assert_ne!(replacement.encode(), original_key.encode());
+
+    let mut b_pull = second.sync_checkpoint().unwrap();
+    b_pull.receive_registry(&a_entries).unwrap();
+    b_pull
+        .receive_vault(vault, std::slice::from_ref(&a_rekey), a_records)
+        .unwrap();
+    let b_pull_receipt = sign_receipt(&b_pull, true);
+    second
+        .persist_sync_epoch(
+            &mut b_pull,
+            &b_pull_receipt,
+            &EpochKeys {
+                blob: &b_blob,
+                recovery_blob: Some(&a_recovery_blob),
+                device_key: None,
+                password: Some(RotationPassword::Current(PASSWORD)),
+            },
+        )
+        .unwrap();
+    assert_eq!(second.epoch(), 1);
+
+    let first_epoch1_device = first.device;
+    let base_before_b = db::registry(&second.connection).unwrap().len();
+    let b_outgoing = second.rotate_keys_synced(rotation()).unwrap();
+    let b_install_receipt = receipt(&second, &receipt_key, b_outgoing.head);
+    second
+        .install_outgoing(
+            None,
+            Some(RotationPassword::Current(PASSWORD)),
+            &b_install_receipt,
+        )
+        .unwrap();
+    let b_deliveries = second.rotation_deliveries().unwrap();
+    let a_blob = b_deliveries
+        .iter()
+        .find(|delivery| delivery.device == Some(first_epoch1_device))
+        .unwrap()
+        .blob
+        .clone();
+    let b_recovery_blob = b_deliveries
+        .iter()
+        .find(|delivery| delivery.device.is_none())
+        .unwrap()
+        .blob
+        .clone();
+    second.clear_rotation_deliveries().unwrap();
+    assert_eq!(second.epoch(), 2);
+
+    let b_entries = appended(&second, base_before_b);
+    let b_rekey = head(&second, vault);
+    let (_, b_records) = second.sync_state().unwrap().vault_snapshot(vault).unwrap();
+    let mut a_pull = first.sync_checkpoint().unwrap();
+    a_pull.receive_registry(&b_entries).unwrap();
+    a_pull
+        .receive_vault(vault, std::slice::from_ref(&b_rekey), b_records.clone())
+        .unwrap();
+    let a_pull_receipt = sign_receipt(&a_pull, true);
+    assert_eq!(
+        first.persist_sync(&mut a_pull, &a_pull_receipt, SyncScope::Pull),
+        Err(VaultError::RecoveryKeyUnconfirmed)
+    );
+    assert_eq!(
+        first.persist_sync_epoch(
+            &mut a_pull,
+            &a_pull_receipt,
+            &EpochKeys {
+                blob: &a_blob,
+                recovery_blob: Some(&b_recovery_blob),
+                device_key: None,
+                password: Some(RotationPassword::Current(PASSWORD)),
+            },
+        ),
+        Err(VaultError::RecoveryKeyUnconfirmed)
+    );
+    assert_eq!(first.epoch(), 1);
+    assert!(first.pending_recovery_key().unwrap().unwrap().encode() == replacement.encode());
+    drop(first);
+    let by_recovery = VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&replacement)).unwrap();
+    assert_eq!(by_recovery.epoch(), 1);
+    assert!(
+        by_recovery
+            .pending_recovery_key()
+            .unwrap()
+            .unwrap()
+            .encode()
+            == replacement.encode()
+    );
+    drop(by_recovery);
+
+    let mut reopened = VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
+    reopened.confirm_recovery_key().unwrap();
+    let mut a_pull = reopened.sync_checkpoint().unwrap();
+    a_pull.receive_registry(&b_entries).unwrap();
+    a_pull
+        .receive_vault(vault, std::slice::from_ref(&b_rekey), b_records)
+        .unwrap();
+    let a_pull_receipt = sign_receipt(&a_pull, true);
+    reopened
+        .persist_sync_epoch(
+            &mut a_pull,
+            &a_pull_receipt,
+            &EpochKeys {
+                blob: &a_blob,
+                recovery_blob: Some(&b_recovery_blob),
+                device_key: None,
+                password: Some(RotationPassword::Current(PASSWORD)),
+            },
+        )
+        .unwrap();
+    assert_eq!(reopened.epoch(), 2);
+    drop(reopened);
+    let at_epoch2 = VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&replacement)).unwrap();
+    assert_eq!(at_epoch2.epoch(), 2);
+}
+
+#[test]
+fn resuming_an_interrupted_revoke_stores_a_working_pending_recovery_key() {
+    use super::rotation::Stage;
+
+    let fixture = fixture();
+    let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+    let original_key = store.create_recovery_key().unwrap();
+    store.mark_recovery_key_displayed().unwrap();
+    let (paired, _) = super::tests::paired_device(&mut store);
+    let unused = RecoveryKey::generate().unwrap();
+
+    let interrupted = store.rotate_with(
+        &Rotation {
+            recovery: RotationRecovery::Replace(&unused),
+            device_key: None,
+            password: Some(RotationPassword::Current(PASSWORD)),
+        },
+        Some(paired),
+        None,
+        |stage| match stage {
+            Stage::Prepared => Err(VaultError::Storage),
+            Stage::Written => Ok(()),
+        },
+    );
+    assert_eq!(interrupted, Err(VaultError::Storage));
+    assert!(store.rotation_pending().unwrap());
+    assert_eq!(store.epoch(), 0);
+    assert!(store.pending_recovery_key().unwrap().is_none());
+
+    store
+        .resume_rotation(None, Some(RotationPassword::Current(PASSWORD)))
+        .unwrap();
+    assert_eq!(store.epoch(), 1);
+    assert!(!store.rotation_pending().unwrap());
+    assert!(!store.active_devices().contains(&paired));
+    let resumed = store.pending_recovery_key().unwrap().unwrap();
+    assert_ne!(resumed.encode(), original_key.encode());
+    assert_ne!(resumed.encode(), unused.encode());
+    drop(store);
+
+    assert!(VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&original_key)).is_err());
+    assert!(VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&unused)).is_err());
+    let unlocked = VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&resumed)).unwrap();
+    assert_eq!(unlocked.epoch(), 1);
+    assert!(unlocked.pending_recovery_key().unwrap().unwrap().encode() == resumed.encode());
 }

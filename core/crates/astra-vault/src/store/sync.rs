@@ -126,7 +126,9 @@ pub struct SyncState {
 impl VaultStore {
     pub fn sync_state(&self) -> Result<SyncState, VaultError> {
         self.sync_ready()?;
-        self.require_confirmed_recovery_key()?;
+        if !self.is_synced() || !self.recovery_displayed {
+            self.require_confirmed_recovery_key()?;
+        }
         if db::slot(&self.connection, PENDING_EPOCH_SLOT)?.is_some()
             || db::slot(&self.connection, PENDING_REVOKE_SLOT)?.is_some()
         {
@@ -1081,7 +1083,9 @@ impl SyncState {
 
 impl VaultStore {
     pub fn sync_checkpoint(&self) -> Result<SyncState, VaultError> {
-        self.require_confirmed_recovery_key()?;
+        if !self.is_synced() || !self.recovery_displayed {
+            self.require_confirmed_recovery_key()?;
+        }
         self.read_sync_checkpoint(self.sync_snapshot()?)
     }
 
@@ -1335,6 +1339,7 @@ impl VaultStore {
         if registry.epoch() == base.registry.epoch() {
             return Ok(None);
         }
+        self.require_confirmed_recovery_key()?;
         if !matches!(scope, SyncScope::Pull) {
             return Err(VaultError::InvalidField);
         }

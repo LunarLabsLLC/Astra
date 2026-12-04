@@ -314,8 +314,8 @@ impl SyncLink<'_> {
         self.run_sync(store, &mut client, None)?;
         let (device_key, password) = (rotation.device_key, rotation.password);
         store.revoke_device_synced(device, unlock, rotation)?;
-        self.complete_rotation(store, device_key, password)
-            .map(|_| ())
+        self.complete_rotation(store, device_key, password)?;
+        Ok(())
     }
 
     pub fn set_label(

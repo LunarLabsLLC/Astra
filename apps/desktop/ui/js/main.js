@@ -146,6 +146,7 @@ async function start() {
     state.syncError = result.Err ?? null;
     if (!state.syncError) state.resumeFailed = false;
     await refreshSync();
+    if (state.screen !== "recovery" && (await refreshStatus()).recoveryPending) return recoveryStep();
     if (state.view === "settings" && state.pane === "sync" && state.sync?.registered) {
       const current = document.querySelector(".sync-pane");
       if (current && !current.querySelector("[aria-busy=true]") && !current.contains(document.activeElement)) current.replaceWith(syncPane());
@@ -352,6 +353,7 @@ function passwordStep(receive = null) {
 async function recoveryStep() {
   const groups = await invoke("take_recovery_key");
   if (!groups) return ready(false);
+  const replacement = state.sync?.registered === true;
   const keyNode = h("div", { class: "rkey", role: "group", "aria-label": "Recovery Key" }, groups.map((group) => h("span", { text: group })));
   let saved = false;
   const box = h("button", { class: "crow", type: "button", role: "checkbox", "aria-checked": "false" }, h("span", { class: "check", "aria-hidden": "true" }, icon("i-check")), "I've saved it somewhere safe");
@@ -365,6 +367,7 @@ async function recoveryStep() {
     await invoke("finish_recovery_key", { saved: kept });
     keyNode.replaceChildren();
     await refreshStatus();
+    if (replacement) return codes();
     ready(kept);
   };
   next.addEventListener("click", () => finish(true));
@@ -391,13 +394,13 @@ async function recoveryStep() {
   );
   show(
     column(
-      h("div", { class: "nbar" }, h("span", { class: "cap", text: "Step 2 of 2" }), skip),
+      replacement ? null : h("div", { class: "nbar" }, h("span", { class: "cap", text: "Step 2 of 2" }), skip),
       h("h1", { class: "t1", text: "Save your Recovery Key" }),
-      h("p", { text: "It opens this vault if this computer loses its key. Astra keeps a copy in this vault and shows it each time you unlock, until you confirm you've saved it or skip. Then Astra deletes its copy and can't show the key again." }),
+      h("p", { text: replacement ? "Save this key to recover your vault. It replaces your previous Recovery Key." : "It opens this vault if this computer loses its key. Astra keeps a copy in this vault and shows it each time you unlock, until you confirm you've saved it or skip. Then Astra deletes its copy and can't show the key again." }),
       keyNode,
       copy,
       copied,
-      h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "It doesn't replace a lost computer" }), "This vault lives only on this computer. The key has nothing else to open.")),
+      replacement ? null : h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "It doesn't replace a lost computer" }), "This vault lives only on this computer. The key has nothing else to open.")),
       box,
       next,
     ),
@@ -2391,6 +2394,7 @@ function openKeyDialog(opener, target, mode) {
       if (failure === "credentialTooWeak" && !device && mode === "progress") return showForm(null);
       close(false);
       state.resumeFailed = Boolean(failure) && !device;
+      if ((await refreshStatus()).recoveryPending) return recoveryStep();
       if (!failure) {
         state.syncError = null;
         await repaintSync(state.view === "settings" ? "#devices-title" : null);
@@ -2496,6 +2500,7 @@ function syncPane() {
     } finally {
       done();
     }
+    if ((await refreshStatus()).recoveryPending) return recoveryStep();
     await repaint(state.syncError === "syncInvite" ? "#sync-token" : ".sync-action");
     if (!state.syncError) announce("Sync complete.");
   };

@@ -577,7 +577,7 @@ class AppModel(
     private fun syncReady(): Boolean = runCatching { store.syncReady() }.isSuccess
 
     fun refreshSyncStatus() {
-        if (phase != Phase.OPEN || syncBusy) return
+        if ((phase != Phase.OPEN && phase != Phase.RECOVERY_KEY) || syncBusy) return
         syncStatus = runCatching { store.syncStatus() }.getOrNull()
     }
 
@@ -649,7 +649,7 @@ class AppModel(
             return "Astra couldn’t revoke ${deviceTitle(device)}. Check your connection and try again."
         }
         show("${deviceTitle(device)} revoked. Encryption keys updated.")
-        runCatching { loadDevices() }
+        if (phase == Phase.OPEN) runCatching { loadDevices() }
         return null
     }
 
@@ -706,7 +706,7 @@ class AppModel(
     private fun afterUnlock(key: DeviceKey?, password: ByteArray?) {
         refreshSyncStatus()
         val server = syncStatus?.serverUrl
-        if (syncStatus?.registered != true || server == null) return
+        if (phase != Phase.OPEN || syncStatus?.registered != true || server == null) return
         viewModelScope.launch {
             try {
                 if (rotationStatus() !is RotationStatus.Idle) {
@@ -755,7 +755,10 @@ class AppModel(
             val queued = syncQueued
             syncQueued = false
             refreshSyncStatus()
-            if (phase == Phase.OPEN) changed()
+            if (phase == Phase.OPEN) {
+                if (pendingRecoveryKey() != null) phase = Phase.RECOVERY_KEY
+                changed()
+            }
             if (queued) scheduleSync()
         }
     }

@@ -251,6 +251,8 @@ package final class DevicesModel: ObservableObject {
         do {
             let devices = try await service.syncedDevices()
             list = .loaded(DeviceInfo.sorted(devices.map { DeviceInfo($0, thisPlatform: thisPlatform) }))
+        } catch AstraError.Locked {
+            return
         } catch {
             if let error = error as? AstraError { syncFailed(error) }
             list = .failed
