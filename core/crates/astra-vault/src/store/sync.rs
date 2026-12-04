@@ -1629,6 +1629,7 @@ impl VaultStore {
         if db::slot(&tx, ACCOUNT_SLOT)? != self.account_slot {
             return Err(VaultError::Stale);
         }
+        check_outbox_index(&tx, &self.account.slots)?;
         let mut account = self.account.clone();
         let mut installs = BTreeMap::new();
         let mut removed = BTreeSet::new();
@@ -1744,7 +1745,7 @@ impl VaultStore {
                 installs.insert(id, remote);
                 changes.extend(edits);
             }
-            self.persist_outbox(&tx, &staged)?;
+            self.persist_outbox(&tx, &staged, true)?;
         }
         if let Some(install) = install {
             self.write_epoch_install(install, &mut account, next.registry.epoch())?;
@@ -2403,11 +2404,8 @@ mod tests {
             store
                 .edit_entry(id, item, EntryEdit::Name(Some("Older".into())))
                 .unwrap();
-            let older = db::outbox_rows(&store.connection)
-                .unwrap()
-                .into_iter()
-                .find(|row| row.vault == id)
-                .unwrap();
+            let plain = crate::merge::vault_outbox_to_cbor(&store.outbox[&id]).unwrap();
+            let (nonce, data) = seal_outbox(&store.user_key, id, None, &plain).unwrap();
             if delete_local {
                 store.trash_entry(id, item).unwrap();
                 store.delete_forever(id, item).unwrap();
@@ -2419,9 +2417,15 @@ mod tests {
 
             let mut legacy = store.account.clone();
             legacy.slots.remove(OUTBOX_DIGEST);
+            legacy.slots.remove(OUTBOX_ITEMS_DIGEST);
             let sealed = legacy.seal(&store.user_key, store.store).unwrap();
             db::put_slot(&store.connection, ACCOUNT_SLOT, &sealed).unwrap();
-            db::put_outbox(&store.connection, id, &older.nonce, &older.data).unwrap();
+            db::clear_outbox(&store.connection, id).unwrap();
+            db::put_outbox(&store.connection, id, nonce.as_bytes(), &data).unwrap();
+            store
+                .connection
+                .execute_batch("DROP TABLE outbox_items; PRAGMA user_version = 3;")
+                .unwrap();
             drop(store);
 
             let mut store = VaultStore::unlock(&fixture.path, Unlock::Password(password)).unwrap();

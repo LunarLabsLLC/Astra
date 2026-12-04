@@ -811,6 +811,8 @@ pub(crate) struct VaultOutbox {
     pub(crate) delete_vault: bool,
 }
 
+pub(crate) const OUTBOX_ITEM_LIMIT: usize = 2 * MAX_RECORD_LEN + 4096;
+
 pub(crate) const OUTBOX_LIMIT: usize = MAX_VAULT_ENTRIES * 2 * MAX_RECORD_LEN;
 
 pub(crate) fn live_from_entry(
@@ -964,6 +966,7 @@ impl TextField {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn vault_outbox_to_cbor(outbox: &VaultOutbox) -> Result<Zeroizing<Vec<u8>>, VaultError> {
     let bytes = encode_secret(&WireVaultOutbox::from_outbox(outbox), 0);
     if bytes.len() > OUTBOX_LIMIT {
@@ -975,6 +978,34 @@ pub(crate) fn vault_outbox_to_cbor(outbox: &VaultOutbox) -> Result<Zeroizing<Vec
 pub(crate) fn vault_outbox_from_cbor(bytes: &[u8]) -> Result<VaultOutbox, VaultError> {
     let wire: WireVaultOutbox = decode_prefix(bytes, OUTBOX_LIMIT)?;
     wire.into_outbox()
+}
+
+pub(crate) fn outbox_item_to_cbor(
+    item: ItemId,
+    slot: &OutboxItem,
+) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    encode_outbox_row(&WireItem::from_item(item, slot))
+}
+
+pub(crate) fn outbox_item_from_cbor(bytes: &[u8]) -> Result<(ItemId, OutboxItem), VaultError> {
+    let wire: WireItem = decode_prefix(bytes, OUTBOX_ITEM_LIMIT)?;
+    wire.into_item()
+}
+
+pub(crate) fn outbox_meta_to_cbor(outbox: &VaultOutbox) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    encode_outbox_row(&WireVaultOutbox {
+        delete_vault: outbox.delete_vault,
+        items: Vec::new(),
+        meta: outbox.meta.as_ref().map(WireMetaDelta::from_delta),
+    })
+}
+
+fn encode_outbox_row(value: &impl Serialize) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    let bytes = encode_secret(value, 0);
+    if bytes.len() > OUTBOX_ITEM_LIMIT {
+        return Err(VaultError::TooLarge);
+    }
+    Ok(bytes)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1080,6 +1111,7 @@ impl WireStamp {
 }
 
 impl WireVaultOutbox {
+    #[cfg(test)]
     fn from_outbox(outbox: &VaultOutbox) -> Self {
         Self {
             delete_vault: outbox.delete_vault,
