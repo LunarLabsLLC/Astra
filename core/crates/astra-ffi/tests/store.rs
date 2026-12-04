@@ -2629,6 +2629,7 @@ fn sync_pins_once_and_rejects_unsigned_registration() {
                 Ok(SyncResponse {
                     status: 200,
                     body: ServerInfo {
+                        pairing_commit_reveal: false,
                         versions: vec![1],
                         signup_mode: SignupMode::Invite,
                         connect_url: None,
@@ -2737,6 +2738,7 @@ fn sync_verification_failures_map_to_sync_integrity_and_keep_wrong_credential_di
             SyncMethod::Get => Ok::<_, SyncTransportError>(SyncResponse {
                 status: 200,
                 body: ServerInfo {
+                    pairing_commit_reveal: false,
                     versions: vec![WIRE_VERSION],
                     signup_mode: SignupMode::Invite,
                     connect_url: None,
@@ -3044,6 +3046,7 @@ fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential
             return Ok::<_, SyncTransportError>(SyncResponse {
                 status: 200,
                 body: ServerInfo {
+                    pairing_commit_reveal: false,
                     versions: vec![WIRE_VERSION],
                     signup_mode: SignupMode::Open,
                     connect_url: None,
@@ -3171,9 +3174,19 @@ fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential
     store.sync_now(transport.clone()).unwrap();
     assert!(store.sync_status().unwrap().registered);
 
-    let offer = pairing_offer(SYNC_SERVER.to_owned()).unwrap();
-    let scan = store.pairing_scan(offer.qr().unwrap()).unwrap();
-    let code = scan.verification_code();
+    let pairing = pairing_transport(204);
+    let offer = pairing_offer(SYNC_SERVER.to_owned(), pairing.clone()).unwrap();
+    let scan = store
+        .pairing_scan(offer.qr().unwrap(), pairing.clone())
+        .unwrap();
+    let code = offer.pairing_code(pairing.clone()).unwrap().unwrap();
+    assert_eq!(
+        store
+            .pairing_scan_code(scan.clone(), pairing)
+            .unwrap()
+            .as_deref(),
+        Some(code.as_str())
+    );
     for level in [
         ProtectionLevel::Software,
         ProtectionLevel::Keyring,
@@ -3216,14 +3229,317 @@ fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential
     assert_eq!(*seen_registry_append.lock().unwrap(), 1);
 }
 
+fn pairing_transport(reveal_status: u16) -> Arc<dyn astra_ffi::SyncTransport> {
+    use astra_ffi::{SyncMethod, SyncRequest, SyncResponse};
+    use astra_sync::{
+        MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse, ServerInfo,
+        SignupMode,
+    };
+
+    let challenge = Mutex::new(None);
+    let reveal = Mutex::new(None);
+    Arc::new(SyncCallback(move |request: SyncRequest| {
+        let (status, body) = if request.url.ends_with("/v1/info") {
+            let info = ServerInfo {
+                pairing_commit_reveal: true,
+                versions: vec![1],
+                signup_mode: SignupMode::Invite,
+                connect_url: None,
+                receipt_key: astra_crypto::SigningKey::generate()
+                    .unwrap()
+                    .verifying_key(),
+                limits: Default::default(),
+            };
+            (200, info.to_cbor().unwrap())
+        } else if request.url.ends_with("/v1/mailboxes") {
+            assert!(request.proof.is_some());
+            let mailbox = MailboxCreateRequest::from_cbor(&request.body).unwrap();
+            let MailboxKind::PairingChallenge { id, .. } = mailbox.kind else {
+                panic!("expected pairing challenge");
+            };
+            *challenge.lock().unwrap() = Some(mailbox.blob);
+            let expires_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64
+                + 600_000;
+            (
+                201,
+                MailboxCreateResponse {
+                    id,
+                    expires_at: Some(expires_at),
+                }
+                .to_cbor(),
+            )
+        } else if request.url.contains("/v1/mailboxes/") {
+            assert!(request.mailbox_read_secret.is_some());
+            let blob = challenge
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| vec![7; 32]);
+            (200, MailboxReadResponse { blob }.to_cbor().unwrap())
+        } else {
+            assert!(request.url.contains("/v1/pairing/reveals/"));
+            match request.method {
+                SyncMethod::Post => {
+                    assert!(request.mailbox_read_secret.is_some());
+                    *reveal.lock().unwrap() = Some(request.body);
+                    (reveal_status, Vec::new())
+                }
+                SyncMethod::Get => {
+                    assert!(request.proof.is_some());
+                    (200, reveal.lock().unwrap().take().unwrap())
+                }
+            }
+        };
+        Ok(SyncResponse { status, body })
+    }))
+}
+
+#[test]
+fn pairing_reveal_conflict_ends_the_offer() {
+    let transport = pairing_transport(409);
+    let offer = astra_ffi::pairing_offer(SYNC_SERVER.to_owned(), transport.clone()).unwrap();
+    assert_eq!(
+        offer.pairing_code(transport.clone()),
+        Err(AstraError::PairingUsed)
+    );
+    assert_eq!(offer.pairing_code(transport), Err(AstraError::PairingUsed));
+}
+
+#[test]
+fn pairing_retries_transient_reveal_without_rereading_challenge() {
+    use astra_ffi::{SyncMethod, SyncRequest, SyncResponse, SyncTransport, SyncTransportError};
+    use astra_sync::{MailboxReadResponse, ServerInfo, SignupMode};
+
+    let challenge_reads = Arc::new(Mutex::new(0usize));
+    let reveal_posts = Arc::new(Mutex::new(0usize));
+    let reads = challenge_reads.clone();
+    let posts = reveal_posts.clone();
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
+        if request.url.ends_with("/v1/info") {
+            let info = ServerInfo {
+                pairing_commit_reveal: true,
+                versions: vec![1],
+                signup_mode: SignupMode::Invite,
+                connect_url: None,
+                receipt_key: astra_crypto::SigningKey::generate()
+                    .unwrap()
+                    .verifying_key(),
+                limits: Default::default(),
+            };
+            return Ok(SyncResponse {
+                status: 200,
+                body: info.to_cbor().unwrap(),
+            });
+        }
+        if request.url.contains("/v1/mailboxes/") {
+            let mut count = reads.lock().unwrap();
+            *count += 1;
+            if *count == 1 {
+                return Ok(SyncResponse {
+                    status: 200,
+                    body: MailboxReadResponse { blob: vec![7; 32] }.to_cbor().unwrap(),
+                });
+            }
+            return Ok(SyncResponse {
+                status: 404,
+                body: Vec::new(),
+            });
+        }
+        assert!(request.url.contains("/v1/pairing/reveals/"));
+        assert!(matches!(request.method, SyncMethod::Post));
+        let mut count = posts.lock().unwrap();
+        *count += 1;
+        if *count == 1 {
+            return Err(SyncTransportError::Failed);
+        }
+        Ok(SyncResponse {
+            status: 204,
+            body: Vec::new(),
+        })
+    }));
+    let offer = astra_ffi::pairing_offer(SYNC_SERVER.to_owned(), transport.clone()).unwrap();
+    assert_eq!(
+        offer.pairing_code(transport.clone()),
+        Err(AstraError::SyncTransport)
+    );
+    let code = offer.pairing_code(transport).unwrap().unwrap();
+    assert_eq!(code.len(), 7);
+    assert_eq!(*challenge_reads.lock().unwrap(), 1);
+    assert_eq!(*reveal_posts.lock().unwrap(), 2);
+}
+
+#[test]
+fn pairing_refuses_missing_capability_and_wrong_reveal() {
+    use astra_ffi::{SyncMethod, SyncRequest, SyncResponse, SyncTransport};
+    use astra_sync::{
+        AccountCreateRequest, AccountCreateResponse, MailboxCreateRequest, MailboxCreateResponse,
+        MailboxKind, PairingRevealRequest, ServerInfo, ServerReceipt, SignupMode,
+    };
+    use astra_vault::{Unlock, VaultStore};
+
+    let missing_info: Arc<dyn SyncTransport> =
+        Arc::new(SyncCallback(move |request: SyncRequest| {
+            assert!(request.url.ends_with("/v1/info"));
+            let info = ServerInfo {
+                pairing_commit_reveal: false,
+                versions: vec![1],
+                signup_mode: SignupMode::Open,
+                connect_url: None,
+                receipt_key: astra_crypto::SigningKey::generate()
+                    .unwrap()
+                    .verifying_key(),
+                limits: Default::default(),
+            };
+            Ok(SyncResponse {
+                status: 200,
+                body: info.to_cbor().unwrap(),
+            })
+        }));
+    assert_eq!(
+        astra_ffi::pairing_offer(SYNC_SERVER.to_owned(), missing_info.clone()).err(),
+        Some(AstraError::Unsupported)
+    );
+
+    let directory = TempDir::new();
+    let store = directory.store("approver.sqlite");
+    create(
+        &store,
+        NewProtection::Password {
+            password: SecretBytes::from(b"correct horse battery".to_vec()),
+            profile: PasswordProfile::Constrained,
+        },
+    );
+    let receipt_key = astra_crypto::SigningKey::generate().unwrap();
+    let raw = VaultStore::unlock(
+        &directory.0.join("approver.sqlite"),
+        Unlock::Password(b"correct horse battery"),
+    )
+    .unwrap();
+    let staged = raw
+        .prepare_server_pin(SYNC_SERVER, receipt_key.verifying_key())
+        .unwrap();
+    let account_id = staged.account();
+    let device_id = staged.device();
+    let head = staged.registry_head();
+    drop(raw);
+
+    let register_key = receipt_key.verifying_key();
+    let register_transport: Arc<dyn SyncTransport> =
+        Arc::new(SyncCallback(move |request: SyncRequest| {
+            if request.url.ends_with("/v1/info") {
+                let info = ServerInfo {
+                    pairing_commit_reveal: true,
+                    versions: vec![1],
+                    signup_mode: SignupMode::Open,
+                    connect_url: None,
+                    receipt_key: register_key,
+                    limits: Default::default(),
+                };
+                return Ok(SyncResponse {
+                    status: 200,
+                    body: info.to_cbor().unwrap(),
+                });
+            }
+            if request.url.ends_with("/v1/accounts") {
+                let created = AccountCreateRequest::from_cbor(&request.body).unwrap();
+                assert_eq!(created.entries.len() as u64, head.0 + 1);
+                let receipt = ServerReceipt::sign(
+                    &receipt_key,
+                    SYNC_SERVER,
+                    account_id,
+                    device_id,
+                    [0x11; 16],
+                    1_700_000_000_000,
+                    head,
+                    Vec::new(),
+                )
+                .unwrap();
+                return Ok(SyncResponse {
+                    status: 201,
+                    body: AccountCreateResponse {
+                        receipt: receipt.to_cbor(),
+                    }
+                    .to_cbor()
+                    .unwrap(),
+                });
+            }
+            Ok(SyncResponse {
+                status: 413,
+                body: Vec::new(),
+            })
+        }));
+    let _ = store.turn_on_sync(SYNC_SERVER.to_owned(), None, register_transport);
+
+    let good_transport = pairing_transport(204);
+    let offer = astra_ffi::pairing_offer(SYNC_SERVER.to_owned(), good_transport).unwrap();
+    assert_eq!(
+        store.pairing_scan(offer.qr().unwrap(), missing_info).err(),
+        Some(AstraError::Unsupported)
+    );
+
+    let bad_reveal: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
+        if request.url.ends_with("/v1/info") {
+            let info = ServerInfo {
+                pairing_commit_reveal: true,
+                versions: vec![1],
+                signup_mode: SignupMode::Open,
+                connect_url: None,
+                receipt_key: astra_crypto::SigningKey::generate()
+                    .unwrap()
+                    .verifying_key(),
+                limits: Default::default(),
+            };
+            return Ok(SyncResponse {
+                status: 200,
+                body: info.to_cbor().unwrap(),
+            });
+        }
+        if request.url.ends_with("/v1/mailboxes") {
+            let mailbox = MailboxCreateRequest::from_cbor(&request.body).unwrap();
+            let MailboxKind::PairingChallenge { id, .. } = mailbox.kind else {
+                panic!("expected pairing challenge");
+            };
+            return Ok(SyncResponse {
+                status: 201,
+                body: MailboxCreateResponse {
+                    id,
+                    expires_at: Some(9_999_999_999_999),
+                }
+                .to_cbor(),
+            });
+        }
+        assert!(request.url.contains("/v1/pairing/reveals/"));
+        assert!(matches!(request.method, SyncMethod::Get));
+        Ok(SyncResponse {
+            status: 200,
+            body: PairingRevealRequest { nonce: [0x55; 32] }.to_cbor(),
+        })
+    }));
+    let scan = store
+        .pairing_scan(offer.qr().unwrap(), bad_reveal.clone())
+        .unwrap();
+    assert_eq!(
+        store.pairing_scan_code(scan.clone(), bad_reveal.clone()),
+        Err(AstraError::SyncIntegrity)
+    );
+    assert_eq!(
+        store.pairing_scan_code(scan, bad_reveal),
+        Err(AstraError::PairingUsed)
+    );
+}
+
 #[test]
 fn pairing_checks_confirmation_before_sending_the_mailbox_secret() {
     use astra_ffi::{
         SyncMethod, SyncRequest, SyncResponse, SyncTransport, pairing_accept, pairing_offer,
     };
 
-    let offer = pairing_offer(SYNC_SERVER.to_owned()).unwrap();
-    let code = offer.verification_code().unwrap();
+    let pairing = pairing_transport(204);
+    let offer = pairing_offer(SYNC_SERVER.to_owned(), pairing.clone()).unwrap();
+    let code = offer.pairing_code(pairing).unwrap().unwrap();
     let calls = Arc::new(Mutex::new(0));
     let seen = calls.clone();
     let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
@@ -3409,9 +3725,18 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
         .turn_on_sync(server.to_owned(), None, transport.clone())
         .unwrap();
     for paired in [&second, &third] {
-        let offer = pairing_offer(server.to_owned()).unwrap();
-        let scan = first.pairing_scan(offer.qr().unwrap()).unwrap();
-        let code = scan.verification_code();
+        let offer = pairing_offer(server.to_owned(), transport.clone()).unwrap();
+        let scan = first
+            .pairing_scan(offer.qr().unwrap(), transport.clone())
+            .unwrap();
+        let code = offer.pairing_code(transport.clone()).unwrap().unwrap();
+        assert_eq!(
+            first
+                .pairing_scan_code(scan.clone(), transport.clone())
+                .unwrap()
+                .as_deref(),
+            Some(code.as_str())
+        );
         first
             .pairing_confirm(scan, code.clone(), password_credential(), transport.clone())
             .unwrap();
@@ -3691,9 +4016,18 @@ fn labels_devices_and_rotates_without_forks_through_scala_cloud() {
         .turn_on_sync(server.to_owned(), None, transport.clone())
         .unwrap();
     for paired in [&second, &third] {
-        let offer = pairing_offer(server.to_owned()).unwrap();
-        let scan = first.pairing_scan(offer.qr().unwrap()).unwrap();
-        let code = scan.verification_code();
+        let offer = pairing_offer(server.to_owned(), transport.clone()).unwrap();
+        let scan = first
+            .pairing_scan(offer.qr().unwrap(), transport.clone())
+            .unwrap();
+        let code = offer.pairing_code(transport.clone()).unwrap().unwrap();
+        assert_eq!(
+            first
+                .pairing_scan_code(scan.clone(), transport.clone())
+                .unwrap()
+                .as_deref(),
+            Some(code.as_str())
+        );
         first
             .pairing_confirm(scan, code.clone(), password_credential(), transport.clone())
             .unwrap();
@@ -3923,9 +4257,18 @@ fn pairs_edited_vault_through_scala_cloud() {
         .turn_on_sync(server.to_owned(), None, transport.clone())
         .unwrap();
 
-    let offer = pairing_offer(server.to_owned()).unwrap();
-    let scan = sender.pairing_scan(offer.qr().unwrap()).unwrap();
-    let code = scan.verification_code();
+    let offer = pairing_offer(server.to_owned(), transport.clone()).unwrap();
+    let scan = sender
+        .pairing_scan(offer.qr().unwrap(), transport.clone())
+        .unwrap();
+    let code = offer.pairing_code(transport.clone()).unwrap().unwrap();
+    assert_eq!(
+        sender
+            .pairing_scan_code(scan.clone(), transport.clone())
+            .unwrap()
+            .as_deref(),
+        Some(code.as_str())
+    );
     sender
         .pairing_confirm(scan, code.clone(), sender_credential(), transport.clone())
         .unwrap();
@@ -3933,9 +4276,18 @@ fn pairs_edited_vault_through_scala_cloud() {
         .rename_vault(vault.clone(), "Advanced after pairing".to_owned())
         .unwrap();
     sender.sync_now(transport.clone()).unwrap();
-    let another = pairing_offer(server.to_owned()).unwrap();
-    let scan = sender.pairing_scan(another.qr().unwrap()).unwrap();
-    let another_code = scan.verification_code();
+    let another = pairing_offer(server.to_owned(), transport.clone()).unwrap();
+    let scan = sender
+        .pairing_scan(another.qr().unwrap(), transport.clone())
+        .unwrap();
+    let another_code = another.pairing_code(transport.clone()).unwrap().unwrap();
+    assert_eq!(
+        sender
+            .pairing_scan_code(scan.clone(), transport.clone())
+            .unwrap()
+            .as_deref(),
+        Some(another_code.as_str())
+    );
     sender
         .pairing_confirm(
             scan,
@@ -4072,6 +4424,7 @@ fn sync_server_info_and_existing_vault_link_enforce_binding_and_preserve_entries
             return Ok::<_, SyncTransportError>(SyncResponse {
                 status: 200,
                 body: ServerInfo {
+                    pairing_commit_reveal: false,
                     versions: vec![WIRE_VERSION],
                     signup_mode: SignupMode::Invite,
                     connect_url: Some(connect_cb.clone()),
@@ -4479,9 +4832,18 @@ fn syncs_large_imports_through_scala_cloud() {
         .turn_on_sync(server.to_owned(), None, transport.clone())
         .unwrap();
 
-    let offer = pairing_offer(server.to_owned()).unwrap();
-    let scan = sender.pairing_scan(offer.qr().unwrap()).unwrap();
-    let code = scan.verification_code();
+    let offer = pairing_offer(server.to_owned(), transport.clone()).unwrap();
+    let scan = sender
+        .pairing_scan(offer.qr().unwrap(), transport.clone())
+        .unwrap();
+    let code = offer.pairing_code(transport.clone()).unwrap().unwrap();
+    assert_eq!(
+        sender
+            .pairing_scan_code(scan.clone(), transport.clone())
+            .unwrap()
+            .as_deref(),
+        Some(code.as_str())
+    );
     sender
         .pairing_confirm(scan, code.clone(), password_credential(), transport.clone())
         .unwrap();
@@ -4607,6 +4969,7 @@ fn an_error_answer_to_a_rotation_append_never_discards_the_new_device_key() {
                     connect_url: None,
                     receipt_key: server_key.verifying_key(),
                     limits: ServerLimits::default(),
+                    pairing_commit_reveal: false,
                 }
                 .to_cbor()
                 .unwrap(),

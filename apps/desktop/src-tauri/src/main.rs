@@ -51,6 +51,7 @@ macro_rules! commands {
             shell::ipc::version,
             shell::ipc::end_replacement,
             shell::ipc::pairing_start,
+            shell::ipc::pairing_code,
             shell::ipc::pairing_cancel,
             shell::ipc::pairing_receive,
             shell::ipc::sync_status,

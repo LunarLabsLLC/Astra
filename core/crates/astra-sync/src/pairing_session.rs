@@ -11,9 +11,9 @@ use zeroize::Zeroizing;
 use crate::client::{Operation, exact_head};
 use crate::{
     Client, ClientRequest, HeadRef, HttpMethod, MailboxCreateRequest, MailboxCreateResponse,
-    MailboxKind, MailboxReadResponse, PairingPayload, PairingQr, READ_SECRET_LEN,
-    RegistryAppendRequest, RegistryAppendResponse, RequestProof, RequestStamp,
-    SealedPairingPayload, ServerReceipt, SyncError, VaultPin, VerificationCode,
+    MailboxKind, MailboxReadResponse, PairingPayload, PairingQr, PairingRevealRequest,
+    READ_SECRET_LEN, RegistryAppendRequest, RegistryAppendResponse, RequestProof, RequestStamp,
+    SealedPairingPayload, ServerReceipt, SyncError, VaultPin, VerificationCode, pairing_commitment,
     pairing_verification_code, validate_server_url,
 };
 
@@ -29,13 +29,17 @@ pub struct PairingOffer {
     qr: PairingQr,
     signing: SigningKey,
     sealing_seed: SymmetricKey,
+    nonce_new: Zeroizing<[u8; 32]>,
+    code: Option<VerificationCode>,
 }
 
 impl PairingOffer {
-    pub fn new(server: String, now_ms: u64) -> Result<Self, SyncError> {
+    pub fn new(server: String, now_ms: u64, info: &crate::ServerInfo) -> Result<Self, SyncError> {
+        require_commit_reveal(info)?;
         validate_server_url(&server)?;
         let signing = SigningKey::generate()?;
         let sealing_seed = SymmetricKey::generate()?;
+        let nonce_new = Zeroizing::new(random_bytes()?);
         let qr = PairingQr::new(
             random_bytes()?,
             Zeroizing::new(random_bytes()?),
@@ -45,11 +49,14 @@ impl PairingOffer {
             now_ms
                 .checked_add(PAIRING_TTL_MS)
                 .ok_or(SyncError::InvalidField)?,
+            pairing_commitment(&nonce_new),
         )?;
         Ok(Self {
             qr,
             signing,
             sealing_seed,
+            nonce_new,
+            code: None,
         })
     }
 
@@ -58,7 +65,57 @@ impl PairingOffer {
     }
 
     pub fn code(&self) -> Result<VerificationCode, SyncError> {
-        pairing_verification_code(&self.qr)
+        self.code.ok_or(SyncError::InvalidField)
+    }
+
+    pub fn challenge_read(&self, now_ms: u64) -> Result<PairingRead<'_>, SyncError> {
+        check_expiry(&self.qr, now_ms)?;
+        let id = data_encoding::HEXLOWER.encode(&self.qr.challenge_id());
+        Ok(PairingRead {
+            url: format!(
+                "{}/v1/mailboxes/{id}",
+                self.qr.server().trim_end_matches('/')
+            ),
+            secret: self.qr.read_secret(),
+        })
+    }
+
+    pub fn reveal_target(&self, now_ms: u64) -> Result<PairingRead<'_>, SyncError> {
+        check_expiry(&self.qr, now_ms)?;
+        let id = data_encoding::HEXLOWER.encode(&self.qr.challenge_id());
+        Ok(PairingRead {
+            url: format!(
+                "{}/v1/pairing/reveals/{id}",
+                self.qr.server().trim_end_matches('/')
+            ),
+            secret: self.qr.read_secret(),
+        })
+    }
+
+    pub fn reveal(
+        &self,
+        challenge: &[u8],
+        now_ms: u64,
+    ) -> Result<(PairingRead<'_>, Vec<u8>, VerificationCode), SyncError> {
+        let target = self.reveal_target(now_ms)?;
+        let mailbox = MailboxReadResponse::from_cbor(challenge)?;
+        let code = pairing_verification_code(&self.qr, &self.nonce_new, &mailbox.blob)?;
+        Ok((
+            target,
+            PairingRevealRequest {
+                nonce: *self.nonce_new,
+            }
+            .to_cbor(),
+            code,
+        ))
+    }
+
+    pub fn accept_reveal(&mut self, status: u16, code: VerificationCode) -> Result<(), SyncError> {
+        if status != 204 || self.code.is_some() {
+            return Err(SyncError::InvalidField);
+        }
+        self.code = Some(code);
+        Ok(())
     }
 
     pub fn read(
@@ -66,7 +123,7 @@ impl PairingOffer {
         confirmed_code: VerificationCode,
         now_ms: u64,
     ) -> Result<PairingRead<'_>, SyncError> {
-        check_code(&self.qr, confirmed_code, now_ms)?;
+        check_code(&self.qr, self.code()?, confirmed_code, now_ms)?;
         let id = data_encoding::HEXLOWER.encode(self.qr.pairing_id());
         Ok(PairingRead {
             url: format!(
@@ -83,7 +140,7 @@ impl PairingOffer {
         response: &[u8],
         now_ms: u64,
     ) -> Result<PendingPairing, SyncError> {
-        check_code(&self.qr, confirmed_code, now_ms)?;
+        check_code(&self.qr, self.code()?, confirmed_code, now_ms)?;
         let mailbox = MailboxReadResponse::from_cbor(response)?;
         let payload = SealedPairingPayload::from_cbor(&mailbox.blob)?
             .open(&SealingKey::from_seed(&self.sealing_seed)?, &self.qr)?;
@@ -99,18 +156,101 @@ pub struct PairingRead<'a> {
     pub secret: &'a [u8; READ_SECRET_LEN],
 }
 
-pub struct PairingScan(PairingQr);
+pub struct PairingScan {
+    qr: PairingQr,
+    nonce_approver: Zeroizing<[u8; 32]>,
+    code: Option<VerificationCode>,
+}
 
 impl PairingScan {
-    pub fn new(client: &Client, bytes: &[u8], now_ms: u64) -> Result<Self, SyncError> {
+    pub fn new(
+        client: &Client,
+        bytes: &[u8],
+        now_ms: u64,
+        info: &crate::ServerInfo,
+    ) -> Result<Self, SyncError> {
+        require_commit_reveal(info)?;
         let qr = PairingQr::from_cbor(bytes)?;
         check_server(client, &qr)?;
         check_expiry(&qr, now_ms)?;
-        Ok(Self(qr))
+        Ok(Self {
+            qr,
+            nonce_approver: Zeroizing::new(random_bytes()?),
+            code: None,
+        })
     }
 
     pub fn code(&self) -> Result<VerificationCode, SyncError> {
-        pairing_verification_code(&self.0)
+        self.code.ok_or(SyncError::InvalidField)
+    }
+
+    pub fn challenge(
+        &self,
+        client: &Client,
+        store: &VaultStore,
+        stamp: RequestStamp,
+    ) -> Result<ClientRequest, SyncError> {
+        check_server(client, &self.qr)?;
+        let body = MailboxCreateRequest {
+            kind: MailboxKind::PairingChallenge {
+                id: self.qr.challenge_id(),
+                read_secret_hash: self.qr.read_secret_hash(),
+            },
+            blob: self.nonce_approver.to_vec(),
+        }
+        .to_cbor()?;
+        client.request(
+            Some(&store.sync_signer()?),
+            Operation::PairingMailbox,
+            "/mailboxes",
+            stamp,
+            body,
+        )
+    }
+
+    pub fn accept_challenge(&self, body: &[u8], now_ms: u64) -> Result<(), SyncError> {
+        check_expiry(&self.qr, now_ms)?;
+        let response = MailboxCreateResponse::from_cbor(body)?;
+        if response.id != self.qr.challenge_id() {
+            return Err(SyncError::Tampered);
+        }
+        if response.expires_at.is_none() {
+            return Err(SyncError::InvalidField);
+        }
+        Ok(())
+    }
+
+    pub fn reveal_read(
+        &self,
+        client: &Client,
+        store: &VaultStore,
+        now_ms: u64,
+        stamp: RequestStamp,
+    ) -> Result<ClientRequest, SyncError> {
+        check_server(client, &self.qr)?;
+        check_expiry(&self.qr, now_ms)?;
+        let id = data_encoding::HEXLOWER.encode(&self.qr.challenge_id());
+        client.request(
+            Some(&store.sync_signer()?),
+            Operation::PairingReveal,
+            &format!("/pairing/reveals/{id}"),
+            stamp,
+            Vec::new(),
+        )
+    }
+
+    pub fn accept_reveal(&mut self, body: &[u8], now_ms: u64) -> Result<(), SyncError> {
+        check_expiry(&self.qr, now_ms)?;
+        if self.code.is_some() {
+            return Err(SyncError::InvalidField);
+        }
+        let reveal = PairingRevealRequest::from_cbor(body)?;
+        self.code = Some(pairing_verification_code(
+            &self.qr,
+            &reveal.nonce,
+            self.nonce_approver.as_slice(),
+        )?);
+        Ok(())
     }
 
     pub fn confirm(
@@ -137,9 +277,9 @@ impl PairingScan {
         stamp: RequestStamp,
     ) -> Result<PairingAppend, (Box<Self>, SyncError)> {
         let prepared = (|| -> Result<(SyncState, Vec<u8>, ClientRequest), SyncError> {
-            let qr = &self.0;
+            let qr = &self.qr;
             check_server(client, qr)?;
-            check_code(qr, confirmed_code, now_ms)?;
+            check_code(qr, self.code()?, confirmed_code, now_ms)?;
             if client.needs_pull {
                 return Err(SyncError::StaleResponse);
             }
@@ -214,7 +354,7 @@ impl PairingScan {
         })();
         match prepared {
             Ok((candidate, mailbox, request)) => Ok(PairingAppend {
-                qr: self.0,
+                qr: self.qr,
                 request,
                 candidate,
                 mailbox,
@@ -670,10 +810,23 @@ fn check_expiry(qr: &PairingQr, now_ms: u64) -> Result<(), SyncError> {
     Ok(())
 }
 
-fn check_code(qr: &PairingQr, code: VerificationCode, now_ms: u64) -> Result<(), SyncError> {
+fn check_code(
+    qr: &PairingQr,
+    expected: VerificationCode,
+    code: VerificationCode,
+    now_ms: u64,
+) -> Result<(), SyncError> {
     check_expiry(qr, now_ms)?;
-    if pairing_verification_code(qr)? != code {
+    if expected != code {
         return Err(SyncError::Tampered);
     }
     Ok(())
+}
+
+fn require_commit_reveal(info: &crate::ServerInfo) -> Result<(), SyncError> {
+    if info.pairing_commit_reveal && info.versions.contains(&crate::WIRE_VERSION) {
+        Ok(())
+    } else {
+        Err(SyncError::UnsupportedVersion)
+    }
 }

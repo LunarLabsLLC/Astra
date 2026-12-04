@@ -133,7 +133,10 @@ impl Client {
         blob: Vec<u8>,
         stamp: RequestStamp,
     ) -> Result<ClientRequest, SyncError> {
-        if matches!(kind, MailboxKind::Pairing { .. }) {
+        if matches!(
+            kind,
+            MailboxKind::Pairing { .. } | MailboxKind::PairingChallenge { .. }
+        ) {
             return Err(SyncError::InvalidField);
         }
         let body = MailboxCreateRequest { kind, blob }.to_cbor()?;

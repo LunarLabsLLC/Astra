@@ -22,6 +22,8 @@ pub const MAX_INVITE_LEN: usize = 512;
 pub const MAX_ACCOUNT_LINK_REQUEST_LEN: usize = 1024;
 const MAX_ACCOUNT_LINK_RESPONSE_LEN: usize = MAX_RECEIPT_LEN + 128;
 pub const MAX_MAILBOX_BLOB_LEN: usize = 64 * 1024;
+pub const MAX_PAIRING_CHALLENGE_LEN: usize = 256;
+pub const MAX_PAIRING_REVEAL_LEN: usize = 128;
 pub const MAX_REGISTRY_BATCH_ENTRIES: usize = 256;
 pub const MAX_COMMIT_BATCH: usize = 1000;
 pub const MAX_PAGE_TOKEN_LEN: usize = 256;
@@ -124,6 +126,7 @@ impl ServerLimits {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerInfo {
     pub versions: Vec<u64>,
+    pub pairing_commit_reveal: bool,
     pub signup_mode: SignupMode,
     pub connect_url: Option<String>,
     pub receipt_key: VerifyingKey,
@@ -140,6 +143,7 @@ impl ServerInfo {
             connect_url: self.connect_url.clone(),
             receipt_key: ByteArray::new(self.receipt_key.to_bytes()),
             signup_mode: self.signup_mode.as_str().to_owned(),
+            pairing_commit_reveal: self.pairing_commit_reveal.then_some(true),
         });
         if bytes.len() > MAX_SERVER_INFO_LEN {
             return Err(SyncError::TooLarge);
@@ -154,6 +158,7 @@ impl ServerInfo {
         }
         let info = Self {
             versions: wire.versions,
+            pairing_commit_reveal: wire.pairing_commit_reveal.unwrap_or(false),
             signup_mode: SignupMode::parse(&wire.signup_mode)?,
             connect_url: wire.connect_url,
             receipt_key: VerifyingKey::from_bytes(&wire.receipt_key.into_array())?,
@@ -917,6 +922,10 @@ pub enum MailboxKind {
         id: [u8; ID_LEN],
         read_secret_hash: Hash,
     },
+    PairingChallenge {
+        id: [u8; ID_LEN],
+        read_secret_hash: Hash,
+    },
     Rotation {
         device: DeviceId,
     },
@@ -936,11 +945,20 @@ impl MailboxCreateRequest {
             MailboxKind::Pairing {
                 id,
                 read_secret_hash,
+            }
+            | MailboxKind::PairingChallenge {
+                id,
+                read_secret_hash,
             } => WireMailboxCreateRequest {
                 v: WIRE_VERSION,
                 id: Some(ByteArray::new(id)),
                 blob: ByteBuf::from(self.blob.clone()),
-                kind: "pairing".to_owned(),
+                kind: if matches!(self.kind, MailboxKind::PairingChallenge { .. }) {
+                    "pairing-challenge"
+                } else {
+                    "pairing"
+                }
+                .to_owned(),
                 device: None,
                 read_secret_hash: Some(ByteArray::new(read_secret_hash)),
             },
@@ -979,6 +997,12 @@ impl MailboxCreateRequest {
                 id: id.into_array(),
                 read_secret_hash: read_secret_hash.into_array(),
             },
+            ("pairing-challenge", Some(id), Some(read_secret_hash), None) => {
+                MailboxKind::PairingChallenge {
+                    id: id.into_array(),
+                    read_secret_hash: read_secret_hash.into_array(),
+                }
+            }
             ("rotation", None, None, Some(device)) => MailboxKind::Rotation {
                 device: DeviceId(device.into_array()),
             },
@@ -994,6 +1018,11 @@ impl MailboxCreateRequest {
     }
 
     fn validate(&self) -> Result<(), SyncError> {
+        if matches!(self.kind, MailboxKind::PairingChallenge { .. })
+            && self.blob.len() > MAX_PAIRING_CHALLENGE_LEN
+        {
+            return Err(SyncError::TooLarge);
+        }
         validate_mailbox_blob(&self.blob)
     }
 }
@@ -1021,6 +1050,30 @@ impl MailboxCreateResponse {
         Ok(Self {
             id: wire.id.into_array(),
             expires_at: wire.expires_at,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairingRevealRequest {
+    pub nonce: Hash,
+}
+
+impl PairingRevealRequest {
+    pub fn to_cbor(self) -> Vec<u8> {
+        encode(&WirePairingRevealRequest {
+            v: WIRE_VERSION,
+            nonce: ByteArray::new(self.nonce),
+        })
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WirePairingRevealRequest = decode_canonical(bytes, MAX_PAIRING_REVEAL_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        Ok(Self {
+            nonce: wire.nonce.into_array(),
         })
     }
 }
@@ -1466,6 +1519,8 @@ struct WireServerInfo {
     connect_url: Option<String>,
     receipt_key: ByteArray<PUBLIC_KEY_LEN>,
     signup_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pairing_commit_reveal: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1591,6 +1646,13 @@ struct WireMailboxCreateResponse {
 struct WireMailboxReadResponse {
     v: u64,
     blob: ByteBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WirePairingRevealRequest {
+    v: u64,
+    nonce: ByteArray<KEY_LEN>,
 }
 
 #[derive(Serialize, Deserialize)]

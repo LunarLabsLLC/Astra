@@ -41,6 +41,7 @@ const COMMANDS: &[&str] = &[
     "version",
     "end_replacement",
     "pairing_start",
+    "pairing_code",
     "pairing_cancel",
     "pairing_receive",
     "sync_status",

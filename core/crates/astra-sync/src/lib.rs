@@ -15,12 +15,13 @@ pub use api::{
     CommitsReadResponse, DEFAULT_STORAGE_QUOTA_BYTES, DeviceLabelRequest, DeviceSeen,
     DevicesResponse, HeadRef, HeadsResponse, MAX_ACCOUNT_LINK_REQUEST_LEN, MAX_COMMIT_BATCH,
     MAX_COMMIT_REQUEST_LEN, MAX_DEVICES_PER_ACCOUNT, MAX_ENVELOPE_WIRE_LEN, MAX_INVITE_LEN,
-    MAX_MAILBOX_BLOB_LEN, MAX_PAGE_TOKEN_LEN, MAX_RECORDS_PER_VAULT, MAX_REGISTRY_BATCH_ENTRIES,
-    MAX_VAULTS_PER_ACCOUNT, MAX_VERSIONS_LEN, MAX_WRAPPED_KEY_WIRE_LEN, MailboxCreateRequest,
-    MailboxCreateResponse, MailboxKind, MailboxReadResponse, RegistryAppendRequest,
-    RegistryAppendResponse, RegistryResponse, ServerInfo, ServerLimits, SignupMode,
-    SnapshotPageResponse, SyncErrorBody, SyncErrorCode, UploadChunkRequest, UploadCreateResponse,
-    VaultHead, VaultPin, WIRE_VERSION, WireRecord, WireRecordState,
+    MAX_MAILBOX_BLOB_LEN, MAX_PAGE_TOKEN_LEN, MAX_PAIRING_CHALLENGE_LEN, MAX_PAIRING_REVEAL_LEN,
+    MAX_RECORDS_PER_VAULT, MAX_REGISTRY_BATCH_ENTRIES, MAX_VAULTS_PER_ACCOUNT, MAX_VERSIONS_LEN,
+    MAX_WRAPPED_KEY_WIRE_LEN, MailboxCreateRequest, MailboxCreateResponse, MailboxKind,
+    MailboxReadResponse, PairingRevealRequest, RegistryAppendRequest, RegistryAppendResponse,
+    RegistryResponse, ServerInfo, ServerLimits, SignupMode, SnapshotPageResponse, SyncErrorBody,
+    SyncErrorCode, UploadChunkRequest, UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION,
+    WireRecord, WireRecordState,
 };
 pub use astra_vault::{
     CounterDrift, Hash, JTI_LEN, MAX_RECEIPT_LEN, RECEIPT_LABEL, Receipt, ReceiptVault,
@@ -35,9 +36,10 @@ pub use connect::{
 pub use error::SyncError;
 pub use pairing::{
     MAX_PAIRING_PAYLOAD_LEN, MAX_PAIRING_QR_LEN, MAX_PAIRING_RECEIPTS, PAIRING_BLOB_INFO,
-    PAIRING_ID_LEN, PAIRING_OFFLINE_SERVER, PAIRING_TRANSCRIPT_LABEL, PAIRING_VERSION,
-    PairingPayload, PairingQr, READ_SECRET_LEN, SealedPairingPayload, VerificationCode,
-    pairing_aad, pairing_transcript_hash, pairing_verification_code,
+    PAIRING_CHALLENGE_ID_LABEL, PAIRING_COMMIT_LABEL, PAIRING_ID_LEN, PAIRING_OFFLINE_SERVER,
+    PAIRING_TRANSCRIPT_LABEL, PAIRING_VERSION, PairingPayload, PairingQr, READ_SECRET_LEN,
+    SealedPairingPayload, VerificationCode, pairing_aad, pairing_commitment,
+    pairing_transcript_hash, pairing_verification_code,
 };
 pub use pairing_session::{
     PAIRING_TTL_MS, PairingAppend, PairingBootstrap, PairingMailbox, PairingOffer, PairingRead,

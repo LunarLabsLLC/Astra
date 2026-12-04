@@ -2008,10 +2008,27 @@ async function startPairing(server = DEFAULT_SERVER) {
     if (pairing !== current) return invoke("pairing_cancel", { id: view.id });
     Object.assign(current, view);
     showPairing(current);
+    while (pairing === current && !current.code) {
+      try {
+        const code = await invoke("pairing_code", { id: current.id });
+        if (pairing !== current) return;
+        if (code) {
+          current.code = code;
+          showPairing(current);
+          break;
+        }
+        say(document.getElementById("pairing-network"), "");
+      } catch (error) {
+        if (pairing !== current) return;
+        if (error !== "syncOffline") throw error;
+        say(document.getElementById("pairing-network"), "Astra couldn't reach the sync server. Astra will keep checking until the QR code expires.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
   } catch (error) {
     if (pairing !== current) return;
     if (error === "exists") return cancelPairing(route);
-    pairingProblem(error, server);
+    await cancelPairing(() => pairingProblem(error, server));
   }
 }
 
@@ -2069,14 +2086,14 @@ function showPairing(current, waiting = false) {
     h("h1", { class: "t1", text: "Scan this QR code" }),
     h("p", { text: "On your iPhone, open Astra, go to Settings › Sync, and choose Pair a new device." }),
     canvas, countdown,
-    h("div", { class: "pairing-code" },
+    current.code && h("div", { class: "pairing-code" },
       h("span", { class: "cap", text: "Verification code", "aria-hidden": "true" }),
       h("strong", { text: current.code, "aria-hidden": "true" }),
       h("span", { class: "sr", text: `Verification code: ${[...current.code.replace(/\D/g, "")].join(", ")}` }),
       h("p", { class: "help", text: "Check that this code matches the code shown on your other device before approving there." })),
-    h("p", { class: "help", role: "status", text: "Waiting for approval on your other device…" }),
+    h("p", { class: "help", role: "status", text: current.code ? "Waiting for approval on your other device…" : "Waiting for the QR code to be scanned…" }),
     errorLine("pairing-network"),
-    !waiting && begin,
+    !waiting && current.code && begin,
     cancel,
   ), hints([[["Esc"], "Cancel"]]));
   cancel.focus();
@@ -2153,7 +2170,7 @@ function pairingProblem(error, server) {
         : integrity ? "Astra couldn’t verify the pairing data. No vault was installed on this computer."
         : syncErrorText(error, safeHost(server))),
     !integrity && retry, back,
-    error === "syncAddress" && button("Change server", () => changePairingServer(server), "txt"),
+    !integrity && !expired && button("Change server", () => changePairingServer(server), "txt"),
   ), hints([[["Esc"], "Cancel"]]));
   (integrity ? back : retry).focus();
 }

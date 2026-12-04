@@ -40,6 +40,8 @@ import gg.scala.astra.ui.theme.Space
 import gg.scala.astra.ui.theme.Type
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -208,18 +210,19 @@ private fun RevokeDialog(model: AppModel, device: SyncedDevice, dismiss: () -> U
 private fun PairingScreen(model: AppModel, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     var scan by remember { mutableStateOf<PairingScan?>(null) }
+    var verificationCode by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var approved by remember { mutableStateOf(false) }
     var attempt by remember { mutableStateOf(0) }
     val current = scan
+    val code = verificationCode
     when {
         approved -> Screen("Pair a new device", close, bottom = { AstraButton("Done", close) }) {
             Heading("Device approved", Type.title2)
             Body("Encrypted keys were sent for the new device.")
         }
-        current != null -> {
-            val code = current.verificationCode()
+        current != null && code != null -> {
             Screen("Pair a new device", close, bottom = {
                 AstraButton("The codes match", {
                     busy = true
@@ -249,14 +252,35 @@ private fun PairingScreen(model: AppModel, close: () -> Unit) {
                 error?.let { InlineError(it) }
             }
         }
+        busy -> Screen("Pair a new device", close) {
+            Body("Checking pairing code…")
+        }
         else -> Screen("Pair a new device", close) {
             Body("On the new device, start pairing and scan the QR code it shows.")
             key(attempt) {
                 QrScanner({ model.promptOpen = it }) { text ->
-                    scan = model.scanPairing(text)
-                    if (scan == null) {
-                        error = "That QR code isn't an Astra pairing code."
-                        attempt++
+                    if (!busy) {
+                        busy = true
+                        error = null
+                        scope.launch {
+                            try {
+                                val pending = model.scanPairing(text)
+                                var received = model.pairingCode(pending)
+                                while (received == null) {
+                                    delay(1000)
+                                    received = model.pairingCode(pending)
+                                }
+                                scan = pending
+                                verificationCode = received
+                            } catch (failure: CancellationException) {
+                                throw failure
+                            } catch (failure: AstraException) {
+                                error = SyncText.failure(failure, model.syncStatus?.serverUrl ?: "")
+                                attempt++
+                            } finally {
+                                busy = false
+                            }
+                        }
                     }
                 }
             }
