@@ -167,7 +167,7 @@ fn receipt(store: &VaultStore, key: &SigningKey, head: (u64, Hash)) -> Vec<u8> {
     .to_cbor()
 }
 
-fn registered(store: &mut VaultStore) -> SigningKey {
+pub(super) fn registered(store: &mut VaultStore) -> SigningKey {
     let receipt_key = SigningKey::generate().unwrap();
     store
         .pin_server("https://example.test", receipt_key.verifying_key())
@@ -761,6 +761,256 @@ fn resuming_an_interrupted_revoke_stores_a_working_pending_recovery_key() {
     let unlocked = VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&resumed)).unwrap();
     assert_eq!(unlocked.epoch(), 1);
     assert!(unlocked.pending_recovery_key().unwrap().unwrap().encode() == resumed.encode());
+}
+
+#[test]
+fn installing_an_outgoing_rotation_at_a_moved_head_pins_the_moved_receipt_until_pull() {
+    use crate::{ID_LEN, ReceiptVault};
+
+    let fixture = fixture();
+    let Pair {
+        mut first,
+        second,
+        vault,
+        ..
+    } = pair(&fixture.path);
+    let receipt_key = registered(&mut first);
+    let local_vault = first.sync_state().unwrap().vault_head(vault).unwrap();
+    let outgoing = first.rotate_keys_synced(rotation()).unwrap();
+    let fresh = first.outgoing_signer().unwrap();
+
+    let mut full_registry = first
+        .received_registry(&first.connection, &outgoing.entries)
+        .unwrap();
+    let third_device = DeviceId([0x44; ID_LEN]);
+    let third_key = SigningKey::generate().unwrap();
+    let third_sealing =
+        astra_crypto::SealingKey::from_seed(&astra_crypto::SymmetricKey::from_bytes([0x45; 32]))
+            .unwrap();
+    let peer_bytes = full_registry
+        .append(
+            EntryKind::AddDevice {
+                device: third_device,
+                key: third_key.verifying_key(),
+                encryption: Some(third_sealing.public_key()),
+                via: Via::Pairing,
+            },
+            Signer::Device(second.device),
+            &[&second.signer],
+        )
+        .unwrap();
+    let moved_head = full_registry.head();
+
+    let account = first.account.account;
+    let now = unix_now_ms().unwrap() + 60_000;
+    let sign_moved = |registry_head: (u64, Hash), time: u64, vaults: Vec<ReceiptVault>| {
+        Receipt::sign(
+            &receipt_key,
+            "https://example.test",
+            account,
+            fresh.device(),
+            [0x55; 16],
+            time,
+            registry_head,
+            vaults,
+        )
+        .unwrap()
+        .to_cbor()
+    };
+
+    let moved_receipt = sign_moved(
+        moved_head,
+        now + 100,
+        vec![ReceiptVault {
+            vault,
+            seq: local_vault.0,
+            hash: local_vault.1,
+            counter: 0,
+        }],
+    );
+
+    assert_eq!(
+        first.install_outgoing(
+            None,
+            Some(RotationPassword::Current(PASSWORD)),
+            &moved_receipt,
+        ),
+        Err(VaultError::Stale)
+    );
+    let mut forged_tail = peer_bytes.clone();
+    *forged_tail.last_mut().unwrap() ^= 1;
+    assert!(
+        first
+            .install_outgoing_at(
+                None,
+                Some(RotationPassword::Current(PASSWORD)),
+                &moved_receipt,
+                &[forged_tail],
+            )
+            .is_err()
+    );
+    let dropped_vault_receipt = sign_moved(moved_head, now + 100, Vec::new());
+    assert_eq!(
+        first.install_outgoing_at(
+            None,
+            Some(RotationPassword::Current(PASSWORD)),
+            &dropped_vault_receipt,
+            std::slice::from_ref(&peer_bytes),
+        ),
+        Err(VaultError::Rollback)
+    );
+
+    first
+        .install_outgoing_at(
+            None,
+            Some(RotationPassword::Current(PASSWORD)),
+            &moved_receipt,
+            std::slice::from_ref(&peer_bytes),
+        )
+        .unwrap();
+    assert_eq!(first.epoch(), 1);
+    assert_eq!(first.device, fresh.device());
+    assert_eq!(first.outgoing_rotation().unwrap(), None);
+
+    let checkpoint = first.sync_checkpoint().unwrap();
+    assert_eq!(checkpoint.registry_head(), outgoing.head);
+    assert_eq!(
+        checkpoint.registry_receipt().map(|r| r.registry),
+        Some(moved_head)
+    );
+    assert_eq!(
+        first.rotate_keys_synced(rotation()).err(),
+        Some(VaultError::Stale)
+    );
+
+    let rollback_receipt = sign_moved(
+        outgoing.head,
+        now + 200,
+        vec![ReceiptVault {
+            vault,
+            seq: local_vault.0,
+            hash: local_vault.1,
+            counter: 0,
+        }],
+    );
+    let mut rollback_state = checkpoint.clone();
+    assert_eq!(
+        first.persist_sync(&mut rollback_state, &rollback_receipt, SyncScope::Pull),
+        Err(VaultError::Rollback)
+    );
+
+    let mut forked_registry = first.registry.clone();
+    let fork_key = SigningKey::generate().unwrap();
+    let fork_sealing =
+        astra_crypto::SealingKey::from_seed(&astra_crypto::SymmetricKey::from_bytes([0x9a; 32]))
+            .unwrap();
+    let fork_entry = forked_registry
+        .append(
+            EntryKind::AddDevice {
+                device: DeviceId([0x99; ID_LEN]),
+                key: fork_key.verifying_key(),
+                encryption: Some(fork_sealing.public_key()),
+                via: Via::Pairing,
+            },
+            Signer::Device(second.device),
+            &[&second.signer],
+        )
+        .unwrap();
+    let mut forked_pull = checkpoint.clone();
+    forked_pull.receive_registry(&[fork_entry]).unwrap();
+    let forked_receipt = sign_moved(
+        forked_registry.head(),
+        now + 250,
+        vec![ReceiptVault {
+            vault,
+            seq: local_vault.0,
+            hash: local_vault.1,
+            counter: 0,
+        }],
+    );
+    assert_eq!(
+        first.persist_sync(&mut forked_pull, &forked_receipt, SyncScope::Pull),
+        Err(VaultError::Rollback)
+    );
+
+    let mut pull = checkpoint;
+    pull.receive_registry(std::slice::from_ref(&peer_bytes))
+        .unwrap();
+    let (seq, hash, counter) = pull.vault_head(vault).unwrap();
+    let pull_receipt = sign_moved(
+        moved_head,
+        now + 300,
+        vec![ReceiptVault {
+            vault,
+            seq,
+            hash,
+            counter,
+        }],
+    );
+    first
+        .persist_sync(&mut pull, &pull_receipt, SyncScope::Pull)
+        .unwrap();
+    let synced = first.sync_checkpoint().unwrap();
+    assert_eq!(synced.registry_head(), moved_head);
+    assert_eq!(
+        synced.registry_receipt().map(|r| r.registry),
+        Some(moved_head)
+    );
+    assert!(first.active_devices().contains(&third_device));
+}
+
+#[test]
+fn a_superseded_rotation_is_cancelled_only_on_a_verified_tail_without_the_new_device() {
+    use crate::ID_LEN;
+
+    let fixture = fixture();
+    let Pair {
+        mut first, second, ..
+    } = pair(&fixture.path);
+    registered(&mut first);
+    let base = first.registry.head();
+    let outgoing = first.rotate_keys_synced(rotation()).unwrap();
+
+    assert_eq!(
+        first.cancel_superseded_rotation(outgoing.head, &outgoing.entries),
+        Err(VaultError::Tampered)
+    );
+    assert!(first.outgoing_rotation().unwrap().is_some());
+
+    let mut peer_registry = first.registry.clone();
+    let peer_key = SigningKey::generate().unwrap();
+    let peer_sealing =
+        astra_crypto::SealingKey::from_seed(&astra_crypto::SymmetricKey::from_bytes([0x46; 32]))
+            .unwrap();
+    let peer_bytes = peer_registry
+        .append(
+            EntryKind::AddDevice {
+                device: DeviceId([0x47; ID_LEN]),
+                key: peer_key.verifying_key(),
+                encryption: Some(peer_sealing.public_key()),
+                via: Via::Pairing,
+            },
+            Signer::Device(second.device),
+            &[&second.signer],
+        )
+        .unwrap();
+    let mut forged = peer_bytes.clone();
+    *forged.last_mut().unwrap() ^= 1;
+    assert!(
+        first
+            .cancel_superseded_rotation(peer_registry.head(), &[forged])
+            .is_err()
+    );
+    assert_eq!(
+        first.cancel_superseded_rotation(base, std::slice::from_ref(&peer_bytes)),
+        Err(VaultError::Tampered)
+    );
+    assert!(first.outgoing_rotation().unwrap().is_some());
+
+    first
+        .cancel_superseded_rotation(peer_registry.head(), &[peer_bytes])
+        .unwrap();
+    assert_eq!(first.outgoing_rotation().unwrap(), None);
 }
 
 const OTHER_PASSWORD: &[u8] = b"another horse battery staple";

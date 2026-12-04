@@ -1,9 +1,9 @@
 mod support;
 
-use astra_crypto::{Argon2Profile, RecoveryKey};
+use astra_crypto::{Argon2Profile, RecoveryKey, SigningKey};
 use astra_vault::{
-    AddOutcome, EntryEdit, ItemId, Protection, Rotation, RotationPassword, RotationRecovery,
-    Unlock, VaultError, VaultId, VaultStore,
+    AddOutcome, EntryEdit, ItemId, JTI_LEN, Protection, Receipt, Rotation, RotationPassword,
+    RotationRecovery, SyncScope, Unlock, VaultError, VaultId, VaultStore,
 };
 use rusqlite::{Connection, params};
 use support::{MemoryDeviceKey, TempDir, otp};
@@ -909,20 +909,98 @@ fn a_replayed_or_deleted_outbox_row_is_refused() {
     )
     .unwrap();
     let personal = store.personal_vault();
+    store.rename_vault(personal, "First").unwrap();
+    drop(store);
+    let older = outbox(&path, personal).unwrap();
+    let mut store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
+    store.rename_vault(personal, "Final").unwrap();
+    drop(store);
+    let current = outbox(&path, personal).unwrap();
+    assert_ne!(older, current);
+
+    put_outbox(&path, personal, Some(&older));
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Password(PASSWORD)).err(),
+        Some(VaultError::Tampered)
+    );
+    put_outbox(&path, personal, None);
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Password(PASSWORD)).err(),
+        Some(VaultError::Tampered)
+    );
+    put_outbox(&path, personal, Some(&current));
+    let store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
+    assert_eq!(store.vault(personal).unwrap().name(), "Final");
+}
+
+fn registered(store: &mut VaultStore) {
+    let receipt_key = SigningKey::generate().unwrap();
+    store
+        .pin_server("https://example.test", receipt_key.verifying_key())
+        .unwrap();
+    let mut state = store.sync_checkpoint().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let receipt = Receipt::sign(
+        &receipt_key,
+        "https://example.test",
+        state.account(),
+        state.device(),
+        [0; JTI_LEN],
+        now,
+        state.registry_head(),
+        Vec::new(),
+    )
+    .unwrap()
+    .to_cbor();
+    store
+        .persist_sync(&mut state, &receipt, SyncScope::Registration)
+        .unwrap();
+    assert!(store.is_synced());
+}
+
+fn hotp(account: &str, counter: u64) -> astra_otp::OtpUri {
+    astra_otp::OtpUri::new(
+        astra_otp::OtpKind::Hotp { counter },
+        astra_otp::Secret::from_bytes(b"first seed bytes".to_vec()).unwrap(),
+        astra_otp::Algorithm::Sha1,
+        astra_otp::Digits::DEFAULT,
+        Some("Bank".to_owned()),
+        account.to_owned(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_replayed_or_deleted_outbox_row_of_a_synced_store_is_refused_for_entries_and_counters() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let mut store = VaultStore::create(
+        &path,
+        Protection::Password(PASSWORD, Argon2Profile::Constrained),
+    )
+    .unwrap();
+    let personal = store.personal_vault();
+    registered(&mut store);
     let item = added(
         store
             .add_entry(personal, otp("GitHub", "luna", b"first seed bytes"), false)
             .unwrap(),
     );
+    let counter = added(store.add_entry(personal, hotp("luna", 0), false).unwrap());
     store
         .edit_entry(personal, item, EntryEdit::Name(Some("First".to_owned())))
         .unwrap();
+    store.advance_counter(personal, counter).unwrap();
     drop(store);
     let older = outbox(&path, personal).unwrap();
     let mut store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
     store
         .edit_entry(personal, item, EntryEdit::Name(Some("Final".to_owned())))
         .unwrap();
+    store.advance_counter(personal, counter).unwrap();
     drop(store);
     let current = outbox(&path, personal).unwrap();
     assert_ne!(older, current);
@@ -940,4 +1018,36 @@ fn a_replayed_or_deleted_outbox_row_is_refused() {
     put_outbox(&path, personal, Some(&current));
     let store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
     assert_eq!(store.entry(personal, item).unwrap().name(), Some("Final"));
+    assert_eq!(
+        store.entry(personal, counter).unwrap().kind(),
+        astra_otp::OtpKind::Hotp { counter: 2 }
+    );
+}
+
+#[test]
+fn a_synced_vault_at_the_entry_limit_can_reorder_its_last_entry_to_the_top() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    registered(&mut store);
+    let personal = store.personal_vault();
+    for chunk_start in (0..astra_vault::MAX_VAULT_ENTRIES).step_by(2000) {
+        let otps = (chunk_start..chunk_start + 2000)
+            .map(|index| {
+                let mut secret = [0u8; 20];
+                secret[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                otp("Issuer", &format!("user{index}"), &secret)
+            })
+            .collect();
+        for outcome in store
+            .import_entries(personal, otps, None, &mut |_, _| {})
+            .unwrap()
+        {
+            added(outcome);
+        }
+    }
+    let last = store.entries(personal).unwrap().last().unwrap().0;
+    store.reorder_entry(personal, last, 0).unwrap();
+    assert_eq!(store.entries(personal).unwrap()[0].0, last);
 }

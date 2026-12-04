@@ -19,7 +19,7 @@ use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Secret};
 use astra_vault::{
     AddOutcome, AnchorStamp, Entry, EntryEdit, Existing, FreshnessAnchor, ID_LEN, ItemId,
     PasswordStrength, Protection as Lock, Rotation, RotationPassword, RotationRecovery, StoreId,
-    Unlock, VaultError, VaultId, VaultKind, VaultStore,
+    StoreSnapshot, Unlock, VaultError, VaultId, VaultKind, VaultRead, VaultStore,
 };
 use data_encoding::HEXLOWER;
 use zeroize::Zeroizing;
@@ -53,19 +53,32 @@ struct Session {
     recovered: Option<Instant>,
 }
 
+struct SyncSnapshot {
+    store: StoreSnapshot,
+    protection: Protection,
+    shown: BTreeMap<(VaultId, ItemId), Zeroizing<String>>,
+    sync_view: Outcome<SyncView>,
+}
+
+#[derive(Default)]
+struct SessionSlot {
+    open: Option<Session>,
+    snapshot: Option<SyncSnapshot>,
+    syncing_epoch: Option<u64>,
+}
+
 pub struct Desktop {
     vault_path: PathBuf,
     binding_path: PathBuf,
     settings_path: PathBuf,
     keystore: Arc<dyn Keystore>,
     clipboard: Box<dyn Clipboard>,
-    session: Mutex<Option<Session>>,
+    session: Mutex<SessionSlot>,
     creating: Mutex<()>,
     pairing: Mutex<Option<Arc<sync::Pairing>>>,
     pairing_ids: AtomicU64,
     cloud: Mutex<Option<Arc<AtomicBool>>>,
     syncing: AtomicBool,
-    sync_epoch: AtomicU64,
     sync_done: Condvar,
     sync_due: AtomicBool,
     sync_stopped: AtomicBool,
@@ -98,13 +111,12 @@ impl Desktop {
             settings_path,
             keystore: Arc::from(keystore),
             clipboard,
-            session: Mutex::new(None),
+            session: Mutex::new(SessionSlot::default()),
             creating: Mutex::new(()),
             pairing: Mutex::new(None),
             pairing_ids: AtomicU64::new(1),
             cloud: Mutex::new(None),
             syncing: AtomicBool::new(false),
-            sync_epoch: AtomicU64::new(0),
             sync_done: Condvar::new(),
             sync_due: AtomicBool::new(false),
             sync_stopped: AtomicBool::new(false),
@@ -129,25 +141,22 @@ impl Desktop {
 
     pub fn status(&self) -> Outcome<Status> {
         let (unlocked, protection, recovery_pending, displayed, password_reentry, anchor_recreated) = {
-            let session = self.session();
+            let guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+            let active: Option<(&dyn VaultRead, Protection)> =
+                if let Some(session) = guard.open.as_ref() {
+                    Some((&session.store, session.protection))
+                } else if let Some(snapshot) = guard.snapshot.as_ref() {
+                    Some((&snapshot.store, snapshot.protection))
+                } else {
+                    None
+                };
             (
-                session.is_some(),
-                session.as_ref().map(|session| session.protection),
-                session.as_ref().is_some_and(|session| {
-                    session
-                        .store
-                        .pending_recovery_key()
-                        .is_ok_and(|pending| pending.is_some())
-                }),
-                session
-                    .as_ref()
-                    .map(|session| session.store.recovery_key_displayed()),
-                session
-                    .as_ref()
-                    .is_some_and(|session| session.store.master_password_needs_reentry()),
-                session
-                    .as_ref()
-                    .is_some_and(|session| session.store.anchor_warning().is_some()),
+                active.is_some(),
+                active.map(|(_, protection)| protection),
+                active.is_some_and(|(store, _)| store.has_pending_recovery_key()),
+                active.map(|(store, _)| store.recovery_key_displayed()),
+                active.is_some_and(|(store, _)| store.master_password_needs_reentry()),
+                active.is_some_and(|(store, _)| store.anchor_warning().is_some()),
             )
         };
         let exists = self.vault_path.exists();
@@ -315,6 +324,7 @@ impl Desktop {
     }
 
     pub fn unlock(&self, password: Option<Zeroizing<String>>) -> Outcome<Protection> {
+        self.not_syncing()?;
         let epoch = self.locks.load(Ordering::SeqCst);
         if !self.vault_path.exists() {
             return Err(UiError::NoVault);
@@ -367,6 +377,7 @@ impl Desktop {
     }
 
     pub fn unlock_with_recovery_key(&self, text: &str) -> Outcome<Protection> {
+        self.not_syncing()?;
         let epoch = self.locks.load(Ordering::SeqCst);
         if !self.vault_path.exists() {
             return Err(UiError::NoVault);
@@ -435,7 +446,7 @@ impl Desktop {
     }
 
     pub fn end_replacement(&self) {
-        if let Some(session) = self.session().as_mut() {
+        if let Some(session) = self.session().open.as_mut() {
             session.recovered = None;
         }
     }
@@ -447,17 +458,17 @@ impl Desktop {
         epoch: u64,
         recovered: bool,
     ) -> Outcome<Protection> {
-        let mut session = self.session();
+        let mut guard = self.session();
         if self.locks.load(Ordering::SeqCst) != epoch {
             return Err(UiError::Locked);
         }
-        *session = Some(Session {
+        guard.open = Some(Session {
             store,
             protection,
             shown: BTreeMap::new(),
             recovered: recovered.then(|| self.now()),
         });
-        drop(session);
+        drop(guard);
         self.touch();
         self.sync_due.store(true, Ordering::SeqCst);
         Ok(protection)
@@ -510,6 +521,14 @@ impl Desktop {
         }
     }
 
+    fn not_syncing(&self) -> Outcome<()> {
+        let guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.syncing_epoch.is_some() {
+            return Err(UiError::SyncBusy);
+        }
+        Ok(())
+    }
+
     fn open_store(&self, unlock: Unlock<'_>) -> Result<VaultStore, VaultError> {
         match self.anchor()? {
             Some(anchor) => VaultStore::unlock_anchored(&self.vault_path, unlock, anchor),
@@ -546,12 +565,12 @@ impl Desktop {
 
     pub fn lock(&self) -> bool {
         self.pairing_cancel(None);
-        let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
         let epoch = self.locks.fetch_add(1, Ordering::SeqCst);
-        let was_open = session.take().is_some()
-            || (self.syncing.load(Ordering::SeqCst)
-                && self.sync_epoch.load(Ordering::SeqCst) == epoch);
-        drop(session);
+        let was_open = guard.open.take().is_some()
+            || guard.snapshot.take().is_some()
+            || guard.syncing_epoch == Some(epoch);
+        drop(guard);
         self.clipboard.clear_owned();
         was_open
     }
@@ -561,10 +580,8 @@ impl Desktop {
     }
 
     pub fn is_unlocked(&self) -> bool {
-        let session = self.session.lock().unwrap_or_else(|e| e.into_inner());
-        session.is_some()
-            || (self.syncing.load(Ordering::SeqCst)
-                && self.sync_epoch.load(Ordering::SeqCst) == self.locks.load(Ordering::SeqCst))
+        let guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        guard.open.is_some() || guard.snapshot.is_some()
     }
 
     pub fn take_sync_due(&self) -> bool {
@@ -607,8 +624,7 @@ impl Desktop {
     }
 
     pub fn library(&self) -> Outcome<Library> {
-        self.with(|session| {
-            let store = &session.store;
+        self.read(|store, _| {
             let mut all = 0;
             let mut vaults = Vec::new();
             for (vault_id, vault) in store.vaults() {
@@ -655,20 +671,20 @@ impl Desktop {
     }
 
     pub fn entries(&self, filter: &Filter) -> Outcome<Vec<EntryRow>> {
-        self.with(|session| rows(&session.store, listing(&session.store, filter)?))
+        self.read(|store, _| rows(store, listing(store, filter)?))
     }
 
     pub fn search(&self, query: &str) -> Outcome<Vec<EntryRow>> {
-        self.with(|session| rows(&session.store, session.store.search(query)))
+        self.read(|store, _| rows(store, store.search(query)))
     }
 
     pub fn codes(&self, refs: &[EntryRef]) -> Outcome<Vec<Option<Code>>> {
         let now = unix_now();
-        self.with(|session| {
+        self.read(|store, shown| {
             refs.iter()
                 .map(|entry| {
                     let key = (vault_id(&entry.vault)?, item_id(&entry.id)?);
-                    let entry = session.store.entry(key.0, key.1)?;
+                    let entry = store.entry(key.0, key.1)?;
                     if entry.trashed().is_some() {
                         return Ok(None);
                     }
@@ -678,7 +694,7 @@ impl Desktop {
                             remaining: astra_otp::seconds_remaining(now, period),
                             period: period.seconds(),
                         }),
-                        OtpKind::Hotp { .. } => session.shown.get(&key).map(|code| Code {
+                        OtpKind::Hotp { .. } => shown.get(&key).map(|code| Code {
                             code: code.as_str().to_owned(),
                             remaining: 0,
                             period: 0,
@@ -692,15 +708,11 @@ impl Desktop {
     pub fn copy_code(&self, entry: &EntryRef) -> Outcome<u32> {
         let clear_after = self.settings().clear_after;
         let key = (vault_id(&entry.vault)?, item_id(&entry.id)?);
-        self.with(|session| {
-            let entry = session.store.entry(key.0, key.1)?;
+        self.read(|store, shown| {
+            let entry = store.entry(key.0, key.1)?;
             let code = match entry.kind() {
                 OtpKind::Totp { .. } => Zeroizing::new(entry.code(unix_now())?),
-                OtpKind::Hotp { .. } => session
-                    .shown
-                    .get(&key)
-                    .cloned()
-                    .ok_or(UiError::CodeHidden)?,
+                OtpKind::Hotp { .. } => shown.get(&key).cloned().ok_or(UiError::CodeHidden)?,
             };
             self.clipboard.copy_secret(code, clear_after);
             Ok(clear_after)
@@ -887,7 +899,7 @@ impl Desktop {
                     None => Ok(()),
                 };
             }
-            let visible: Vec<_> = listing(store, filter)?
+            let visible: Vec<_> = listing(&*store, filter)?
                 .into_iter()
                 .filter(|(vault, _)| *vault == key.0)
                 .collect();
@@ -936,19 +948,33 @@ impl Desktop {
         self.write(|session| Ok(session.store.delete_folder(vault, folder)?))
     }
 
-    fn session(&self) -> MutexGuard<'_, Option<Session>> {
+    fn session(&self) -> MutexGuard<'_, SessionSlot> {
         let guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
         self.sync_done
-            .wait_while(guard, |_| self.syncing.load(Ordering::SeqCst))
+            .wait_while(guard, |slot| slot.syncing_epoch.is_some())
             .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn read<T>(
+        &self,
+        run: impl FnOnce(&dyn VaultRead, &BTreeMap<(VaultId, ItemId), Zeroizing<String>>) -> Outcome<T>,
+    ) -> Outcome<T> {
+        let guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(session) = guard.open.as_ref() {
+            run(&session.store, &session.shown)
+        } else if let Some(snapshot) = guard.snapshot.as_ref() {
+            run(&snapshot.store, &snapshot.shown)
+        } else {
+            Err(UiError::Locked)
+        }
     }
 
     fn with<T>(&self, run: impl FnOnce(&mut Session) -> Outcome<T>) -> Outcome<T> {
         let mut guard = self.session();
-        let session = guard.as_mut().ok_or(UiError::Locked)?;
+        let session = guard.open.as_mut().ok_or(UiError::Locked)?;
         let result = run(session);
         if matches!(result, Err(UiError::Stale)) {
-            *guard = None;
+            guard.open = None;
         }
         result
     }
@@ -1014,7 +1040,7 @@ fn device_failure(error: VaultError) -> UiError {
     }
 }
 
-fn listing(store: &VaultStore, filter: &Filter) -> Outcome<Vec<(VaultId, ItemId)>> {
+fn listing(store: &dyn VaultRead, filter: &Filter) -> Outcome<Vec<(VaultId, ItemId)>> {
     Ok(match filter {
         Filter::All => store
             .vaults()
@@ -1050,7 +1076,7 @@ fn folder_error(error: VaultError) -> UiError {
     }
 }
 
-fn listed(store: &VaultStore, vault: VaultId) -> Outcome<Vec<(VaultId, ItemId)>> {
+fn listed(store: &dyn VaultRead, vault: VaultId) -> Outcome<Vec<(VaultId, ItemId)>> {
     Ok(store
         .entries(vault)?
         .into_iter()
@@ -1058,7 +1084,7 @@ fn listed(store: &VaultStore, vault: VaultId) -> Outcome<Vec<(VaultId, ItemId)>>
         .collect())
 }
 
-fn rows(store: &VaultStore, ids: Vec<(VaultId, ItemId)>) -> Outcome<Vec<EntryRow>> {
+fn rows(store: &dyn VaultRead, ids: Vec<(VaultId, ItemId)>) -> Outcome<Vec<EntryRow>> {
     let mut swaps = std::collections::BTreeMap::new();
     ids.into_iter()
         .map(|(vault, item)| {
@@ -1078,7 +1104,7 @@ fn rows(store: &VaultStore, ids: Vec<(VaultId, ItemId)>) -> Outcome<Vec<EntryRow
 }
 
 fn row(
-    store: &VaultStore,
+    store: &dyn VaultRead,
     vault: VaultId,
     item: ItemId,
     entry: &Entry,
@@ -1116,14 +1142,14 @@ fn algorithm_name(algorithm: Algorithm) -> &'static str {
     }
 }
 
-fn vault_name(store: &VaultStore, vault: VaultId) -> String {
+fn vault_name(store: &dyn VaultRead, vault: VaultId) -> String {
     store
         .vault(vault)
         .map(|vault| vault.name().to_owned())
         .unwrap_or_default()
 }
 
-fn folder_name(store: &VaultStore, vault: VaultId, folder: ItemId) -> Option<String> {
+fn folder_name(store: &dyn VaultRead, vault: VaultId, folder: ItemId) -> Option<String> {
     store
         .folders(vault)
         .ok()?

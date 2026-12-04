@@ -1840,3 +1840,33 @@ fn the_next_counter_code_is_for_the_stored_counter_and_saved_first() {
     );
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
+
+#[test]
+fn a_never_synced_vault_at_the_entry_limit_can_still_reorder_and_edit() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let personal = store.personal_vault();
+    let mut ids = Vec::new();
+    for chunk_start in (0..astra_vault::MAX_VAULT_ENTRIES).step_by(2000) {
+        let chunk_end = (chunk_start + 2000).min(astra_vault::MAX_VAULT_ENTRIES);
+        let otps = (chunk_start..chunk_end)
+            .map(|index| {
+                let mut secret = [0u8; 20];
+                secret[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                otp("Issuer", &format!("user{index}"), &secret)
+            })
+            .collect();
+        let outcomes = store
+            .import_entries(personal, otps, None, &mut |_, _| {})
+            .unwrap();
+        ids.extend(outcomes.into_iter().map(added));
+    }
+    assert_eq!(ids.len(), astra_vault::MAX_VAULT_ENTRIES);
+    let last = store.entries(personal).unwrap().last().unwrap().0;
+    store.reorder_entry(personal, last, 0).unwrap();
+    store
+        .edit_entry(personal, ids[0], EntryEdit::Name(Some("renamed".into())))
+        .unwrap();
+}

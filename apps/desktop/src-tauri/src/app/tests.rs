@@ -1807,3 +1807,95 @@ fn finishing_a_key_update_checks_the_password_before_any_request() {
         Ok(())
     );
 }
+
+#[test]
+fn reads_and_reunlock_do_not_block_while_sync_is_in_flight() {
+    let fixture = fixture(false);
+    fixture.desktop.create_vault(password()).unwrap();
+    saved_recovery_key(&fixture.desktop);
+    let vault = personal(&fixture.desktop);
+    fixture.desktop.create_folder(&vault, "Work", None).unwrap();
+    let totp = added_ref(&add(&fixture.desktop, SECRET, "GitHub", "mira"));
+    let hotp = added_ref(
+        &fixture
+            .desktop
+            .add_account(NewAccount {
+                setup: format!("otpauth://hotp/Bank:mira?secret={SECRET}&counter=0&issuer=Bank"),
+                issuer: Some("Bank".to_owned()),
+                account: "mira".to_owned(),
+                vault: vault.clone(),
+                folder: None,
+                second_account: false,
+            })
+            .unwrap(),
+    );
+    fixture.desktop.next_code(&entry(&hotp)).unwrap();
+    let expected_hotp = fixture.desktop.codes(&[entry(&hotp)]).unwrap()[0]
+        .clone()
+        .unwrap()
+        .code;
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let desktop = fixture.desktop.clone();
+    let syncing = std::thread::spawn(move || {
+        desktop.online(
+            |_| Ok(true),
+            move |store, _| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                store
+                    .rename_vault(store.personal_vault(), "Synced")
+                    .unwrap();
+                Ok(())
+            },
+        )
+    });
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    assert!(fixture.desktop.is_unlocked());
+    let status = fixture.desktop.status().unwrap();
+    assert!(status.unlocked);
+    assert_eq!(status.protection, Some(Protection::PasswordOnly));
+    let library = fixture.desktop.library().unwrap();
+    assert_eq!(library.all, 2);
+    assert_eq!(fixture.desktop.entries(&Filter::All).unwrap().len(), 2);
+    assert_eq!(fixture.desktop.search("GitHub").unwrap().len(), 1);
+    let codes = fixture
+        .desktop
+        .codes(&[entry(&totp), entry(&hotp)])
+        .unwrap();
+    assert_eq!(codes[0].as_ref().unwrap().code.len(), 6);
+    assert_eq!(codes[1].as_ref().unwrap().code, expected_hotp);
+    assert_eq!(fixture.desktop.copy_code(&entry(&totp)).unwrap(), 30);
+    assert!(!fixture.desktop.sync_status().unwrap().registered);
+
+    assert!(fixture.desktop.lock());
+    assert!(!fixture.desktop.is_unlocked());
+    assert!(!fixture.desktop.status().unwrap().unlocked);
+    assert_eq!(fixture.desktop.codes(&[entry(&totp)]), Err(UiError::Locked));
+    assert_eq!(fixture.desktop.library(), Err(UiError::Locked));
+    assert_eq!(fixture.desktop.sync_status().err(), Some(UiError::Locked));
+
+    assert_eq!(fixture.desktop.unlock(password()), Err(UiError::SyncBusy));
+
+    release_tx.send(()).unwrap();
+    assert_eq!(syncing.join().unwrap(), Err(UiError::Locked));
+
+    assert_eq!(
+        fixture.desktop.unlock(password()).unwrap(),
+        Protection::PasswordOnly
+    );
+    assert!(fixture.desktop.codes(&[entry(&totp)]).unwrap()[0].is_some());
+    fixture
+        .desktop
+        .create_folder(&vault, "AfterSync", None)
+        .unwrap();
+    assert_eq!(
+        fixture.desktop.library().unwrap().vaults[0].folders.len(),
+        2
+    );
+    assert!(fixture.desktop.lock());
+    fixture.desktop.unlock(password()).unwrap();
+    assert_eq!(fixture.desktop.library().unwrap().vaults[0].name, "Synced");
+}

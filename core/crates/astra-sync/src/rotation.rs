@@ -2,9 +2,9 @@ use astra_vault::{DeviceId, OutgoingRotation, SyncSigner};
 
 use crate::api::{
     DeviceLabelRequest, DevicesResponse, HeadsResponse, MailboxCreateRequest, MailboxKind,
-    MailboxReadResponse, RegistryAppendRequest, RegistryAppendResponse,
+    MailboxReadResponse, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse,
 };
-use crate::client::{Client, ClientRequest, Operation, RequestStamp, exact_head};
+use crate::client::{Client, ClientRequest, Operation, RequestStamp, check_pin, exact_head};
 use crate::{ServerReceipt, SyncError};
 
 impl Client {
@@ -124,6 +124,52 @@ impl Client {
             return Err(SyncError::Tampered);
         }
         Ok(receipt)
+    }
+
+    pub fn rotation_registry(
+        &self,
+        signer: &SyncSigner<'_>,
+        device: DeviceId,
+        after: u64,
+        stamp: RequestStamp,
+    ) -> Result<ClientRequest, SyncError> {
+        self.request_as(
+            Some(signer),
+            device,
+            Operation::RotationRegistry(after),
+            &format!("/registry?after={after}"),
+            stamp,
+            Vec::new(),
+        )
+    }
+
+    pub fn accept_rotation_registry(
+        &self,
+        request: &ClientRequest,
+        device: DeviceId,
+        target: &ServerReceipt,
+        bytes: &[u8],
+    ) -> Result<Vec<Vec<u8>>, SyncError> {
+        if !matches!(request.operation, Operation::RotationRegistry(_)) {
+            return Err(SyncError::StaleResponse);
+        }
+        let response = RegistryResponse::from_cbor(bytes)?;
+        if let Some(receipt_bytes) = response.receipt {
+            let receipt = ServerReceipt::from_cbor(&receipt_bytes)?;
+            let (server, key) = self.state.server_pin().ok_or(SyncError::InvalidField)?;
+            receipt.verify_for_pin(server, &key, self.state.account())?;
+            if receipt.device != device || receipt.jti != request.stamp.jti {
+                return Err(SyncError::Tampered);
+            }
+            check_pin(target.registry, receipt.registry)?;
+            if receipt.time < target.time {
+                return Err(SyncError::StaleResponse);
+            }
+        }
+        if response.entries.is_empty() {
+            return Err(SyncError::StaleResponse);
+        }
+        Ok(response.entries)
     }
 
     pub fn rotation_mailbox(

@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 
 use crate::cbor::{decode_prefix, encode_secret};
 use crate::hlc::Hlc;
-use crate::model::entry::{ConflictField, Entry, MAX_CONFLICTS};
+use crate::model::entry::{ConflictField, Entry, MAX_CONFLICTS, MAX_RECORD_LEN, MAX_VAULT_ENTRIES};
 use crate::{ID_LEN, ItemId, VaultError};
 
 pub(crate) const REMOTE_HLC_LIMIT_MS: u64 = 24 * 60 * 60 * 1000;
@@ -811,7 +811,7 @@ pub(crate) struct VaultOutbox {
     pub(crate) delete_vault: bool,
 }
 
-pub(crate) const OUTBOX_LIMIT: usize = 8 * 1024 * 1024;
+pub(crate) const OUTBOX_LIMIT: usize = MAX_VAULT_ENTRIES * 2 * MAX_RECORD_LEN;
 
 pub(crate) fn live_from_entry(
     entry: &Entry,

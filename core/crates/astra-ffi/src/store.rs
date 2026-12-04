@@ -22,8 +22,8 @@ use astra_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
 use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
 use astra_vault::{
     AddOutcome, BackupFile, BackupUnlock, Entry, EntryEdit, Existing, ID_LEN, ItemId, MAX_LIST_LEN,
-    Protection, RestoreReport, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError,
-    VaultId, VaultStore,
+    Protection, RestoreReport, Rotation, RotationPassword, RotationRecovery, StoreSnapshot, Unlock,
+    VaultError, VaultId, VaultRead, VaultStore,
 };
 use data_encoding::HEXLOWER;
 use zeroize::Zeroizing;
@@ -41,6 +41,7 @@ use crate::{
 struct Session {
     store: VaultStore,
     protection: Option<ProtectionLevel>,
+    epoch: u64,
     new_recovery_key: Option<RecoveryKey>,
     pending_recovery_key: Option<RecoveryKey>,
     pending_restore: Option<(String, astra_vault::RestorePreview)>,
@@ -52,6 +53,7 @@ impl Session {
         Self {
             store,
             protection,
+            epoch: 0,
             new_recovery_key: None,
             pending_recovery_key: None,
             pending_restore: None,
@@ -60,11 +62,19 @@ impl Session {
     }
 }
 
+struct ReadSnapshot {
+    store: StoreSnapshot,
+    protection: Option<ProtectionLevel>,
+    sync_status: Result<SyncStatus, AstraError>,
+    rotation_status: Result<RotationStatus, AstraError>,
+}
+
 enum State {
     Locked,
     Opening(u64),
     Open(Box<Session>),
-    Busy(u64),
+    Busy(u64, Option<Box<ReadSnapshot>>),
+    CancellingOpen(u64),
     Cancelled(u64),
 }
 
@@ -75,6 +85,7 @@ pub struct AstraStore {
     anchor: Mutex<Option<Arc<PlatformAnchor>>>,
     unlocked: AtomicBool,
     tickets: AtomicU64,
+    locks: AtomicU64,
 }
 
 #[uniffi::export]
@@ -87,6 +98,7 @@ impl AstraStore {
             anchor: Mutex::new(None),
             unlocked: AtomicBool::new(false),
             tickets: AtomicU64::new(0),
+            locks: AtomicU64::new(0),
         })
     }
 
@@ -103,7 +115,7 @@ impl AstraStore {
     }
 
     pub fn anchor_warning(&self) -> Result<Option<AnchorWarning>, AstraError> {
-        self.with(|session| Ok(session.store.anchor_warning().map(AnchorWarning::from)))
+        self.with_vault_read(|store| Ok(store.anchor_warning().map(AnchorWarning::from)))
     }
 
     pub fn exists(&self) -> bool {
@@ -169,7 +181,7 @@ impl AstraStore {
     }
 
     pub fn recovery_key_displayed(&self) -> Result<bool, AstraError> {
-        self.with(|session| Ok(session.store.recovery_key_displayed()))
+        self.with_vault_read(|store| Ok(store.recovery_key_displayed()))
     }
 
     pub fn unlock(&self, credential: Credential) -> Result<(), AstraError> {
@@ -189,11 +201,14 @@ impl AstraStore {
     }
 
     pub fn needs_device_enrolment(&self) -> Result<bool, AstraError> {
-        self.with(|session| Ok(session.store.needs_device_enrolment()))
+        self.with_vault_read(|store| Ok(store.needs_device_enrolment()))
     }
 
     pub fn device_protection(&self) -> Result<Option<ProtectionLevel>, AstraError> {
-        self.with(|session| Ok(session.protection))
+        self.with_read(
+            |_, protection| Ok(protection),
+            |snapshot| Ok(snapshot.protection),
+        )
     }
 
     pub fn enrol_device(
@@ -271,15 +286,15 @@ impl AstraStore {
     }
 
     pub fn rotation_pending(&self) -> Result<bool, AstraError> {
-        self.with(|session| Ok(session.store.rotation_pending()?))
+        self.with_vault_read(|store| Ok(store.rotation_pending()?))
     }
 
     pub fn master_password_needs_reentry(&self) -> Result<bool, AstraError> {
-        self.with(|session| Ok(session.store.master_password_needs_reentry()))
+        self.with_vault_read(|store| Ok(store.master_password_needs_reentry()))
     }
 
     pub fn sync_ready(&self) -> Result<(), AstraError> {
-        self.with(|session| Ok(session.store.sync_ready()?))
+        self.with_vault_read(|store| Ok(store.sync_ready()?))
     }
 
     pub fn revoke_device(
@@ -433,15 +448,15 @@ impl AstraStore {
     }
 
     pub fn vaults(&self) -> Result<Vec<VaultView>, AstraError> {
-        self.with(|session| {
-            Ok(session
-                .store
+        self.with_vault_read(|store| {
+            let personal = store.personal_vault();
+            Ok(store
                 .vaults()
                 .into_iter()
                 .map(|(id, vault)| VaultView {
                     id: hex(&id.0),
                     name: vault.name().to_owned(),
-                    personal: id == session.store.personal_vault(),
+                    personal: id == personal,
                 })
                 .collect())
         })
@@ -472,9 +487,8 @@ impl AstraStore {
     }
 
     pub fn folders(&self, vault_id: String) -> Result<Vec<FolderView>, AstraError> {
-        self.with(|session| {
-            Ok(session
-                .store
+        self.with_vault_read(|store| {
+            Ok(store
                 .folders(vault(&vault_id)?)?
                 .into_iter()
                 .map(|(id, folder)| FolderView {
@@ -555,27 +569,26 @@ impl AstraStore {
     }
 
     pub fn entries(&self, vault_id: String) -> Result<Vec<EntryView>, AstraError> {
-        self.with(|session| {
+        self.with_vault_read(|store| {
             let vault = vault(&vault_id)?;
-            Ok(session
-                .store
+            Ok(store
                 .entries(vault)?
                 .into_iter()
-                .map(|(id, entry)| entry_view(&session.store, vault, id, entry))
+                .map(|(id, entry)| entry_view(store, vault, id, entry))
                 .collect())
         })
     }
 
     pub fn search(&self, query: String) -> Result<Vec<EntryView>, AstraError> {
-        self.with(|session| views(&session.store, session.store.search(&query)))
+        self.with_vault_read(|store| views(store, store.search(&query)))
     }
 
     pub fn favourites(&self) -> Result<Vec<EntryView>, AstraError> {
-        self.with(|session| views(&session.store, session.store.favourites()))
+        self.with_vault_read(|store| views(store, store.favourites()))
     }
 
     pub fn trash(&self) -> Result<Vec<EntryView>, AstraError> {
-        self.with(|session| views(&session.store, session.store.trash()))
+        self.with_vault_read(|store| views(store, store.trash()))
     }
 
     pub fn current_code(
@@ -583,8 +596,8 @@ impl AstraStore {
         vault_id: String,
         entry_id: String,
     ) -> Result<CurrentCode, AstraError> {
-        self.with(|session| {
-            let entry = session.store.entry(vault(&vault_id)?, item(&entry_id)?)?;
+        self.with_vault_read(|store| {
+            let entry = store.entry(vault(&vault_id)?, item(&entry_id)?)?;
             current_code(entry, unix_now())
         })
     }
@@ -917,18 +930,23 @@ impl AstraStore {
         }
     }
 
+    fn is_cancelled(&self, epoch: u64) -> bool {
+        self.is_locked() || self.locks.load(Ordering::SeqCst) != epoch
+    }
+
     fn close(&self, state: &mut State) {
         self.unlocked.store(false, Ordering::SeqCst);
+        self.locks.fetch_add(1, Ordering::SeqCst);
         *state = match *state {
-            State::Opening(ticket) | State::Busy(ticket) | State::Cancelled(ticket) => {
-                State::Cancelled(ticket)
-            }
+            State::Opening(ticket) | State::CancellingOpen(ticket) => State::CancellingOpen(ticket),
+            State::Busy(ticket, _) | State::Cancelled(ticket) => State::Cancelled(ticket),
             State::Locked | State::Open(_) => State::Locked,
         };
     }
 
     fn settle(&self, state: &mut State) {
         self.unlocked.store(false, Ordering::SeqCst);
+        self.locks.fetch_add(1, Ordering::SeqCst);
         *state = State::Locked;
     }
 
@@ -943,8 +961,8 @@ impl AstraStore {
         let mut state = self.state();
         let result = match &mut *state {
             State::Open(session) => run(session),
-            State::Busy(_) => return Err(AstraError::Busy),
-            State::Locked | State::Opening(_) | State::Cancelled(_) => {
+            State::Busy(_, _) => return Err(AstraError::Busy),
+            State::Locked | State::Opening(_) | State::CancellingOpen(_) | State::Cancelled(_) => {
                 return Err(AstraError::Locked);
             }
         };
@@ -954,23 +972,77 @@ impl AstraStore {
         result
     }
 
+    fn with_read<T>(
+        &self,
+        run_store: impl FnOnce(&VaultStore, Option<ProtectionLevel>) -> Result<T, AstraError>,
+        run_snapshot: impl FnOnce(&ReadSnapshot) -> Result<T, AstraError>,
+    ) -> Result<T, AstraError> {
+        let mut state = self.state();
+        let result = match &*state {
+            State::Open(session) => run_store(&session.store, session.protection),
+            State::Busy(_, Some(snapshot)) => run_snapshot(snapshot),
+            State::Busy(_, None) => return Err(AstraError::Busy),
+            State::Locked | State::Opening(_) | State::CancellingOpen(_) | State::Cancelled(_) => {
+                return Err(AstraError::Locked);
+            }
+        };
+        if matches!(result, Err(AstraError::Stale)) && matches!(*state, State::Open(_)) {
+            self.close(&mut state);
+        }
+        result
+    }
+
+    fn with_vault_read<T>(
+        &self,
+        run: impl FnOnce(&dyn VaultRead) -> Result<T, AstraError>,
+    ) -> Result<T, AstraError> {
+        let mut state = self.state();
+        let result = match &*state {
+            State::Open(session) => run(&session.store),
+            State::Busy(_, Some(snapshot)) => run(&snapshot.store),
+            State::Busy(_, None) => return Err(AstraError::Busy),
+            State::Locked | State::Opening(_) | State::CancellingOpen(_) | State::Cancelled(_) => {
+                return Err(AstraError::Locked);
+            }
+        };
+        if matches!(result, Err(AstraError::Stale)) && matches!(*state, State::Open(_)) {
+            self.close(&mut state);
+        }
+        result
+    }
+
     fn with_released<T>(
         &self,
         run: impl FnOnce(&mut Session) -> Result<T, AstraError>,
     ) -> Result<T, AstraError> {
-        self.release(false, run)
+        self.release(false, false, run)
     }
 
     fn with_released_write<T>(
         &self,
         run: impl FnOnce(&mut Session) -> Result<T, AstraError>,
     ) -> Result<T, AstraError> {
-        self.release(true, run)
+        self.release(true, false, run)
+    }
+
+    fn with_sync<T>(
+        &self,
+        run: impl FnOnce(&mut Session) -> Result<T, AstraError>,
+    ) -> Result<T, AstraError> {
+        self.release(false, true, run)
+    }
+
+    fn with_sync_write<T>(
+        &self,
+        run: impl FnOnce(&mut Session) -> Result<T, AstraError>,
+    ) -> Result<T, AstraError> {
+        self.release(true, true, run)
     }
 
     fn release<T>(
         &self,
         committed: bool,
+        snapshot: bool,
         run: impl FnOnce(&mut Session) -> Result<T, AstraError>,
     ) -> Result<T, AstraError> {
         let ticket = self.ticket();
@@ -980,21 +1052,35 @@ impl AstraStore {
         };
         let mut session = {
             let mut state = self.state();
-            match std::mem::replace(&mut *state, State::Busy(ticket)) {
-                State::Open(session) => session,
-                other => {
-                    let error = match other {
-                        State::Busy(_) => AstraError::Busy,
-                        _ => AstraError::Locked,
+            match &*state {
+                State::Open(session) => {
+                    let read_snapshot = if snapshot {
+                        Some(Box::new(ReadSnapshot {
+                            store: session.store.snapshot()?,
+                            protection: session.protection,
+                            sync_status: sync::sync_status(&session.store),
+                            rotation_status: rotation::rotation_status(&session.store),
+                        }))
+                    } else {
+                        None
                     };
-                    *state = other;
-                    return Err(error);
+                    let State::Open(session) =
+                        std::mem::replace(&mut *state, State::Busy(ticket, read_snapshot))
+                    else {
+                        unreachable!();
+                    };
+                    session
                 }
+                State::Busy(_, _) => return Err(AstraError::Busy),
+                State::Locked
+                | State::Opening(_)
+                | State::CancellingOpen(_)
+                | State::Cancelled(_) => return Err(AstraError::Locked),
             }
         };
         let result = run(&mut session);
         let mut state = self.state();
-        if !matches!(*state, State::Busy(current) if current == ticket) {
+        if !matches!(*state, State::Busy(current, _) if current == ticket) {
             drop(session);
             return if committed {
                 result
@@ -1020,14 +1106,19 @@ impl AstraStore {
             store: self,
             ticket,
         };
-        {
+        let epoch = {
             let mut state = self.state();
             match *state {
-                State::Locked => *state = State::Opening(ticket),
-                State::Opening(_) | State::Cancelled(_) => return Err(AstraError::Busy),
-                State::Open(_) | State::Busy(_) => return Err(AstraError::AlreadyUnlocked),
+                State::Locked => {
+                    *state = State::Opening(ticket);
+                    self.locks.load(Ordering::SeqCst)
+                }
+                State::Opening(_) | State::CancellingOpen(_) | State::Cancelled(_) => {
+                    return Err(AstraError::Busy);
+                }
+                State::Open(_) | State::Busy(_, _) => return Err(AstraError::AlreadyUnlocked),
             }
-        }
+        };
         let result = open();
         let mut state = self.state();
         if !matches!(*state, State::Opening(current) if current == ticket) {
@@ -1042,7 +1133,8 @@ impl AstraStore {
             };
         }
         match result {
-            Ok(session) => {
+            Ok(mut session) => {
+                session.epoch = epoch;
                 *state = State::Open(Box::new(session));
                 self.unlocked.store(true, Ordering::SeqCst);
                 Ok(())
@@ -1250,13 +1342,13 @@ fn recovery(text: &SecretBytes) -> Result<RecoveryKey, AstraError> {
     Ok(RecoveryKey::parse(text.text()?)?)
 }
 
-fn views(store: &VaultStore, ids: Vec<(VaultId, ItemId)>) -> Result<Vec<EntryView>, AstraError> {
+fn views(store: &dyn VaultRead, ids: Vec<(VaultId, ItemId)>) -> Result<Vec<EntryView>, AstraError> {
     ids.into_iter()
         .map(|(vault, id)| Ok(entry_view(store, vault, id, store.entry(vault, id)?)))
         .collect()
 }
 
-fn entry_view(store: &VaultStore, vault: VaultId, id: ItemId, entry: &Entry) -> EntryView {
+fn entry_view(store: &dyn VaultRead, vault: VaultId, id: ItemId, entry: &Entry) -> EntryView {
     EntryView {
         id: hex(&id.0),
         vault_id: hex(&vault.0),
@@ -1370,7 +1462,10 @@ impl Drop for Release<'_> {
         let mut state = self.store.state();
         if matches!(
             *state,
-            State::Busy(ticket) | State::Opening(ticket) | State::Cancelled(ticket)
+            State::Busy(ticket, _)
+                | State::Opening(ticket)
+                | State::CancellingOpen(ticket)
+                | State::Cancelled(ticket)
                 if ticket == self.ticket
         ) {
             self.store.settle(&mut state);
