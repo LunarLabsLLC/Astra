@@ -181,7 +181,16 @@ async function start() {
 }
 
 async function route() {
-  const status = await refreshStatus();
+  let status;
+  try {
+    status = await refreshStatus();
+  } catch (code) {
+    state.sync = null;
+    state.syncError = null;
+    state.cloudLinked = null;
+    if (code === "damaged" || code === "rollback") return damagedScreen(code);
+    return unreadableScreen();
+  }
   if (!status.exists) return welcome();
   if (status.unsupported) {
     state.sync = null;
@@ -206,10 +215,12 @@ function unsupportedVaultScreen() {
   const erase = h("button", {
     class: "btn danger d",
     type: "button",
-    onclick: () => confirmDialog(
-      "Erase this vault?",
-      ["This permanently deletes the vault and device key on this computer so you can create a new vault. This can't be undone."],
-      {
+    onclick: () => confirmDialog(erase, {
+      id: "erase-vault",
+      title: "Erase this vault?",
+      sentences: ["This permanently deletes the vault and device key on this computer so you can create a new vault. This can't be undone."],
+      cancel: { label: "Cancel" },
+      confirm: {
         label: "Erase vault",
         danger: true,
         run: async (close) => {
@@ -222,7 +233,7 @@ function unsupportedVaultScreen() {
           }
         },
       },
-    ),
+    }),
   }, "Erase vault and start over");
   show(column(
     mark(48),
@@ -578,6 +589,14 @@ function keyringScreen() {
   });
   show(column(mark(48), h("h1", { class: "t1", text: "Vault locked" }), unlockErrors.keyring(), retry));
   state.screen = "unlock";
+  retry.focus();
+}
+
+function unreadableScreen() {
+  const retry = h("button", { class: "btn pri d", type: "button", onclick: () => route() }, "Try again", kbd("Enter"));
+  const quit = h("button", { class: "btn sec d start", type: "button", onclick: () => invoke("quit") }, "Quit Astra", kbd("Ctrl Q"));
+  const notice = h("div", { class: "warnbox", role: "alert" }, icon("i-alert", false), unlockErrors.words("storage"));
+  show(column(mark(48), h("h1", { class: "t1", text: "Vault locked" }), notice, retry, quit));
   retry.focus();
 }
 
