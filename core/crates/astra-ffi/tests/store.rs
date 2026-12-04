@@ -5730,3 +5730,104 @@ fn reads_and_reunlock_succeed_while_sync_is_in_flight() {
     store.unlock(password_credential()).unwrap();
     assert_eq!(store.folders(personal).unwrap().len(), 2);
 }
+
+#[test]
+fn add_from_uri_with_names_rejects_invalid_text_without_writing_and_allows_retry() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    create(
+        &store,
+        NewProtection::Password {
+            password: SecretBytes::from(b"correct horse battery".to_vec()),
+            profile: PasswordProfile::Constrained,
+        },
+    );
+    let personal = store.vaults().unwrap()[0].id.clone();
+
+    assert_eq!(
+        store.add_from_uri_with_names(
+            personal.clone(),
+            uri("GitHub", "mira"),
+            Some("Acme: prod".to_owned()),
+            "mira".to_owned(),
+            false,
+        ),
+        Err(AstraError::InvalidInput)
+    );
+    assert!(store.entries(personal.clone()).unwrap().is_empty());
+
+    assert_eq!(
+        store.add_from_uri_with_names(
+            personal.clone(),
+            SecretBytes::from(b"https://example.com".to_vec()),
+            Some("Acme".to_owned()),
+            "mira".to_owned(),
+            false,
+        ),
+        Err(AstraError::InvalidOtp)
+    );
+    assert!(store.entries(personal.clone()).unwrap().is_empty());
+
+    let added = store
+        .add_from_uri_with_names(
+            personal.clone(),
+            uri("GitHub", "mira"),
+            Some("Acme prod".to_owned()),
+            "mira@acme.test".to_owned(),
+            false,
+        )
+        .unwrap();
+    assert!(matches!(added, AddResult::Added { .. }));
+    let entries = store.entries(personal).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].issuer.as_deref(), Some("Acme prod"));
+    assert_eq!(entries[0].label, "mira@acme.test");
+}
+
+#[test]
+fn add_manual_distinguishes_invalid_account_text_from_invalid_secret() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    create(
+        &store,
+        NewProtection::Password {
+            password: SecretBytes::from(b"correct horse battery".to_vec()),
+            profile: PasswordProfile::Constrained,
+        },
+    );
+    let personal = store.vaults().unwrap()[0].id.clone();
+
+    assert_eq!(
+        store.add_manual(
+            personal.clone(),
+            ManualEntry {
+                issuer: Some("Acme: prod".to_owned()),
+                label: "mira".to_owned(),
+                kind: EntryKind::Totp { period_seconds: 30 },
+                algorithm: OtpAlgorithm::Sha1,
+                digits: 6,
+            },
+            SecretBytes::from(b"JBSWY3DPEHPK3PXP".to_vec()),
+            false,
+        ),
+        Err(AstraError::InvalidInput)
+    );
+    assert!(store.entries(personal.clone()).unwrap().is_empty());
+
+    assert_eq!(
+        store.add_manual(
+            personal.clone(),
+            ManualEntry {
+                issuer: Some("Acme".to_owned()),
+                label: "mira".to_owned(),
+                kind: EntryKind::Totp { period_seconds: 30 },
+                algorithm: OtpAlgorithm::Sha1,
+                digits: 6,
+            },
+            SecretBytes::from(b"0189".to_vec()),
+            false,
+        ),
+        Err(AstraError::InvalidOtp)
+    );
+    assert!(store.entries(personal).unwrap().is_empty());
+}

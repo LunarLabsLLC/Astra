@@ -35,6 +35,36 @@
   let password = "violet harbour lantern quietly 42";
   const newPassword = "copper meadow whistle softly 58";
   try {
+    if (config.quick === "corrupt") {
+      await until(
+        () => heading("Vault locked") && document.querySelector(".warnbox")?.textContent.includes("Astra can't read the vault file") && button("Try again") && button("Quit Astra"),
+        "unreadable vault screen",
+      );
+      await report("ok", "an unreadable vault file shows the error screen instead of a blank window");
+      await report("wait", "restorevault");
+      button("Try again").click();
+      await until(
+        () => heading("Vault locked") && (document.getElementById("unlock-password") || button("Unlock")),
+        "recovered unlock screen",
+      );
+      await report("ok", "Try again recovers once the vault file is readable again");
+      await report("wait", "unsupportedvault");
+      await report("quickmode", "unsupported");
+      location.reload();
+      return;
+    }
+    if (config.quick === "unsupported") {
+      await until(() => heading("This vault uses an unsupported format") && button("Erase vault and start over"), "unsupported vault screen");
+      button("Erase vault and start over").click();
+      await until(() => heading("Erase this vault?") && button("Erase vault", document.querySelector(".scrim")), "erase confirmation dialog");
+      await report("ok", "Erase vault and start over opens the confirmation dialog");
+      button("Erase vault", document.querySelector(".scrim")).click();
+      await until(() => button("Create your vault"), "welcome screen after erase");
+      await report("wait", "novault");
+      await report(!(await invoke("status")).exists ? "ok" : "fail", "confirming Erase vault deletes the unsupported vault and returns to welcome");
+      await report("done");
+      return;
+    }
     await shot("welcome");
     await report("wait", "identity");
     (await until(() => button("Pair with another device"), "pairing entry")).click();
@@ -497,7 +527,11 @@
       await until(() => heading("Vault locked"), "auto-lock", 60000);
       await report("ok", "auto-lock locks after 30 seconds without input");
     }
-    await report("done");
+    await invoke("lock");
+    await until(() => heading("Vault locked"), "locked before vault file checks");
+    await report("wait", "corruptvault");
+    await report("quickmode", "corrupt");
+    location.reload();
   } catch (error) {
     await report("fail", String(error.message ?? error));
     await report("done");

@@ -623,6 +623,27 @@ impl AstraStore {
         self.add(&vault_id, otp, allow_seed_swap)
     }
 
+    pub fn add_from_uri_with_names(
+        &self,
+        vault_id: String,
+        uri: SecretBytes,
+        issuer: Option<String>,
+        label: String,
+        allow_seed_swap: bool,
+    ) -> Result<AddResult, AstraError> {
+        let parsed = OtpUri::parse(uri.text()?).map_err(|_| AstraError::InvalidOtp)?;
+        let secret = Secret::from_bytes(parsed.secret().expose().to_vec())?;
+        let otp = OtpUri::new(
+            parsed.kind(),
+            secret,
+            parsed.algorithm(),
+            parsed.digits(),
+            issuer,
+            label,
+        )?;
+        self.add(&vault_id, otp, allow_seed_swap)
+    }
+
     pub fn add_manual(
         &self,
         vault_id: String,
@@ -887,6 +908,10 @@ impl AstraStore {
                     return Err(AstraError::NoPendingRestore);
                 }
             };
+            if session.store.is_synced() && preview.report().vaults_created > 0 {
+                session.pending_restore = Some((ticket, preview));
+                return Err(AstraError::NotAllowed);
+            }
             Ok(summary(&session.store.apply_restore(preview)?))
         })
     }

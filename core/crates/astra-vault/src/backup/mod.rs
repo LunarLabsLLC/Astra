@@ -465,6 +465,9 @@ impl VaultStore {
         if preview.instance != self.instance || preview.revision != self.revision {
             return Err(VaultError::PreviewOutdated);
         }
+        if self.is_synced() && preview.report.vaults_created > 0 {
+            return Err(VaultError::SyncRequired);
+        }
         self.apply(preview.changes)?;
         Ok(preview.report)
     }
@@ -535,6 +538,9 @@ impl VaultStore {
                 vault.set_order(next_vault_order);
                 next_vault_order = next_position(next_vault_order)?;
                 changes.push(Change::Vault(target, vault));
+                if target != backup.id {
+                    changes.push(Change::RestoredVault(backup.id, target));
+                }
                 report.vaults_created += 1;
             }
             let mut taken: BTreeSet<ItemId> = existing
@@ -557,35 +563,42 @@ impl VaultStore {
                 })
                 .unwrap_or_default();
             let mut restored = Vec::new();
+            let mut restored_ids = BTreeSet::new();
             for (id, folder) in &backup.folders {
                 if taken.insert(*id) {
                     parents.insert(*id, folder.parent());
+                    restored_ids.insert(*id);
                     restored.push((*id, folder));
                 }
             }
             restored.sort_by_key(|(id, folder)| (folder.order(), *id));
             let mut next_sibling: BTreeMap<Option<ItemId>, u64> = BTreeMap::new();
             for (id, folder) in restored {
-                if let Some(parent) = folder.parent() {
-                    match parents.get(&parent) {
-                        _ if parent == id => return Err(VaultError::FolderDepth),
+                let mut parent = folder.parent();
+                if let Some(wanted) = parent {
+                    match parents.get(&wanted) {
+                        _ if wanted == id => return Err(VaultError::FolderDepth),
                         None => return Err(VaultError::NotFound),
-                        Some(Some(_)) => return Err(VaultError::FolderDepth),
+                        Some(Some(_)) if restored_ids.contains(&wanted) => {
+                            return Err(VaultError::FolderDepth);
+                        }
+                        Some(Some(_)) => parent = None,
                         Some(None) => {}
                     }
                 }
-                let position = match next_sibling.get(&folder.parent()) {
+                let position = match next_sibling.get(&parent) {
                     Some(position) => *position,
                     None => after_last(
                         existing
                             .into_iter()
                             .flat_map(|state| state.folders.values())
-                            .filter(|sealed| sealed.value.parent() == folder.parent())
+                            .filter(|sealed| sealed.value.parent() == parent)
                             .map(|sealed| sealed.value.order()),
                     )?,
                 };
-                next_sibling.insert(folder.parent(), next_position(position)?);
+                next_sibling.insert(parent, next_position(position)?);
                 let mut folder = folder.clone();
+                folder.set_parent(parent);
                 folder.set_order(position);
                 changes.push(Change::Folder(target, id, folder));
                 report.folders_created += 1;
@@ -1525,6 +1538,40 @@ mod review_regressions {
                 .store
                 .add_entry(other, otp("one more", b"a shared test seed"), false)
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_restored_folder_whose_parent_is_also_restored_still_rejects_depth() {
+        let mut fixture = fixture();
+        let personal = fixture.store.personal_vault();
+        let existing_root = fixture.store.create_folder(personal, "Root", None).unwrap();
+        let middle = ItemId([0x21; ID_LEN]);
+        let leaf = ItemId([0x22; ID_LEN]);
+        let with_existing_root = personal_backup(
+            vec![
+                (middle, folder("Middle", Some(existing_root))),
+                (leaf, folder("Leaf", Some(middle))),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(
+            fixture.store.preview_restore(&with_existing_root).err(),
+            Some(VaultError::FolderDepth)
+        );
+
+        let restored_root = ItemId([0x20; ID_LEN]);
+        let all_restored = personal_backup(
+            vec![
+                (restored_root, folder("Root", None)),
+                (middle, folder("Middle", Some(restored_root))),
+                (leaf, folder("Leaf", Some(middle))),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(
+            fixture.store.preview_restore(&all_restored).err(),
+            Some(VaultError::FolderDepth)
         );
     }
 }

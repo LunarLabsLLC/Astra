@@ -19,7 +19,12 @@ const close = () => invoke("close_quick");
 
 async function render() {
   board.stop();
-  const status = await invoke("status");
+  let status;
+  try {
+    status = await invoke("status");
+  } catch {
+    return lockedView({ password: false });
+  }
   if (status.unlocked) return search();
   return lockedView(status);
 }

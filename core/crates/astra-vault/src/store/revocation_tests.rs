@@ -2,7 +2,7 @@ use astra_crypto::SigningKey;
 
 use super::tests::fixture;
 use super::*;
-use crate::Receipt;
+use crate::{BackupFile, BackupProtection, BackupUnlock, Receipt};
 
 const PASSWORD: &[u8] = b"correct horse battery";
 
@@ -1011,4 +1011,231 @@ fn a_superseded_rotation_is_cancelled_only_on_a_verified_tail_without_the_new_de
         .cancel_superseded_rotation(peer_registry.head(), &[peer_bytes])
         .unwrap();
     assert_eq!(first.outgoing_rotation().unwrap(), None);
+}
+
+const OTHER_PASSWORD: &[u8] = b"another horse battery staple";
+
+#[test]
+fn an_unsynced_store_still_creates_and_deletes_vaults_and_changes_its_password() {
+    let fixture = fixture();
+    let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+    let work = store.create_vault("Work").unwrap();
+    store.delete_vault(work, true).unwrap();
+    store
+        .set_master_password(OTHER_PASSWORD, Argon2Profile::Constrained, None)
+        .unwrap();
+}
+
+#[test]
+fn a_synced_store_refuses_every_call_that_would_write_an_unuploaded_registry_entry() {
+    let fixture = fixture();
+    let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+    let work = store.create_vault("Work").unwrap();
+
+    let source_path = fixture.path.with_file_name("source.sqlite");
+    let mut source = VaultStore::create(&source_path, password()).unwrap();
+    source.create_vault("Other").unwrap();
+    let backup = source
+        .create_backup(BackupProtection::Password(PASSWORD), None)
+        .unwrap();
+    let contents = BackupFile::from_bytes(&backup)
+        .unwrap()
+        .open(BackupUnlock::Password(PASSWORD))
+        .unwrap();
+    registered(&mut store);
+    let preview = store.preview_restore(&contents).unwrap();
+    assert!(preview.report().vaults_created > 0);
+    let registry = db::registry(&store.connection).unwrap();
+    let vaults = store.vaults().len();
+
+    assert_eq!(store.create_vault("Home"), Err(VaultError::SyncRequired));
+    assert_eq!(
+        store.delete_vault(work, true),
+        Err(VaultError::SyncRequired)
+    );
+    assert_eq!(
+        store.set_master_password(OTHER_PASSWORD, Argon2Profile::Constrained, None),
+        Err(VaultError::SyncRequired)
+    );
+    assert_eq!(
+        store.apply_restore(preview).err(),
+        Some(VaultError::SyncRequired)
+    );
+
+    assert_eq!(db::registry(&store.connection).unwrap(), registry);
+    assert_eq!(store.vaults().len(), vaults);
+    assert!(store.vault(work).is_some());
+}
+
+#[test]
+fn a_synced_store_still_restores_entries_that_create_no_vault() {
+    let fixture = fixture();
+    let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+    let personal = store.personal_vault();
+    let otp = OtpUri::parse("otpauth://totp/Kept?secret=JBSWY3DPEHPK3PXP").unwrap();
+    store.add_entry(personal, otp, false).unwrap();
+    let backup = store
+        .create_backup(BackupProtection::Password(PASSWORD), None)
+        .unwrap();
+    let contents = BackupFile::from_bytes(&backup)
+        .unwrap()
+        .open(BackupUnlock::Password(PASSWORD))
+        .unwrap();
+    registered(&mut store);
+    let registry = db::registry(&store.connection).unwrap();
+    let preview = store.preview_restore(&contents).unwrap();
+    assert_eq!(preview.report().vaults_created, 0);
+    store.apply_restore(preview).unwrap();
+    assert_eq!(db::registry(&store.connection).unwrap(), registry);
+}
+
+#[test]
+fn a_synced_enrolled_device_refuses_a_new_device_key_but_may_set_its_first_password() {
+    let fixture = fixture();
+    let key = super::tests::FixedKey::fixed();
+    let mut store = VaultStore::create(&fixture.path, Protection::Device(&key)).unwrap();
+    registered(&mut store);
+    let registry = db::registry(&store.connection).unwrap();
+
+    assert!(!store.needs_device_enrolment());
+    assert_eq!(
+        store.set_device_key(&key, Some(Unlock::Device(&key))),
+        Err(VaultError::SyncRequired)
+    );
+    assert_eq!(db::registry(&store.connection).unwrap(), registry);
+
+    store
+        .set_master_password(PASSWORD, Argon2Profile::Constrained, Some(&key))
+        .unwrap();
+    assert_eq!(db::registry(&store.connection).unwrap(), registry);
+    assert_eq!(
+        store.set_master_password(OTHER_PASSWORD, Argon2Profile::Constrained, Some(&key)),
+        Err(VaultError::SyncRequired)
+    );
+}
+
+#[test]
+fn a_vault_created_before_a_rotation_is_received_whole_after_it() {
+    let fixture = fixture();
+    let Pair {
+        mut first,
+        second,
+        base,
+        ..
+    } = pair(&fixture.path);
+    let added = first.create_vault("Added before the rotation").unwrap();
+    first.rotate_keys(rotation()).unwrap();
+    let commits = db::commits(&first.connection, added).unwrap();
+    assert!(
+        Commit::from_cbor(commits.last().unwrap())
+            .unwrap()
+            .header()
+            .rekey
+    );
+    assert!(!Commit::from_cbor(&commits[0]).unwrap().header().rekey);
+    let (_, records) = first.sync_state().unwrap().vault_snapshot(added).unwrap();
+
+    let mut state = second.sync_state().unwrap();
+    state.receive_registry(&appended(&first, base)).unwrap();
+    assert_eq!(state.epoch(), first.epoch());
+    assert_eq!(
+        state
+            .clone()
+            .receive_vault(added, &commits[commits.len() - 1..], records.clone()),
+        Err(VaultError::InvalidField)
+    );
+    state.receive_vault(added, &commits, records).unwrap();
+    assert!(state.is_rekey_head(added));
+}
+
+#[test]
+fn a_first_receive_stuck_at_a_stale_epoch_is_refused() {
+    let fixture = fixture();
+    let Pair {
+        mut first,
+        second,
+        base,
+        ..
+    } = pair(&fixture.path);
+    let added = first.create_vault("Added before the rotation").unwrap();
+    let (_, before_records) = first.sync_state().unwrap().vault_snapshot(added).unwrap();
+    first.rotate_keys(rotation()).unwrap();
+    let commits = db::commits(&first.connection, added).unwrap();
+    assert!(commits.len() >= 2);
+    assert!(
+        Commit::from_cbor(commits.last().unwrap())
+            .unwrap()
+            .header()
+            .rekey
+    );
+
+    let mut state = second.sync_state().unwrap();
+    state.receive_registry(&appended(&first, base)).unwrap();
+    assert_eq!(state.epoch(), first.epoch());
+    assert_eq!(
+        state.receive_vault(added, &commits[..commits.len() - 1], before_records),
+        Err(VaultError::Tampered)
+    );
+}
+
+#[test]
+fn a_commit_whose_cited_registry_entry_has_the_wrong_epoch_is_refused() {
+    let fixture = fixture();
+    let Pair {
+        mut first,
+        second,
+        vault,
+        base,
+    } = pair(&fixture.path);
+    let added = first.create_vault("Added before the rotation").unwrap();
+    let (old_device, old_signer) = super::tests::paired_device(&mut first);
+    let old_registry = first.registry.head();
+    first.rotate_keys(rotation()).unwrap();
+    let commits = db::commits(&first.connection, added).unwrap();
+    let opened = &first.vaults[&added];
+
+    let mut state = second.sync_state().unwrap();
+    state.receive_registry(&appended(&first, base)).unwrap();
+    assert_eq!(state.epoch(), first.epoch());
+
+    let mut bad_genesis =
+        CommitHeader::after(None, added, opened.vault.kind(), old_device).unwrap();
+    bad_genesis.epoch = first.epoch();
+    bad_genesis.registry = old_registry;
+    bad_genesis.vault_key = Commit::from_cbor(&commits[0]).unwrap().header().vault_key;
+    bad_genesis.records = (
+        0,
+        crate::commit::record_set_digest(added, first.epoch(), &[]),
+    );
+    let bad_genesis = Commit::seal(&old_signer, bad_genesis, &opened.key, &opened.vault).unwrap();
+    assert_eq!(
+        state
+            .clone()
+            .receive_vault(added, &[bad_genesis.to_cbor()], Vec::new()),
+        Err(VaultError::Tampered)
+    );
+
+    let personal_head = Commit::from_cbor(&head(&second, vault)).unwrap();
+    let personal_opened = &first.vaults[&vault];
+    let mut bad_follow = CommitHeader::after(
+        Some(&personal_head),
+        vault,
+        VaultKind::Personal,
+        first.device,
+    )
+    .unwrap();
+    bad_follow.epoch = personal_head.header().epoch;
+    bad_follow.registry = first.registry.head();
+    bad_follow.records = personal_head.header().records;
+    let bad_follow = Commit::seal(
+        &first.signer,
+        bad_follow,
+        &personal_opened.key,
+        &personal_opened.vault,
+    )
+    .unwrap();
+    assert_eq!(
+        state.receive_vault(vault, &[bad_follow.to_cbor()], Vec::new()),
+        Err(VaultError::Tampered)
+    );
 }

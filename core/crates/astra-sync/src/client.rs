@@ -955,7 +955,9 @@ impl Pull<'_> {
             .map(|record| (record.item, record))
             .collect();
         let mut records = paged.records;
-        records.retain(|record| baseline.get(&record.item) != Some(record));
+        if !SyncState::commits_include_rekey(&paged.commits)? {
+            records.retain(|record| baseline.get(&record.item) != Some(record));
+        }
         self.receive(vault, &paged.commits, records)
     }
 

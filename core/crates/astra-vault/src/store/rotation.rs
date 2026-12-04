@@ -2118,6 +2118,7 @@ mod tests {
             })
             .unwrap();
         assert!(store.master_password_needs_reentry());
+        assert!(!store.has_master_password().unwrap());
         drop(store);
         let mut store = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
         assert!(store.master_password_needs_reentry());

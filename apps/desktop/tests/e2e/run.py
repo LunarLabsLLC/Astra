@@ -465,6 +465,36 @@ class Run:
         elif name == "pairing-offline":
             with self.mock.lock:
                 self.mock.offline = True
+        elif name == "corruptvault":
+            vault = Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.sqlite"
+            backup = self.root / "vault.sqlite.bak"
+            shutil.copy2(vault, backup)
+            for suffix in ("-wal", "-shm", "-journal"):
+                side = Path(f"{vault}{suffix}")
+                if side.exists():
+                    shutil.copy2(side, Path(f"{backup}{suffix}"))
+                    side.unlink()
+            vault.write_bytes(b"A" * 8192)
+            os.chmod(vault, 0o600)
+        elif name == "restorevault":
+            vault = Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.sqlite"
+            backup = self.root / "vault.sqlite.bak"
+            shutil.copy2(backup, vault)
+            os.chmod(vault, 0o600)
+            for suffix in ("-wal", "-shm", "-journal"):
+                side = Path(f"{backup}{suffix}")
+                if side.exists():
+                    shutil.copy2(side, Path(f"{vault}{suffix}"))
+                    os.chmod(Path(f"{vault}{suffix}"), 0o600)
+        elif name == "unsupportedvault":
+            vault = Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.sqlite"
+            raw = bytearray(vault.read_bytes())
+            raw[60:64] = struct.pack(">I", 2)
+            vault.write_bytes(raw)
+            os.chmod(vault, 0o600)
+        elif name == "novault":
+            vault = Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.sqlite"
+            self.check(not vault.exists(), "erasing an unsupported vault deletes vault.sqlite")
         else:
             return
         self.ack(name)
