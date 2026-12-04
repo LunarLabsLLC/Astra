@@ -897,3 +897,95 @@ fn a_vault_created_before_a_rotation_is_received_whole_after_it() {
     state.receive_vault(added, &commits, records).unwrap();
     assert!(state.is_rekey_head(added));
 }
+
+#[test]
+fn a_first_receive_stuck_at_a_stale_epoch_is_refused() {
+    let fixture = fixture();
+    let Pair {
+        mut first,
+        second,
+        base,
+        ..
+    } = pair(&fixture.path);
+    let added = first.create_vault("Added before the rotation").unwrap();
+    let (_, before_records) = first.sync_state().unwrap().vault_snapshot(added).unwrap();
+    first.rotate_keys(rotation()).unwrap();
+    let commits = db::commits(&first.connection, added).unwrap();
+    assert!(commits.len() >= 2);
+    assert!(
+        Commit::from_cbor(commits.last().unwrap())
+            .unwrap()
+            .header()
+            .rekey
+    );
+
+    let mut state = second.sync_state().unwrap();
+    state.receive_registry(&appended(&first, base)).unwrap();
+    assert_eq!(state.epoch(), first.epoch());
+    assert_eq!(
+        state.receive_vault(added, &commits[..commits.len() - 1], before_records),
+        Err(VaultError::Tampered)
+    );
+}
+
+#[test]
+fn a_commit_whose_cited_registry_entry_has_the_wrong_epoch_is_refused() {
+    let fixture = fixture();
+    let Pair {
+        mut first,
+        second,
+        vault,
+        base,
+    } = pair(&fixture.path);
+    let added = first.create_vault("Added before the rotation").unwrap();
+    let (old_device, old_signer) = super::tests::paired_device(&mut first);
+    let old_registry = first.registry.head();
+    first.rotate_keys(rotation()).unwrap();
+    let commits = db::commits(&first.connection, added).unwrap();
+    let opened = &first.vaults[&added];
+
+    let mut state = second.sync_state().unwrap();
+    state.receive_registry(&appended(&first, base)).unwrap();
+    assert_eq!(state.epoch(), first.epoch());
+
+    let mut bad_genesis =
+        CommitHeader::after(None, added, opened.vault.kind(), old_device).unwrap();
+    bad_genesis.epoch = first.epoch();
+    bad_genesis.registry = old_registry;
+    bad_genesis.vault_key = Commit::from_cbor(&commits[0]).unwrap().header().vault_key;
+    bad_genesis.records = (
+        0,
+        crate::commit::record_set_digest(added, first.epoch(), &[]),
+    );
+    let bad_genesis = Commit::seal(&old_signer, bad_genesis, &opened.key, &opened.vault).unwrap();
+    assert_eq!(
+        state
+            .clone()
+            .receive_vault(added, &[bad_genesis.to_cbor()], Vec::new()),
+        Err(VaultError::Tampered)
+    );
+
+    let personal_head = Commit::from_cbor(&head(&second, vault)).unwrap();
+    let personal_opened = &first.vaults[&vault];
+    let mut bad_follow = CommitHeader::after(
+        Some(&personal_head),
+        vault,
+        VaultKind::Personal,
+        first.device,
+    )
+    .unwrap();
+    bad_follow.epoch = personal_head.header().epoch;
+    bad_follow.registry = first.registry.head();
+    bad_follow.records = personal_head.header().records;
+    let bad_follow = Commit::seal(
+        &first.signer,
+        bad_follow,
+        &personal_opened.key,
+        &personal_opened.vault,
+    )
+    .unwrap();
+    assert_eq!(
+        state.receive_vault(vault, &[bad_follow.to_cbor()], Vec::new()),
+        Err(VaultError::Tampered)
+    );
+}

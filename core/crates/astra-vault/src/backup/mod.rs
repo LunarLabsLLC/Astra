@@ -1540,6 +1540,40 @@ mod review_regressions {
                 .is_ok()
         );
     }
+
+    #[test]
+    fn a_restored_folder_whose_parent_is_also_restored_still_rejects_depth() {
+        let mut fixture = fixture();
+        let personal = fixture.store.personal_vault();
+        let existing_root = fixture.store.create_folder(personal, "Root", None).unwrap();
+        let middle = ItemId([0x21; ID_LEN]);
+        let leaf = ItemId([0x22; ID_LEN]);
+        let with_existing_root = personal_backup(
+            vec![
+                (middle, folder("Middle", Some(existing_root))),
+                (leaf, folder("Leaf", Some(middle))),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(
+            fixture.store.preview_restore(&with_existing_root).err(),
+            Some(VaultError::FolderDepth)
+        );
+
+        let restored_root = ItemId([0x20; ID_LEN]);
+        let all_restored = personal_backup(
+            vec![
+                (restored_root, folder("Root", None)),
+                (middle, folder("Middle", Some(restored_root))),
+                (leaf, folder("Leaf", Some(middle))),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(
+            fixture.store.preview_restore(&all_restored).err(),
+            Some(VaultError::FolderDepth)
+        );
+    }
 }
 
 #[cfg(test)]

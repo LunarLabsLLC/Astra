@@ -843,13 +843,13 @@ impl SyncState {
                 commit.check_follows(previous)?;
             } else {
                 commit.check_genesis()?;
-                let cited = self
-                    .entries
-                    .get(usize::try_from(header.registry.0).map_err(|_| VaultError::InvalidField)?)
-                    .ok_or(VaultError::Rollback)?;
-                if RegistryEntry::from_cbor(cited)?.epoch != header.epoch {
-                    return Err(VaultError::Tampered);
-                }
+            }
+            let cited = self
+                .entries
+                .get(usize::try_from(header.registry.0).map_err(|_| VaultError::InvalidField)?)
+                .ok_or(VaultError::Rollback)?;
+            if RegistryEntry::from_cbor(cited)?.epoch != header.epoch {
+                return Err(VaultError::Tampered);
             }
             verify_signer(&self.registry, commit)?;
             if header.rekey {
@@ -890,6 +890,9 @@ impl SyncState {
             head = Some(commit);
         }
         let head = head.ok_or(VaultError::Rollback)?;
+        if previous.is_none() && head.header().epoch != self.registry.epoch() {
+            return Err(VaultError::Tampered);
+        }
         let mut received = BTreeMap::new();
         for record in records {
             let leaf = record.leaf();
