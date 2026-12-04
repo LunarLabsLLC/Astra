@@ -1084,11 +1084,13 @@ impl AstraStore {
         let epoch = {
             let mut state = self.state();
             match *state {
-                State::Locked | State::Cancelled(_) => {
+                State::Locked => {
                     *state = State::Opening(ticket);
                     self.locks.load(Ordering::SeqCst)
                 }
-                State::Opening(_) | State::CancellingOpen(_) => return Err(AstraError::Busy),
+                State::Opening(_) | State::CancellingOpen(_) | State::Cancelled(_) => {
+                    return Err(AstraError::Busy);
+                }
                 State::Open(_) | State::Busy(_, _) => return Err(AstraError::AlreadyUnlocked),
             }
         };

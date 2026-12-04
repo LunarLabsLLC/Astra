@@ -448,30 +448,13 @@ impl SyncLink<'_> {
             {
                 return Err(AstraError::SyncIntegrity);
             }
-            let mut tail = Vec::new();
-            let mut after = outgoing.head.0;
-            while after < receipt.registry.0 {
-                let request = client.rotation_registry(
-                    &fresh.signer(store),
-                    fresh.device(),
-                    after,
-                    stamp()?,
-                )?;
-                let response = self.send((&request).into())?;
-                let entries = client.accept_rotation_registry(
-                    &request,
-                    fresh.device(),
-                    &receipt,
-                    response.body_for(&[200])?,
-                )?;
-                let remaining = usize::try_from(receipt.registry.0 - after).unwrap_or(usize::MAX);
-                let take = entries.len().min(remaining);
-                if take == 0 {
-                    return Err(AstraError::SyncIntegrity);
-                }
-                tail.extend(entries.into_iter().take(take));
-                after += take as u64;
-            }
+            let tail = self.registry_tail(
+                client,
+                &fresh.signer(store),
+                fresh.device(),
+                &receipt,
+                outgoing.head.0,
+            )?;
             return Ok((receipt.to_cbor(), tail));
         }
         let device = store.device_id();
@@ -488,9 +471,48 @@ impl SyncLink<'_> {
             return Err(AstraError::SyncIntegrity);
         }
         if receipt.registry.0 > outgoing.base.0 {
-            store.cancel_rotation()?;
+            let tail = self.registry_tail(
+                client,
+                &store.sync_signer()?,
+                device,
+                &receipt,
+                outgoing.base.0,
+            )?;
+            store
+                .cancel_superseded_rotation(receipt.registry, &tail)
+                .map_err(|_| AstraError::SyncIntegrity)?;
         }
         Err(refused)
+    }
+
+    fn registry_tail(
+        &self,
+        client: &Client,
+        signer: &astra_vault::SyncSigner<'_>,
+        device: astra_vault::DeviceId,
+        receipt: &astra_sync::ServerReceipt,
+        from: u64,
+    ) -> Result<Vec<Vec<u8>>, AstraError> {
+        let mut tail = Vec::new();
+        let mut after = from;
+        while after < receipt.registry.0 {
+            let request = client.rotation_registry(signer, device, after, stamp()?)?;
+            let response = self.send((&request).into())?;
+            let entries = client.accept_rotation_registry(
+                &request,
+                device,
+                receipt,
+                response.body_for(&[200])?,
+            )?;
+            let remaining = usize::try_from(receipt.registry.0 - after).unwrap_or(usize::MAX);
+            let take = entries.len().min(remaining);
+            if take == 0 {
+                return Err(AstraError::SyncIntegrity);
+            }
+            tail.extend(entries.into_iter().take(take));
+            after += take as u64;
+        }
+        Ok(tail)
     }
 
     fn deliver_rotation(&self, store: &mut VaultStore) -> Result<(), AstraError> {

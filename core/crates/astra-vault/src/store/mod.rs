@@ -3828,7 +3828,7 @@ mod tests {
     }
 
     #[test]
-    fn imported_outbox_budget_preserves_the_last_reopenable_batch() {
+    fn a_synced_import_near_the_entry_limit_fits_the_outbox_and_reopens() {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let vault = store.personal_vault();
@@ -3852,20 +3852,13 @@ mod tests {
         drop(store);
         let mut store = VaultStore::unlock(&fixture.path, password_unlock()).unwrap();
         assert_eq!(store.entries(vault).unwrap().len(), 32);
-        let head = store.vaults[&vault].head.hash();
-        assert_eq!(
-            store
-                .import_entries(vault, batch(32, 9_900), None, &mut |_, _| {})
-                .err(),
-            Some(VaultError::TooLarge)
-        );
-        assert_eq!(store.vaults[&vault].head.hash(), head);
-        assert_eq!(store.entries(vault).unwrap().len(), 32);
+        store
+            .import_entries(vault, batch(32, 9_900), None, &mut |_, _| {})
+            .unwrap();
         drop(store);
         let store = VaultStore::unlock(&fixture.path, password_unlock()).unwrap();
-        assert_eq!(store.vaults[&vault].head.hash(), head);
-        assert_eq!(store.entries(vault).unwrap().len(), 32);
-        assert_eq!(store.outbox[&vault].items.len(), 32);
+        assert_eq!(store.entries(vault).unwrap().len(), 9_900);
+        assert_eq!(store.outbox[&vault].items.len(), 9_900);
     }
 
     #[test]

@@ -958,3 +958,57 @@ fn installing_an_outgoing_rotation_at_a_moved_head_pins_the_moved_receipt_until_
     );
     assert!(first.active_devices().contains(&third_device));
 }
+
+#[test]
+fn a_superseded_rotation_is_cancelled_only_on_a_verified_tail_without_the_new_device() {
+    use crate::ID_LEN;
+
+    let fixture = fixture();
+    let Pair {
+        mut first, second, ..
+    } = pair(&fixture.path);
+    registered(&mut first);
+    let base = first.registry.head();
+    let outgoing = first.rotate_keys_synced(rotation()).unwrap();
+
+    assert_eq!(
+        first.cancel_superseded_rotation(outgoing.head, &outgoing.entries),
+        Err(VaultError::Tampered)
+    );
+    assert!(first.outgoing_rotation().unwrap().is_some());
+
+    let mut peer_registry = first.registry.clone();
+    let peer_key = SigningKey::generate().unwrap();
+    let peer_sealing =
+        astra_crypto::SealingKey::from_seed(&astra_crypto::SymmetricKey::from_bytes([0x46; 32]))
+            .unwrap();
+    let peer_bytes = peer_registry
+        .append(
+            EntryKind::AddDevice {
+                device: DeviceId([0x47; ID_LEN]),
+                key: peer_key.verifying_key(),
+                encryption: Some(peer_sealing.public_key()),
+                via: Via::Pairing,
+            },
+            Signer::Device(second.device),
+            &[&second.signer],
+        )
+        .unwrap();
+    let mut forged = peer_bytes.clone();
+    *forged.last_mut().unwrap() ^= 1;
+    assert!(
+        first
+            .cancel_superseded_rotation(peer_registry.head(), &[forged])
+            .is_err()
+    );
+    assert_eq!(
+        first.cancel_superseded_rotation(base, std::slice::from_ref(&peer_bytes)),
+        Err(VaultError::Tampered)
+    );
+    assert!(first.outgoing_rotation().unwrap().is_some());
+
+    first
+        .cancel_superseded_rotation(peer_registry.head(), &[peer_bytes])
+        .unwrap();
+    assert_eq!(first.outgoing_rotation().unwrap(), None);
+}

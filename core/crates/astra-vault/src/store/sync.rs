@@ -1918,7 +1918,12 @@ impl VaultStore {
                     (SyncRecordState::Live { .. }, Presence::Live(live)) => {
                         live.version == record.version
                     }
-                    (SyncRecordState::Deleted, Presence::Deleted { .. }) => true,
+                    (SyncRecordState::Deleted, Presence::Deleted { .. }) => {
+                        slot.base.as_ref().map(|base| base.version)
+                            == before
+                                .filter(|base| matches!(base.state, SyncRecordState::Live { .. }))
+                                .map(|base| base.version)
+                    }
                     _ => false,
                 };
                 if !matches {

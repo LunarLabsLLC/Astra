@@ -5156,17 +5156,15 @@ fn an_error_answer_to_a_rotation_append_never_discards_the_new_device_key() {
     *old_head.lock().unwrap() = (head.0 + 1, [0x77; 32]);
     assert_eq!(
         store.continue_rotation(None, password(), None, transport.clone()),
-        Err(AstraError::SyncHeadMoved)
+        Err(AstraError::SyncHttp { status: 503 })
     );
-    assert_eq!(store.rotation_status().unwrap(), RotationStatus::Idle);
+    assert!(matches!(
+        store.rotation_status().unwrap(),
+        RotationStatus::Unconfirmed { .. }
+    ));
 
     *old_head.lock().unwrap() = head;
     *fresh.lock().unwrap() = Fresh::Unavailable;
-    store.replace_recovery_key(password_credential()).unwrap();
-    assert_eq!(
-        store.confirm_recovery_key_synced(None, password(), transport.clone()),
-        Err(AstraError::SyncHttp { status: 503 })
-    );
     let landed = appended.lock().unwrap().unwrap();
     assert!(mailboxes.lock().unwrap().is_empty());
 
@@ -5707,8 +5705,16 @@ fn reads_and_reunlock_succeed_while_sync_is_in_flight() {
     );
     assert_eq!(store.vaults().err(), Some(AstraError::Locked));
 
+    assert_eq!(
+        store.unlock(password_credential()).err(),
+        Some(AstraError::Busy)
+    );
+    assert!(store.is_locked());
+
+    release_tx.send(()).unwrap();
+    assert_eq!(sync_handle.join().unwrap(), Err(AstraError::Locked));
+
     store.unlock(password_credential()).unwrap();
-    assert!(!store.is_locked());
     assert_eq!(
         store
             .current_code(personal.clone(), totp.clone())
@@ -5717,13 +5723,10 @@ fn reads_and_reunlock_succeed_while_sync_is_in_flight() {
             .len(),
         6
     );
-
-    release_tx.send(()).unwrap();
-    assert_eq!(sync_handle.join().unwrap(), Err(AstraError::Locked));
-
-    assert!(!store.is_locked());
     store
         .create_folder(personal.clone(), "AfterSync".to_owned(), None)
         .unwrap();
+    store.lock();
+    store.unlock(password_credential()).unwrap();
     assert_eq!(store.folders(personal).unwrap().len(), 2);
 }

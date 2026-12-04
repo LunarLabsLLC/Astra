@@ -1841,9 +1841,12 @@ fn reads_and_reunlock_do_not_block_while_sync_is_in_flight() {
     let syncing = std::thread::spawn(move || {
         desktop.online(
             |_| Ok(true),
-            |_, _| {
+            move |store, _| {
                 entered_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
+                store
+                    .rename_vault(store.personal_vault(), "Synced")
+                    .unwrap();
                 Ok(())
             },
         )
@@ -1874,17 +1877,16 @@ fn reads_and_reunlock_do_not_block_while_sync_is_in_flight() {
     assert_eq!(fixture.desktop.library(), Err(UiError::Locked));
     assert_eq!(fixture.desktop.sync_status().err(), Some(UiError::Locked));
 
-    assert_eq!(
-        fixture.desktop.unlock(password()).unwrap(),
-        Protection::PasswordOnly
-    );
-    assert!(fixture.desktop.is_unlocked());
-    assert!(fixture.desktop.codes(&[entry(&totp)]).unwrap()[0].is_some());
+    assert_eq!(fixture.desktop.unlock(password()), Err(UiError::SyncBusy));
 
     release_tx.send(()).unwrap();
     assert_eq!(syncing.join().unwrap(), Err(UiError::Locked));
 
-    assert!(fixture.desktop.is_unlocked());
+    assert_eq!(
+        fixture.desktop.unlock(password()).unwrap(),
+        Protection::PasswordOnly
+    );
+    assert!(fixture.desktop.codes(&[entry(&totp)]).unwrap()[0].is_some());
     fixture
         .desktop
         .create_folder(&vault, "AfterSync", None)
@@ -1893,4 +1895,7 @@ fn reads_and_reunlock_do_not_block_while_sync_is_in_flight() {
         fixture.desktop.library().unwrap().vaults[0].folders.len(),
         2
     );
+    assert!(fixture.desktop.lock());
+    fixture.desktop.unlock(password()).unwrap();
+    assert_eq!(fixture.desktop.library().unwrap().vaults[0].name, "Synced");
 }

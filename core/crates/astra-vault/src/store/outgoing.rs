@@ -187,6 +187,29 @@ impl VaultStore {
         ])
     }
 
+    pub fn cancel_superseded_rotation(
+        &mut self,
+        head: (u64, Hash),
+        tail: &[Vec<u8>],
+    ) -> Result<(), VaultError> {
+        let fresh = self.outgoing_signer()?.0.device;
+        let received = tail
+            .iter()
+            .map(|bytes| RegistryEntry::from_cbor(bytes))
+            .collect::<Result<Vec<_>, _>>()?;
+        if received.iter().any(
+            |entry| matches!(&entry.kind, EntryKind::AddDevice { device, .. } if *device == fresh),
+        ) {
+            return Err(VaultError::Tampered);
+        }
+        let mut registry = self.registry.clone();
+        registry.receive(&received, &pinned_counters(&self.vaults))?;
+        if registry.head() != head || registry.active(fresh).is_some() {
+            return Err(VaultError::Tampered);
+        }
+        self.cancel_rotation()
+    }
+
     pub fn outgoing_signer(&self) -> Result<OutgoingSigner, VaultError> {
         let bytes = db::slot(&self.connection, OUTGOING_EPOCH_SLOT)?.ok_or(VaultError::NotFound)?;
         let wire: WireOutgoing = decode_canonical(&bytes, MAX_OUTGOING_LEN)?;

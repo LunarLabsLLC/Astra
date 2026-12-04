@@ -324,6 +324,7 @@ impl Desktop {
     }
 
     pub fn unlock(&self, password: Option<Zeroizing<String>>) -> Outcome<Protection> {
+        self.not_syncing()?;
         let epoch = self.locks.load(Ordering::SeqCst);
         if !self.vault_path.exists() {
             return Err(UiError::NoVault);
@@ -376,6 +377,7 @@ impl Desktop {
     }
 
     pub fn unlock_with_recovery_key(&self, text: &str) -> Outcome<Protection> {
+        self.not_syncing()?;
         let epoch = self.locks.load(Ordering::SeqCst);
         if !self.vault_path.exists() {
             return Err(UiError::NoVault);
@@ -519,6 +521,14 @@ impl Desktop {
         }
     }
 
+    fn not_syncing(&self) -> Outcome<()> {
+        let guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.syncing_epoch.is_some() {
+            return Err(UiError::SyncBusy);
+        }
+        Ok(())
+    }
+
     fn open_store(&self, unlock: Unlock<'_>) -> Result<VaultStore, VaultError> {
         match self.anchor()? {
             Some(anchor) => VaultStore::unlock_anchored(&self.vault_path, unlock, anchor),
@@ -560,11 +570,6 @@ impl Desktop {
         let was_open = guard.open.take().is_some()
             || guard.snapshot.take().is_some()
             || guard.syncing_epoch == Some(epoch);
-        if guard.syncing_epoch == Some(epoch) {
-            guard.syncing_epoch = None;
-            self.syncing.store(false, Ordering::SeqCst);
-            self.sync_done.notify_all();
-        }
         drop(guard);
         self.clipboard.clear_owned();
         was_open

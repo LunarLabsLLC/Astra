@@ -1023,3 +1023,31 @@ fn a_replayed_or_deleted_outbox_row_of_a_synced_store_is_refused_for_entries_and
         astra_otp::OtpKind::Hotp { counter: 2 }
     );
 }
+
+#[test]
+fn a_synced_vault_at_the_entry_limit_can_reorder_its_last_entry_to_the_top() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    registered(&mut store);
+    let personal = store.personal_vault();
+    for chunk_start in (0..astra_vault::MAX_VAULT_ENTRIES).step_by(2000) {
+        let otps = (chunk_start..chunk_start + 2000)
+            .map(|index| {
+                let mut secret = [0u8; 20];
+                secret[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                otp("Issuer", &format!("user{index}"), &secret)
+            })
+            .collect();
+        for outcome in store
+            .import_entries(personal, otps, None, &mut |_, _| {})
+            .unwrap()
+        {
+            added(outcome);
+        }
+    }
+    let last = store.entries(personal).unwrap().last().unwrap().0;
+    store.reorder_entry(personal, last, 0).unwrap();
+    assert_eq!(store.entries(personal).unwrap()[0].0, last);
+}
