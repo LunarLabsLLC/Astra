@@ -555,6 +555,7 @@ impl AstraStore {
     ) -> Result<(), AstraError> {
         check_code(&confirmed_code, &scan.code)?;
         self.with_released_write(|session| {
+            require_hardware(session, &credential)?;
             let store = &mut session.store;
             let mut client = Client::open(store)?;
             let state = scan
