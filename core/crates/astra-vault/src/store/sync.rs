@@ -1629,12 +1629,13 @@ impl VaultStore {
         if db::slot(&tx, ACCOUNT_SLOT)? != self.account_slot {
             return Err(VaultError::Stale);
         }
-        check_outbox_index(&tx, &self.account.slots)?;
+        check_outbox_index(&tx, &self.account.slots, self.legacy_outbox.as_ref())?;
         let mut account = self.account.clone();
         let mut installs = BTreeMap::new();
         let mut removed = BTreeSet::new();
         let mut changes = Vec::new();
         let mut staged = Staged::default();
+        let mut sizes = BTreeMap::new();
         if matches!(scope, SyncScope::Pull | SyncScope::Pairing)
             || (matches!(scope, SyncScope::Registration) && next.entries.len() > base.entries.len())
         {
@@ -1745,7 +1746,7 @@ impl VaultStore {
                 installs.insert(id, remote);
                 changes.extend(edits);
             }
-            self.persist_outbox(&tx, &staged, true)?;
+            sizes = self.persist_outbox(&tx, &staged, true)?;
         }
         if let Some(install) = install {
             self.write_epoch_install(install, &mut account, next.registry.epoch())?;
@@ -1773,6 +1774,10 @@ impl VaultStore {
         for id in acknowledged.iter().chain(installs.keys()) {
             self.outbox.remove(id);
         }
+        self.outbox_sizes
+            .retain(|id, _| self.outbox.contains_key(id));
+        self.outbox_sizes.extend(sizes);
+        self.legacy_outbox = None;
         self.vaults.extend(installs);
         self.absorb(changes, staged);
         Ok(())

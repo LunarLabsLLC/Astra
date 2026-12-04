@@ -256,6 +256,8 @@ pub struct VaultStore {
     anchor_warning: Option<AnchorWarning>,
     clock: Cell<Option<Hlc>>,
     outbox: BTreeMap<VaultId, VaultOutbox>,
+    outbox_sizes: BTreeMap<VaultId, usize>,
+    legacy_outbox: Option<Hash>,
     authenticated_ms: Option<u64>,
 }
 
@@ -368,6 +370,8 @@ impl VaultStore {
             anchor_warning: None,
             clock: Cell::new(None),
             outbox: BTreeMap::new(),
+            outbox_sizes: BTreeMap::new(),
+            legacy_outbox: None,
             authenticated_ms: None,
         };
         changes.push(Change::Vault(
@@ -734,6 +738,8 @@ impl VaultStore {
             anchor_warning: None,
             clock: Cell::new(None),
             outbox: BTreeMap::new(),
+            outbox_sizes: BTreeMap::new(),
+            legacy_outbox: None,
             authenticated_ms: None,
         };
         vault_store.load()?;
@@ -914,7 +920,11 @@ impl VaultStore {
                 .tombstones
                 .insert(item, version);
         }
-        self.outbox = open_outboxes(&self.connection, &self.user_key)?;
+        (self.outbox, self.outbox_sizes) = open_outboxes(&self.connection, &self.user_key)?;
+        self.legacy_outbox = match self.account.slots.contains_key(OUTBOX_DIGEST) {
+            true => None,
+            false => Some(legacy_outbox_digest(&self.connection)?),
+        };
         self.authenticated_ms = db::authenticated_time(&self.connection)?;
         Ok(())
     }
@@ -2013,7 +2023,7 @@ impl VaultStore {
         if db::slot(&tx, ACCOUNT_SLOT)? != self.account_slot {
             return Err(VaultError::Stale);
         }
-        check_outbox_index(&tx, &self.account.slots)?;
+        check_outbox_index(&tx, &self.account.slots, self.legacy_outbox.as_ref())?;
         let mut registry = self.registry.clone();
         let mut entries = self.pending.clone();
         for change in &changes {
@@ -2107,7 +2117,7 @@ impl VaultStore {
         {
             account.password_reentry = false;
         }
-        self.persist_outbox(&tx, &staged, false)?;
+        let sizes = self.persist_outbox(&tx, &staged, false)?;
         account.slots = slot_digests(&tx)?;
         let sealed = account.seal(&self.user_key, self.store)?;
         db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
@@ -2117,6 +2127,8 @@ impl VaultStore {
         self.pending.clear();
         self.account = account;
         self.account_slot = Some(sealed);
+        self.outbox_sizes.extend(sizes);
+        self.legacy_outbox = None;
         self.absorb(changes, staged);
         self.remember_owed_anchor()?;
         self.publish_anchor()
@@ -2657,24 +2669,33 @@ impl VaultStore {
         connection: &Connection,
         staged: &Staged,
         replaced: bool,
-    ) -> Result<(), VaultError> {
+    ) -> Result<BTreeMap<VaultId, usize>, VaultError> {
+        let mut sizes = BTreeMap::new();
         for (vault, outbox) in &staged.outbox {
             let legacy = db::clear_legacy_outbox(connection, *vault)?;
-            let previous = if legacy || replaced {
-                None
+            let (previous, size) = if legacy || replaced {
+                (None, 0)
             } else {
-                self.outbox.get(vault)
+                (
+                    self.outbox.get(vault),
+                    self.outbox_sizes.get(vault).copied().unwrap_or(0),
+                )
             };
-            write_outbox(connection, &self.user_key, *vault, previous, outbox)?;
+            let size = write_outbox(connection, &self.user_key, *vault, previous, size, outbox)?;
+            sizes.insert(*vault, size);
         }
-        Ok(())
+        Ok(sizes)
     }
 
     fn reseal_outboxes(&self, next: &SymmetricKey) -> Result<(), VaultError> {
-        check_outbox_index(&self.connection, &self.account.slots)?;
-        for (vault, outbox) in open_outboxes(&self.connection, &self.user_key)? {
+        check_outbox_index(
+            &self.connection,
+            &self.account.slots,
+            self.legacy_outbox.as_ref(),
+        )?;
+        for (vault, outbox) in open_outboxes(&self.connection, &self.user_key)?.0 {
             db::clear_outbox(&self.connection, vault)?;
-            write_outbox(&self.connection, next, vault, None, &outbox)?;
+            write_outbox(&self.connection, next, vault, None, 0, &outbox)?;
         }
         Ok(())
     }
@@ -3051,13 +3072,14 @@ fn legacy_outbox_digest(connection: &Connection) -> Result<Hash, VaultError> {
 fn check_outbox_index(
     connection: &Connection,
     sealed: &BTreeMap<String, Hash>,
+    legacy: Option<&Hash>,
 ) -> Result<(), VaultError> {
     let rows = db::outbox_item_digests(connection)?;
     let items_match = match sealed.get(OUTBOX_ITEMS_DIGEST) {
         Some(expected) => sha256(&encode(&rows)) == *expected,
         None => rows.is_empty(),
     };
-    let legacy_match = match sealed.get(OUTBOX_DIGEST) {
+    let legacy_match = match sealed.get(OUTBOX_DIGEST).or(legacy) {
         Some(expected) => legacy_outbox_digest(connection)? == *expected,
         None => true,
     };
@@ -3180,39 +3202,59 @@ fn write_outbox(
     key: &SymmetricKey,
     vault: VaultId,
     previous: Option<&VaultOutbox>,
+    size: usize,
     outbox: &VaultOutbox,
-) -> Result<(), VaultError> {
+) -> Result<usize, VaultError> {
     let empty = VaultOutbox::default();
     let previous = previous.unwrap_or(&empty);
-    let put = |item: &[u8], plain: &[u8]| {
+    let mut size = size;
+    let mut put = |item: &[u8], plain: &[u8]| {
+        size += plain.len();
         let (nonce, data) = seal_outbox(key, vault, Some(item), plain)?;
         db::put_outbox_item(connection, vault, item, nonce.as_bytes(), &data)
     };
+    let has_meta = |outbox: &VaultOutbox| outbox.meta.is_some() || outbox.delete_vault;
+    let mut removed = 0;
     if previous.meta != outbox.meta || previous.delete_vault != outbox.delete_vault {
-        if outbox.meta.is_some() || outbox.delete_vault {
+        if has_meta(previous) {
+            removed += outbox_meta_to_cbor(previous)?.len();
+        }
+        if has_meta(outbox) {
             put(&[], &outbox_meta_to_cbor(outbox)?)?;
         } else {
             db::delete_outbox_item(connection, vault, &[])?;
         }
     }
     for (item, slot) in &outbox.items {
-        if previous.items.get(item) != Some(slot) {
+        let old = previous.items.get(item);
+        if old != Some(slot) {
+            if let Some(old) = old {
+                removed += outbox_item_to_cbor(*item, old)?.len();
+            }
             put(&item.0, &outbox_item_to_cbor(*item, slot)?)?;
         }
     }
-    for item in previous.items.keys() {
+    for (item, old) in &previous.items {
         if !outbox.items.contains_key(item) {
+            removed += outbox_item_to_cbor(*item, old)?.len();
             db::delete_outbox_item(connection, vault, &item.0)?;
         }
     }
-    Ok(())
+    let size = size.saturating_sub(removed);
+    if size > OUTBOX_LIMIT {
+        return Err(VaultError::TooLarge);
+    }
+    Ok(size)
 }
+
+type OutboxSizes = BTreeMap<VaultId, usize>;
 
 fn open_outboxes(
     connection: &Connection,
     user_key: &SymmetricKey,
-) -> Result<BTreeMap<VaultId, VaultOutbox>, VaultError> {
+) -> Result<(BTreeMap<VaultId, VaultOutbox>, OutboxSizes), VaultError> {
     let mut outbox = BTreeMap::new();
+    let mut sizes = BTreeMap::<VaultId, usize>::new();
     for db::OutboxRow { vault, nonce, data } in db::outbox_rows(connection)? {
         let plain = open_outbox(user_key, vault, None, &nonce, &data)?;
         outbox.insert(vault, vault_outbox_from_cbor(plain.as_bytes())?);
@@ -3224,6 +3266,11 @@ fn open_outboxes(
         }
         let row = item.as_ref().map_or(&[][..], |item| &item.0[..]);
         let plain = open_outbox(user_key, vault, Some(row), nonce, data)?;
+        let size = sizes.entry(vault).or_default();
+        *size += plain.as_bytes().len();
+        if *size > OUTBOX_LIMIT {
+            return Err(VaultError::TooLarge);
+        }
         let target = current.entry(vault).or_default();
         if let Some(item) = item {
             let (decoded, slot) = outbox_item_from_cbor(plain.as_bytes())?;
@@ -3242,7 +3289,7 @@ fn open_outboxes(
         Ok(())
     })?;
     outbox.extend(current);
-    Ok(outbox)
+    Ok((outbox, sizes))
 }
 
 fn unix_now_ms() -> Result<u64, VaultError> {
@@ -3666,6 +3713,55 @@ mod tests {
         assert_eq!(edited.meta, expected.meta);
         drop(store);
         assert_eq!(unlock_with_password(&fixture.path).outbox[&vault], edited);
+    }
+
+    #[test]
+    fn a_pre_digest_outbox_removed_after_unlock_fails_the_next_edit() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let vault = store.personal_vault();
+        synced(&mut store);
+        let item = added(&mut store, vault);
+        store.rename_vault(vault, "Pending").unwrap();
+        let plain = crate::merge::vault_outbox_to_cbor(&store.outbox[&vault]).unwrap();
+        let (nonce, data) = seal_outbox(&store.user_key, vault, None, &plain).unwrap();
+        db::put_outbox(&store.connection, vault, nonce.as_bytes(), &data).unwrap();
+        store
+            .connection
+            .execute_batch("DROP TABLE outbox_items; PRAGMA user_version = 3;")
+            .unwrap();
+        let mut account = store.account.clone();
+        account.slots.remove(OUTBOX_ITEMS_DIGEST);
+        account.slots.remove(OUTBOX_DIGEST);
+        let sealed = account.seal(&store.user_key, store.store).unwrap();
+        db::put_slot(&store.connection, ACCOUNT_SLOT, &sealed).unwrap();
+        drop(store);
+
+        let mut store = unlock_with_password(&fixture.path);
+        assert!(db::clear_legacy_outbox(&store.connection, vault).unwrap());
+        assert!(matches!(
+            store.edit_entry(vault, item, EntryEdit::Name(Some("Edited".to_owned()))),
+            Err(VaultError::Tampered)
+        ));
+        assert!(
+            db::outbox_item_digests(&store.connection)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_edit_past_the_vault_outbox_limit_is_too_large() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let vault = store.personal_vault();
+        synced(&mut store);
+        let item = added(&mut store, vault);
+        store.outbox_sizes.insert(vault, OUTBOX_LIMIT);
+        assert!(matches!(
+            store.edit_entry(vault, item, EntryEdit::Name(Some("Edited".to_owned()))),
+            Err(VaultError::TooLarge)
+        ));
     }
 
     #[test]
