@@ -1559,7 +1559,7 @@ fn unsupported_vault_reports_status_and_only_resets_when_unsupported() {
 
     // SQLite header offset 60..64 holds the big-endian u32 user_version.
     let mut bytes = std::fs::read(&fixture.desktop.vault_path).unwrap();
-    assert_eq!(&bytes[60..64], &3u32.to_be_bytes());
+    assert_eq!(&bytes[60..64], &4u32.to_be_bytes());
     bytes[60..64].copy_from_slice(&2u32.to_be_bytes());
     std::fs::write(&fixture.desktop.vault_path, bytes).unwrap();
 

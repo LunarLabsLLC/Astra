@@ -12,7 +12,7 @@ use crate::{
     Envelope, ID_LEN, ItemId, KeyId, RecordContext, VaultError, VaultId, WrapContext, WrappedKey,
 };
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SLOTS_TABLE: &str = "
 CREATE TABLE slots (
@@ -57,8 +57,18 @@ CREATE TABLE sync_state (
     value INTEGER NOT NULL
 ) STRICT;";
 
+const OUTBOX_ITEMS_TABLE: &str = "
+CREATE TABLE outbox_items (
+    vault_id BLOB NOT NULL,
+    item_id BLOB NOT NULL,
+    digest BLOB NOT NULL,
+    nonce BLOB NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (vault_id, item_id)
+) STRICT;";
+
 fn schema_sql() -> String {
-    [SLOTS_TABLE, RECORDS_TABLE, ADDED_TABLES].concat()
+    [SLOTS_TABLE, RECORDS_TABLE, ADDED_TABLES, OUTBOX_ITEMS_TABLE].concat()
 }
 
 pub(crate) struct NewFile<'a> {
@@ -144,14 +154,32 @@ pub(crate) fn open(path: &Path) -> Result<Connection, VaultError> {
         return Err(VaultError::Tampered);
     }
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version != SCHEMA_VERSION {
-        return Err(VaultError::UnsupportedVersion);
-    }
+    let behavior = if version == 3 {
+        rusqlite::TransactionBehavior::Immediate
+    } else {
+        rusqlite::TransactionBehavior::Deferred
+    };
+    let tx = rusqlite::Transaction::new_unchecked(&connection, behavior)?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let expected = Connection::open_in_memory()?;
-    expected.execute_batch(&schema_sql())?;
-    if schema(&connection)? != schema(&expected)? {
-        return Err(VaultError::Tampered);
+    match version {
+        3 => {
+            expected.execute_batch(&[SLOTS_TABLE, RECORDS_TABLE, ADDED_TABLES].concat())?;
+            if schema(&tx)? != schema(&expected)? {
+                return Err(VaultError::Tampered);
+            }
+            tx.execute_batch(OUTBOX_ITEMS_TABLE)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+        SCHEMA_VERSION => {
+            expected.execute_batch(&schema_sql())?;
+            if schema(&tx)? != schema(&expected)? {
+                return Err(VaultError::Tampered);
+            }
+        }
+        _ => return Err(VaultError::UnsupportedVersion),
     }
+    tx.commit()?;
     Ok(connection)
 }
 
@@ -492,6 +520,7 @@ pub(crate) fn put_commit(
     )?)
 }
 
+#[cfg(test)]
 pub(crate) fn put_outbox(
     connection: &Connection,
     vault: VaultId,
@@ -532,6 +561,114 @@ pub(crate) fn outbox_rows(connection: &Connection) -> Result<Vec<OutboxRow>, Vau
             })
         })
         .collect()
+}
+
+pub(crate) fn put_outbox_item(
+    connection: &Connection,
+    vault: VaultId,
+    item: &[u8],
+    nonce: &[u8],
+    data: &[u8],
+) -> Result<(), VaultError> {
+    one_row(connection.execute(
+        "INSERT INTO outbox_items (vault_id, item_id, nonce, data, digest)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(vault_id, item_id) DO UPDATE SET
+         nonce = excluded.nonce, data = excluded.data, digest = excluded.digest",
+        params![vault.0, item, nonce, data, outbox_item_digest(nonce, data)],
+    )?)
+}
+
+fn outbox_item_digest(nonce: &[u8], data: &[u8]) -> Hash {
+    sha256(&[sha256(nonce), sha256(data)].concat())
+}
+
+type OutboxItemDigest = (serde_bytes::ByteBuf, serde_bytes::ByteBuf, Hash);
+
+pub(crate) fn outbox_item_digests(
+    connection: &Connection,
+) -> Result<Vec<OutboxItemDigest>, VaultError> {
+    let mut statement = connection
+        .prepare("SELECT vault_id, item_id, digest FROM outbox_items ORDER BY vault_id, item_id")?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get::<_, Vec<u8>>(1)?,
+            row.get::<_, Vec<u8>>(2)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (vault, item, digest) = row?;
+        Ok((
+            vault.into(),
+            item.into(),
+            digest.try_into().map_err(|_| VaultError::Tampered)?,
+        ))
+    })
+    .collect()
+}
+
+pub(crate) fn read_outbox_items(
+    connection: &Connection,
+    mut read: impl FnMut(VaultId, Option<ItemId>, &[u8], &[u8]) -> Result<(), VaultError>,
+) -> Result<(), VaultError> {
+    let mut statement = connection.prepare(
+        "SELECT vault_id, item_id, nonce, data, digest FROM outbox_items ORDER BY vault_id, item_id",
+    )?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let vault = row
+            .get_ref(0)?
+            .as_blob()
+            .map_err(|_| VaultError::Tampered)?;
+        let item = row
+            .get_ref(1)?
+            .as_blob()
+            .map_err(|_| VaultError::Tampered)?;
+        let nonce = row
+            .get_ref(2)?
+            .as_blob()
+            .map_err(|_| VaultError::Tampered)?;
+        let data = row
+            .get_ref(3)?
+            .as_blob()
+            .map_err(|_| VaultError::Tampered)?;
+        let digest = row
+            .get_ref(4)?
+            .as_blob()
+            .map_err(|_| VaultError::Tampered)?;
+        if data.len() > crate::merge::OUTBOX_ITEM_LIMIT + astra_crypto::TAG_LEN
+            || outbox_item_digest(nonce, data) != digest
+        {
+            return Err(VaultError::Tampered);
+        }
+        let item = if item.is_empty() {
+            None
+        } else {
+            Some(ItemId(id(item)?))
+        };
+        read(VaultId(id(vault)?), item, nonce, data)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn delete_outbox_item(
+    connection: &Connection,
+    vault: VaultId,
+    item: &[u8],
+) -> Result<(), VaultError> {
+    connection.execute(
+        "DELETE FROM outbox_items WHERE vault_id = ?1 AND item_id = ?2",
+        params![vault.0, item],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn clear_legacy_outbox(
+    connection: &Connection,
+    vault: VaultId,
+) -> Result<bool, VaultError> {
+    Ok(connection.execute("DELETE FROM outbox WHERE vault_id = ?1", [vault.0])? != 0)
 }
 
 pub(crate) fn authenticated_time(connection: &Connection) -> Result<Option<u64>, VaultError> {
@@ -658,7 +795,8 @@ pub(crate) fn put_sync_tombstone(
 }
 
 pub(crate) fn clear_outbox(connection: &Connection, vault: VaultId) -> Result<(), VaultError> {
-    connection.execute("DELETE FROM outbox WHERE vault_id = ?1", [vault.0])?;
+    clear_legacy_outbox(connection, vault)?;
+    connection.execute("DELETE FROM outbox_items WHERE vault_id = ?1", [vault.0])?;
     Ok(())
 }
 
@@ -695,7 +833,7 @@ mod tests {
         assert_eq!(create(&path).err(), Some(VaultError::AlreadyExists));
         open(&path)
             .unwrap()
-            .pragma_update(None, "user_version", 4)
+            .pragma_update(None, "user_version", 5)
             .unwrap();
         assert_eq!(open(&path).err(), Some(VaultError::UnsupportedVersion));
         std::fs::remove_dir_all(&directory).unwrap();

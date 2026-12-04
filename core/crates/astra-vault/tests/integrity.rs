@@ -874,27 +874,33 @@ fn a_pending_slot_from_another_key_is_refused() {
     );
 }
 
-fn outbox(path: &std::path::Path, vault: VaultId) -> Option<(Vec<u8>, Vec<u8>)> {
+type OutboxRow = (Vec<u8>, Vec<u8>, Vec<u8>);
+
+fn outbox(path: &std::path::Path, vault: VaultId, item: &[u8]) -> Option<OutboxRow> {
     open(path)
         .query_row(
-            "SELECT nonce, data FROM outbox WHERE vault_id = ?1",
-            [vault.0],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            "SELECT nonce, data, digest FROM outbox_items WHERE vault_id = ?1 AND item_id = ?2",
+            params![vault.0, item],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .ok()
 }
 
-fn put_outbox(path: &std::path::Path, vault: VaultId, row: Option<&(Vec<u8>, Vec<u8>)>) {
+fn put_outbox(path: &std::path::Path, vault: VaultId, item: &[u8], row: Option<&OutboxRow>) {
     let connection = open(path);
     match row {
-        Some((nonce, data)) => connection
+        Some((nonce, data, digest)) => connection
             .execute(
-                "INSERT OR REPLACE INTO outbox (vault_id, nonce, data) VALUES (?1, ?2, ?3)",
-                params![vault.0, nonce, data],
+                "INSERT OR REPLACE INTO outbox_items (vault_id, item_id, nonce, data, digest)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![vault.0, item, nonce, data, digest],
             )
             .unwrap(),
         None => connection
-            .execute("DELETE FROM outbox WHERE vault_id = ?1", [vault.0])
+            .execute(
+                "DELETE FROM outbox_items WHERE vault_id = ?1 AND item_id = ?2",
+                params![vault.0, item],
+            )
             .unwrap(),
     };
 }
@@ -911,24 +917,31 @@ fn a_replayed_or_deleted_outbox_row_is_refused() {
     let personal = store.personal_vault();
     store.rename_vault(personal, "First").unwrap();
     drop(store);
-    let older = outbox(&path, personal).unwrap();
+    let older = outbox(&path, personal, &[]).unwrap();
     let mut store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
     store.rename_vault(personal, "Final").unwrap();
     drop(store);
-    let current = outbox(&path, personal).unwrap();
+    let current = outbox(&path, personal, &[]).unwrap();
     assert_ne!(older, current);
 
-    put_outbox(&path, personal, Some(&older));
+    let mut replay = older.clone();
+    replay.2.clone_from(&current.2);
+    put_outbox(&path, personal, &[], Some(&replay));
     assert_eq!(
         VaultStore::unlock(&path, Unlock::Password(PASSWORD)).err(),
         Some(VaultError::Tampered)
     );
-    put_outbox(&path, personal, None);
+    put_outbox(&path, personal, &[], Some(&older));
     assert_eq!(
         VaultStore::unlock(&path, Unlock::Password(PASSWORD)).err(),
         Some(VaultError::Tampered)
     );
-    put_outbox(&path, personal, Some(&current));
+    put_outbox(&path, personal, &[], None);
+    assert_eq!(
+        VaultStore::unlock(&path, Unlock::Password(PASSWORD)).err(),
+        Some(VaultError::Tampered)
+    );
+    put_outbox(&path, personal, &[], Some(&current));
     let store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
     assert_eq!(store.vault(personal).unwrap().name(), "Final");
 }
@@ -994,28 +1007,30 @@ fn a_replayed_or_deleted_outbox_row_of_a_synced_store_is_refused_for_entries_and
         .edit_entry(personal, item, EntryEdit::Name(Some("First".to_owned())))
         .unwrap();
     store.advance_counter(personal, counter).unwrap();
+    let untouched = outbox(&path, personal, &counter.0).unwrap();
     drop(store);
-    let older = outbox(&path, personal).unwrap();
+    let older = outbox(&path, personal, &item.0).unwrap();
     let mut store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
     store
         .edit_entry(personal, item, EntryEdit::Name(Some("Final".to_owned())))
         .unwrap();
+    assert_eq!(outbox(&path, personal, &counter.0), Some(untouched));
     store.advance_counter(personal, counter).unwrap();
     drop(store);
-    let current = outbox(&path, personal).unwrap();
+    let current = outbox(&path, personal, &item.0).unwrap();
     assert_ne!(older, current);
 
-    put_outbox(&path, personal, Some(&older));
+    put_outbox(&path, personal, &item.0, Some(&older));
     assert_eq!(
         VaultStore::unlock(&path, Unlock::Password(PASSWORD)).err(),
         Some(VaultError::Tampered)
     );
-    put_outbox(&path, personal, None);
+    put_outbox(&path, personal, &item.0, None);
     assert_eq!(
         VaultStore::unlock(&path, Unlock::Password(PASSWORD)).err(),
         Some(VaultError::Tampered)
     );
-    put_outbox(&path, personal, Some(&current));
+    put_outbox(&path, personal, &item.0, Some(&current));
     let store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
     assert_eq!(store.entry(personal, item).unwrap().name(), Some("Final"));
     assert_eq!(
