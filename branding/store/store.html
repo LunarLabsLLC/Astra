@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en" class="t-dark">
+<head>
+<meta charset="utf-8">
+<title>Astra store frame</title>
+<link rel="stylesheet" href="store.css">
+<style>
+  body { width: var(--w); height: var(--h); overflow: hidden; display: flex; flex-direction: column; align-items: center; padding: calc(var(--u) * 10) calc(var(--u) * 8) 0; }
+  header { width: 100%; height: calc(var(--u) * 40); flex: none; display: flex; flex-direction: column; gap: calc(var(--u) * 3); text-align: center; align-items: center; }
+  h1 { font-size: calc(var(--u) * 9.5); line-height: 1.04; max-width: 12em; }
+  p { font-size: calc(var(--u) * 3.6); line-height: 1.4; color: var(--text-secondary); max-width: 24em; text-wrap: pretty; }
+  .phone { width: calc(var(--w) * var(--phone) / 100); flex: none; }
+</style>
+</head>
+<body>
+<header><h1></h1><p></p></header>
+<script src="frames.js"></script>
+<script>
+  const q = new URLSearchParams(location.search);
+  const platform = q.get("platform") ?? "ios";
+  const frame = frames.find((f) => f.id === (q.get("frame") ?? "codes"));
+  const [w, h] = (q.get("size") ?? "1320x2868").split("x").map(Number);
+  const root = document.documentElement.style;
+  root.setProperty("--w", `${w}px`);
+  root.setProperty("--h", `${h}px`);
+  root.setProperty("--u", `${w / 100}px`);
+  root.setProperty("--phone", q.get("phone") ?? 79);
+  document.querySelector("h1").innerHTML = frame.title;
+  document.querySelector("p").textContent = frame.text[platform];
+  document.body.append(phone(platform, frame.id, frame.alt));
+  (async () => { await document.fonts.ready;
+  await Promise.all([...document.images].map((i) => i.decode()));
+  document.body.dataset.ready = ""; })();
+</script>
+</body>
+</html>

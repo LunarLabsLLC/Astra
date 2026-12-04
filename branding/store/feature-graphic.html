@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" class="t-dark">
+<head>
+<meta charset="utf-8">
+<title>Astra feature graphic</title>
+<link rel="stylesheet" href="store.css">
+<style>
+  body { width: 1024px; height: 500px; overflow: hidden; display: grid; grid-template-columns: 1fr 360px; grid-template-rows: 100%; column-gap: 48px; padding-left: 72px; }
+  header { align-self: center; display: flex; flex-direction: column; gap: 24px; }
+  .brand { display: flex; align-items: center; gap: 12px; font-family: var(--font-heading); font-size: 32px; font-weight: 600; letter-spacing: -0.02em; }
+  .brand img { width: 40px; height: 40px; }
+  h1 { font-size: 56px; line-height: 1.04; }
+  .phone { width: 300px; margin-top: 56px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><img src="../../assets/brand/mark/astra-mark-color-dark.svg" alt="">Astra</div>
+  <h1>Your identity. <em>Without boundaries.</em></h1>
+</header>
+<script src="frames.js"></script>
+<script>
+  document.body.append(phone("android", "codes", frames[0].alt));
+  (async () => { await document.fonts.ready; await Promise.all([...document.images].map((i) => i.decode())); document.body.dataset.ready = ""; })();
+</script>
+</body>
+</html>
