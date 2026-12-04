@@ -393,6 +393,7 @@ fn api_messages_round_trip_and_enforce_caps() {
     let receipt_bytes = sample_receipt(&receipt_key).to_cbor();
 
     let info = ServerInfo {
+        pairing_commit_reveal: false,
         versions: vec![1],
         signup_mode: SignupMode::Invite,
         connect_url: Some("https://portal.scala.gg/connect/astra".to_owned()),
@@ -672,6 +673,7 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
         dsk.verifying_key(),
         SERVER.to_owned(),
         1_700_000_600_000,
+        astra_sync::pairing_commitment(&[0x91; 32]),
     )
     .unwrap();
     let encoded_qr = qr.to_cbor().unwrap();
@@ -687,7 +689,7 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
         encoded_qr.as_slice()
     );
 
-    let code = pairing_verification_code(&qr).unwrap();
+    let code = pairing_verification_code(&qr, &[0x91; 32], &[0x92; 32]).unwrap();
     assert!(code.as_u32() < 1_000_000);
     assert_eq!(code.formatted().len(), 7);
     assert_eq!(code.to_string(), code.formatted());
@@ -699,11 +701,12 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
         dsk.verifying_key(),
         PAIRING_OFFLINE_SERVER.to_owned(),
         1_700_000_600_000,
+        astra_sync::pairing_commitment(&[0x91; 32]),
     )
     .unwrap();
     assert_ne!(
-        pairing_verification_code(&offline).unwrap(),
-        pairing_verification_code(&qr).unwrap()
+        pairing_verification_code(&offline, &[0x91; 32], &[0x92; 32]).unwrap(),
+        pairing_verification_code(&qr, &[0x91; 32], &[0x92; 32]).unwrap()
     );
 
     let payload = PairingPayload::new(
@@ -754,6 +757,7 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
         dsk.verifying_key(),
         SERVER.to_owned(),
         1_700_000_600_000,
+        astra_sync::pairing_commitment(&[0x91; 32]),
     )
     .unwrap();
     assert_eq!(
@@ -897,6 +901,30 @@ fn heads_response_rejects_receipt_mismatch() {
 }
 
 #[test]
+fn fixed_pairing_qr_does_not_fix_the_verification_code() {
+    let nonce_new = [0x91; 32];
+    let key = signing_key(0x43);
+    let sealing = SealingKey::from_seed(&SymmetricKey::from_bytes([0x41; 32])).unwrap();
+    for candidate in 0..256u16 {
+        let mut id = [0; 16];
+        id[..2].copy_from_slice(&candidate.to_be_bytes());
+        let qr = PairingQr::new(
+            id,
+            Zeroizing::new([0x99; 32]),
+            sealing.public_key(),
+            key.verifying_key(),
+            SERVER.to_owned(),
+            1_700_000_600_000,
+            astra_sync::pairing_commitment(&nonce_new),
+        )
+        .unwrap();
+        let codes = [0x92, 0x93, 0x94]
+            .map(|value| pairing_verification_code(&qr, &nonce_new, &[value; 32]).unwrap());
+        assert!(codes.iter().any(|code| *code != codes[0]));
+    }
+}
+
+#[test]
 fn pairing_payload_rejects_cross_account_receipt() {
     let receipt_key = signing_key(0x71);
     let other_account = AccountId([0x0b; ID_LEN]);
@@ -931,7 +959,7 @@ fn pairing_payload_rejects_cross_account_receipt() {
     assert_eq!(created.err(), Some(SyncError::InvalidField));
 
     let raw = cbor::encode(&ProbePairingPayload {
-        v: 1,
+        v: astra_sync::PAIRING_VERSION,
         epoch: 2,
         vaults: vec![ProbeVaultPin {
             seq: 4,

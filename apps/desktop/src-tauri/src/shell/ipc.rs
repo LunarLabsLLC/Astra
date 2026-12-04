@@ -338,6 +338,11 @@ pub async fn pairing_start(desktop: Shared<'_>, server: String) -> Reply<Pairing
 }
 
 #[tauri::command]
+pub async fn pairing_code(desktop: Shared<'_>, id: u64) -> Reply<Option<String>> {
+    run(&desktop, move |desktop| desktop.pairing_code(id)).await
+}
+
+#[tauri::command]
 pub fn pairing_cancel(desktop: Shared<'_>, id: u64) {
     desktop.pairing_cancel(Some(id));
 }

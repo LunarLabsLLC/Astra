@@ -46,6 +46,7 @@
     "allow-version",
     "allow-end-replacement",
     "allow-pairing-start",
+    "allow-pairing-code",
     "allow-pairing-cancel",
     "allow-pairing-receive",
     "allow-sync-status",

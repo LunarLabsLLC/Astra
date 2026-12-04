@@ -483,6 +483,83 @@ fn pairing_detects_a_conflicting_signed_registry_branch() {
     exercise_pairing(true);
 }
 
+fn pairing_info() -> astra_sync::ServerInfo {
+    astra_sync::ServerInfo {
+        versions: vec![1],
+        pairing_commit_reveal: true,
+        signup_mode: astra_sync::SignupMode::Invite,
+        connect_url: None,
+        receipt_key: SigningKey::generate().unwrap().verifying_key(),
+        limits: astra_sync::ServerLimits::default(),
+    }
+}
+
+fn exchange_pairing_nonces(
+    offer: &mut astra_sync::PairingOffer,
+    client: &Client,
+    store: &VaultStore,
+    now: u64,
+    stamp: RequestStamp,
+) -> astra_sync::PairingScan {
+    use astra_sync::{MailboxCreateRequest, MailboxReadResponse, PairingScan};
+    let qr = offer.qr().to_cbor().unwrap();
+    let mut scan = PairingScan::new(client, &qr, now, &pairing_info()).unwrap();
+    assert!(scan.code().is_err());
+    assert!(offer.code().is_err());
+    let request = scan.challenge(client, store, stamp).unwrap();
+    let challenge = MailboxCreateRequest::from_cbor(request.body()).unwrap();
+    let body = MailboxReadResponse {
+        blob: challenge.blob,
+    }
+    .to_cbor()
+    .unwrap();
+    let (_, reveal, code) = offer.reveal(&body, now).unwrap();
+    scan.accept_reveal(&reveal, now).unwrap();
+    offer.accept_reveal(204, code).unwrap();
+    assert_eq!(scan.code().unwrap(), offer.code().unwrap());
+    scan
+}
+
+#[test]
+fn pairing_rejects_missing_capability_and_invalid_or_repeated_reveals() {
+    use astra_sync::{MailboxCreateRequest, MailboxReadResponse, PairingOffer, PairingScan};
+    let (_dir, store, client, mut server, _) = fixture();
+    let now = 101_000;
+    let mut offer = PairingOffer::new(SERVER.to_owned(), now, &pairing_info()).unwrap();
+    let qr = offer.qr().to_cbor().unwrap();
+    let mut info = pairing_info();
+    info.pairing_commit_reveal = false;
+    let info = astra_sync::ServerInfo::from_cbor(&info.to_cbor().unwrap()).unwrap();
+    assert!(matches!(
+        PairingOffer::new(SERVER.to_owned(), now, &info),
+        Err(SyncError::UnsupportedVersion)
+    ));
+    assert!(matches!(
+        PairingScan::new(&client, &qr, now, &info),
+        Err(SyncError::UnsupportedVersion)
+    ));
+
+    let mut scan = PairingScan::new(&client, &qr, now, &pairing_info()).unwrap();
+    let challenge = scan.challenge(&client, &store, server.stamp()).unwrap();
+    let challenge = MailboxCreateRequest::from_cbor(challenge.body()).unwrap();
+    let body = MailboxReadResponse {
+        blob: challenge.blob,
+    }
+    .to_cbor()
+    .unwrap();
+    let (_, reveal, code) = offer.reveal(&body, now).unwrap();
+    let mut wrong = reveal.clone();
+    *wrong.last_mut().unwrap() ^= 1;
+    assert_eq!(scan.accept_reveal(&wrong, now), Err(SyncError::Tampered));
+    assert!(scan.code().is_err());
+    assert!(offer.accept_reveal(409, code).is_err());
+    assert!(offer.code().is_err());
+    scan.accept_reveal(&reveal, now).unwrap();
+    assert!(scan.accept_reveal(&reveal, now).is_err());
+    offer.accept_reveal(204, code).unwrap();
+    assert!(offer.accept_reveal(204, code).is_err());
+}
+
 fn exercise_pairing(forked: bool) {
     use astra_sync::{
         MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
@@ -497,54 +574,45 @@ fn exercise_pairing(forked: bool) {
 
     let (_dir, mut store, mut client, mut server, vault) = fixture();
     let now = 101_000;
-    let offer = PairingOffer::new(SERVER.to_owned(), now).unwrap();
+    let mut offer = PairingOffer::new(SERVER.to_owned(), now, &pairing_info()).unwrap();
     let qr = offer.qr().to_cbor().unwrap();
-    let code = offer.code().unwrap();
     let id = *offer.qr().pairing_id();
     assert!(matches!(
-        PairingScan::new(&client, &qr, now + PAIRING_TTL_MS),
+        PairingScan::new(&client, &qr, now + PAIRING_TTL_MS, &pairing_info()),
         Err(SyncError::Expired)
     ));
-
-    let alternative = loop {
-        let other = PairingOffer::new(SERVER.to_owned(), now).unwrap();
+    let scan = exchange_pairing_nonces(&mut offer, &client, &store, now, server.stamp());
+    let code = offer.code().unwrap();
+    let (alternative, other_scan) = loop {
+        let mut other = PairingOffer::new(SERVER.to_owned(), now, &pairing_info()).unwrap();
+        let scan = exchange_pairing_nonces(&mut other, &client, &store, now, server.stamp());
         if other.code().unwrap() != code {
-            break other;
+            break (other, scan);
         }
     };
-    let scan = PairingScan::new(&client, &qr, now).unwrap();
-    assert_eq!(scan.code().unwrap(), code);
-    assert!(matches!(
+    let Err((confirmed, SyncError::Tampered)) = Box::new(scan).try_confirm(
+        &client,
+        &store,
+        Unlock::Password(b"correct horse battery"),
+        alternative.code().unwrap(),
+        now,
+        server.stamp(),
+    ) else {
+        panic!("wrong code accepted")
+    };
+    let append = |scan: PairingScan, code, stamp| {
         scan.confirm(
             &client,
             &store,
             Unlock::Password(b"correct horse battery"),
-            alternative.code().unwrap(),
+            code,
             now,
-            server.stamp(),
-        ),
-        Err(SyncError::Tampered)
-    ));
-
-    let append = |qr: &[u8], code, stamp| {
-        PairingScan::new(&client, qr, now)
-            .unwrap()
-            .confirm(
-                &client,
-                &store,
-                Unlock::Password(b"correct horse battery"),
-                code,
-                now,
-                stamp,
-            )
-            .unwrap()
+            stamp,
+        )
+        .unwrap()
     };
-    let fork = append(
-        &alternative.qr().to_cbor().unwrap(),
-        alternative.code().unwrap(),
-        server.stamp(),
-    );
-    let pairing = append(&qr, code, server.stamp());
+    let fork = append(other_scan, alternative.code().unwrap(), server.stamp());
+    let pairing = append(*confirmed, code, server.stamp());
     let mut fork_entries = client.state().registry_entries().to_vec();
     fork_entries.extend(
         RegistryAppendRequest::from_cbor(fork.request().body())
@@ -576,7 +644,7 @@ fn exercise_pairing(forked: bool) {
         .unwrap();
     assert_eq!(Client::open(&store).unwrap().state().registry_head(), pin);
     assert!(
-        PairingScan::new(&client, &qr, now)
+        PairingScan::new(&client, &qr, now, &pairing_info())
             .unwrap()
             .confirm(
                 &client,
@@ -737,7 +805,9 @@ fn pairing_rejects_ciphertext_for_a_substituted_dek_even_with_the_same_mailbox_i
     use zeroize::Zeroizing;
 
     let now = 101_000;
-    let offer = PairingOffer::new(SERVER.to_owned(), now).unwrap();
+    let (_dir, store, client, mut server, _) = fixture();
+    let mut offer = PairingOffer::new(SERVER.to_owned(), now, &pairing_info()).unwrap();
+    exchange_pairing_nonces(&mut offer, &client, &store, now, server.stamp());
     let code = offer.code().unwrap();
     let alternate = SealingKey::from_seed(&SymmetricKey::from_bytes([0x81; 32])).unwrap();
     let qr = offer.qr();
@@ -748,6 +818,7 @@ fn pairing_rejects_ciphertext_for_a_substituted_dek_even_with_the_same_mailbox_i
         qr.dsk_pub(),
         qr.server().to_owned(),
         qr.expiry(),
+        [0; 32],
     )
     .unwrap();
     let payload = PairingPayload::new(
@@ -774,7 +845,7 @@ fn pairing_rejects_ciphertext_for_a_substituted_dek_even_with_the_same_mailbox_i
 
 #[test]
 fn a_pull_can_restart_on_authenticated_registry_movement_without_dropping_the_observation() {
-    use astra_sync::{PairingOffer, PairingScan, RegistryAppendRequest};
+    use astra_sync::{PairingOffer, RegistryAppendRequest};
 
     #[derive(serde::Deserialize)]
     struct SignedEntry {
@@ -785,9 +856,8 @@ fn a_pull_can_restart_on_authenticated_registry_movement_without_dropping_the_ob
     let (_dir, mut store, mut client, mut server, vault) = fixture();
     let now = 100_000;
     let previous = client.state().registry_head();
-    let offer = PairingOffer::new(SERVER.to_owned(), now).unwrap();
-    let append = PairingScan::new(&client, &offer.qr().to_cbor().unwrap(), now)
-        .unwrap()
+    let mut offer = PairingOffer::new(SERVER.to_owned(), now, &pairing_info()).unwrap();
+    let append = exchange_pairing_nonces(&mut offer, &client, &store, now, server.stamp())
         .confirm(
             &client,
             &store,

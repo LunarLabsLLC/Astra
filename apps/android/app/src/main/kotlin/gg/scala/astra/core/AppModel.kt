@@ -679,7 +679,15 @@ class AppModel(
         }
     }
 
-    fun scanPairing(qr: String): PairingScan? = runCatching { store.pairingScan(qr.toByteArray()) }.getOrNull()
+    suspend fun scanPairing(qr: String): PairingScan =
+        performSync(syncedServer(), reportStatus = false) { store, transport ->
+            store.pairingScan(qr.toByteArray(), transport)
+        }
+
+    suspend fun pairingCode(scan: PairingScan): String? =
+        performSync(syncedServer(), reportStatus = false) { store, transport ->
+            store.pairingScanCode(scan, transport)
+        }
 
     suspend fun approvePairing(scan: PairingScan, code: String) {
         val server = syncedServer()

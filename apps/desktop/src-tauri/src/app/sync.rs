@@ -139,7 +139,6 @@ pub(super) struct Pairing {
 #[serde(rename_all = "camelCase")]
 pub struct PairingView {
     id: u64,
-    code: String,
     width: usize,
     modules: Vec<bool>,
     expires_ms: u64,
@@ -194,7 +193,8 @@ impl Desktop {
         if active.is_some() {
             return Err(UiError::SyncBusy);
         }
-        let offer = pairing_offer(server).map_err(sync_error)?;
+        let offer =
+            pairing_offer(server, Arc::new(Transport::new(|| true, || {})?)).map_err(sync_error)?;
         let bytes = lower_secret(offer.qr().map_err(sync_error)?);
         let expires = PairingQr::from_cbor(&bytes)
             .map_err(|_| UiError::Internal)?
@@ -205,7 +205,6 @@ impl Desktop {
         let id = self.pairing_ids.fetch_add(1, Ordering::SeqCst);
         let view = PairingView {
             id,
-            code: offer.verification_code().map_err(sync_error)?,
             width: qr.width(),
             modules: qr
                 .into_colors()
@@ -222,6 +221,23 @@ impl Desktop {
             expires,
         }));
         Ok(view)
+    }
+
+    pub fn pairing_code(&self, id: u64) -> Outcome<Option<String>> {
+        let pairing = self
+            .pairing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|pairing| pairing.id == id)
+            .cloned()
+            .ok_or(UiError::Locked)?;
+        let offer = pairing.offer.clone();
+        let transport = Arc::new(Transport::new(
+            move || !pairing.cancelled.load(Ordering::SeqCst),
+            || {},
+        )?);
+        offer.pairing_code(transport).map_err(sync_error)
     }
 
     pub fn pairing_cancel(&self, id: Option<u64>) {

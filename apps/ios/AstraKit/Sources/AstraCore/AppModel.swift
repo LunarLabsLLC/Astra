@@ -720,6 +720,18 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    package func scanPairing(_ qr: Data, server: String) async throws -> PairingScan {
+        try await performSync(server: server, reportStatus: false) { store, transport in
+            try store.pairingScan(qr: qr, transport: transport)
+        }
+    }
+
+    package func pairingCode(_ scan: PairingScan, server: String) async throws -> String? {
+        try await performSync(server: server, reportStatus: false) { store, transport in
+            try store.pairingScanCode(scan: scan, transport: transport)
+        }
+    }
+
     package func approvePairing(scan: PairingScan, code: String, server: String) async throws {
         guard phase == .open, !syncBusy, !syncStopped, !syncOffline, methods.deviceKey else {
             throw AstraError.NotAllowed

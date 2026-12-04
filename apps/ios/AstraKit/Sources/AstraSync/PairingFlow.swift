@@ -10,6 +10,8 @@ struct PairingFlow: View {
     @Environment(\.dismiss) private var dismiss
     let server: String
     @State private var scan: PairingScan?
+    @State private var code: String?
+    @State private var scannedQr: Data?
     @State private var matches = false
     @State private var approving = false
     @State private var approved = false
@@ -36,8 +38,22 @@ struct PairingFlow: View {
                 }
                 .navigationTitle("Pair a new device")
                 .navigationBarTitleDisplayMode(.inline)
-            } else if let scan {
-                confirmation(scan)
+            } else if let scan, let code {
+                confirmation(scan, code: code)
+            } else if let scannedQr {
+                VStack(spacing: Space.s4) {
+                    if let errorText {
+                        InlineError(text: errorText)
+                        Button("Scan again") {
+                            errorText = nil
+                            self.scannedQr = nil
+                        }
+                    } else {
+                        ProgressView("Checking pairing code…")
+                    }
+                    Button("Cancel") { dismiss() }
+                }
+                .task(id: scannedQr) { await verifyScan(scannedQr) }
             } else {
                 ScannerView(pairing: scanned)
             }
@@ -49,8 +65,7 @@ struct PairingFlow: View {
         }
     }
 
-    private func confirmation(_ scan: PairingScan) -> some View {
-        let code = scan.verificationCode()
+    private func confirmation(_ scan: PairingScan, code: String) -> some View {
         return Scaffold {
         } content: {
             VStack(alignment: .leading, spacing: Space.s4) {
@@ -95,6 +110,8 @@ struct PairingFlow: View {
                     matches = false
                     needsRescan = false
                     self.scan = nil
+                    self.code = nil
+                    self.scannedQr = nil
                 }
                 .astraButton(.primary)
             } else if !approvalFailed {
@@ -108,19 +125,25 @@ struct PairingFlow: View {
     }
 
     private func scanned(_ qr: Data) -> String? {
-        let invalid = "That isn’t an Astra pairing QR code. Open Astra on the new device and choose Pair with another device."
-        guard !qr.isEmpty else { return invalid }
+        guard !qr.isEmpty else { return "That isn’t an Astra pairing QR code." }
+        scannedQr = qr
+        return nil
+    }
+
+    private func verifyScan(_ qr: Data) async {
         do {
-            scan = try model.store.pairingScan(qr: qr)
-            return nil
-        } catch AstraError.PairingExpired {
-            return "That QR code has expired. Show a new QR code on the other device and scan it again."
-        } catch AstraError.InvalidInput {
-            return "Astra couldn’t use that QR code. Check that both devices are using the same sync server."
-        } catch AstraError.Busy {
-            return "Astra is syncing. Scan the QR code again when sync finishes."
+            let scan = try await model.scanPairing(qr, server: server)
+            while !Task.isCancelled {
+                if let code = try await model.pairingCode(scan, server: server) {
+                    self.scan = scan
+                    self.code = code
+                    return
+                }
+                try await Task.sleep(for: .seconds(1))
+            }
+        } catch is CancellationError {
         } catch {
-            return invalid
+            errorText = (error as? AstraError).map { SyncMessages.failure($0, server: server) } ?? "Astra couldn’t verify this pairing code."
         }
     }
 
