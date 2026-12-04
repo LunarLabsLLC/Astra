@@ -212,8 +212,11 @@ impl From<CryptoError> for AstraError {
 }
 
 impl From<UriError> for AstraError {
-    fn from(_: UriError) -> Self {
-        Self::InvalidOtp
+    fn from(error: UriError) -> Self {
+        match error {
+            UriError::InvalidText | UriError::MissingAccount => Self::InvalidInput,
+            _ => Self::InvalidOtp,
+        }
     }
 }
 

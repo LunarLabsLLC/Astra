@@ -1,5 +1,6 @@
 const COMMANDS: &[&str] = &[
     "status",
+    "reset_unsupported_vault",
     "password_strength",
     "create_vault",
     "take_recovery_key",

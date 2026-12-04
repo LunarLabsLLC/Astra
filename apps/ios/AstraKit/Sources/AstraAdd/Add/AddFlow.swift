@@ -170,7 +170,7 @@ struct ManualEntryView: View {
         let data = VaultData.load(model.store)
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
-                TextInput(label: "Service", text: $service, placeholder: "GitHub").accessibilityIdentifier("service")
+                TextInput(label: "Service", text: $service, placeholder: "GitHub", invalid: accountError == Messages.badAccountText).accessibilityIdentifier("service")
                 TextInput(label: "Account", text: $account, placeholder: "you@example.com", invalid: accountError != nil, content: .username)
                     .accessibilityIdentifier("account")
                 if let accountError { InlineError(text: accountError) }
@@ -236,28 +236,28 @@ struct ManualEntryView: View {
     private func add(_ data: VaultData, allowSeedSwap: Bool) {
         keyError = nil
         accountError = nil
-        let label = account.trimmingCharacters(in: .whitespaces)
-        guard !label.isEmpty else {
-            accountError = Messages.noAccount
-            return
-        }
         guard let vault else { return }
-        let issuer = service.trimmingCharacters(in: .whitespaces)
-        let entry = ManualEntry(
-            issuer: issuer.isEmpty ? nil : issuer,
-            label: label,
-            kind: counter ? .hotp(counter: 0) : .totp(periodSeconds: period),
+        switch AccountAddition.manual(
+            store: model.store,
+            vaultId: vault.id,
+            service: service,
+            account: account,
+            secret: secret,
+            counter: counter,
+            digits: digits,
+            period: period,
             algorithm: algorithm,
-            digits: digits
-        )
-        do {
-            let result = try model.store.addManual(vaultId: vault.id, entry: entry, secretBase32: Data(secret.uppercased().utf8), allowSeedSwap: allowSeedSwap)
-            outcome = model.handle(result, name: [entry.issuer, entry.label].compactMap { $0 }.joined(separator: " · "), vault: vault, folder: folder, data: data) {
+            allowSeedSwap: allowSeedSwap
+        ) {
+        case .completed(let result, let name):
+            outcome = model.handle(result, name: name, vault: vault, folder: folder, data: data) {
                 add(data, allowSeedSwap: true)
             }
             if case .added = result { dismiss() }
-        } catch {
-            keyError = Messages.invalidKey
+        case .accountError(let message):
+            accountError = message
+        case .keyError(let message):
+            keyError = message
         }
     }
 }
@@ -288,8 +288,8 @@ struct ReviewView: View {
                         }
                     }
                     .accessibilityElement(children: .combine)
-                    TextInput(label: "Name", text: $service)
-                    TextInput(label: "Account", text: $account, invalid: error == Messages.noAccount)
+                    TextInput(label: "Name", text: $service, invalid: error == Messages.badAccountText)
+                    TextInput(label: "Account", text: $account, invalid: error == Messages.noAccount || error == Messages.badAccountText)
                     if let error { InlineError(text: error) }
                     SectionLabel(text: "Save to")
                     Card {
@@ -328,30 +328,106 @@ struct ReviewView: View {
     }
 
     private func add(_ data: VaultData, allowSeedSwap: Bool) {
+        error = nil
         guard let link, let vault else { return }
-        let label = account.trimmingCharacters(in: .whitespaces)
-        guard !label.isEmpty else {
-            error = Messages.noAccount
-            return
-        }
-        do {
-            let result = try model.store.addFromUri(vaultId: vault.id, uri: Data(link.uri.utf8), allowSeedSwap: allowSeedSwap)
-            if case .added(let id) = result {
-                let issuer = service.trimmingCharacters(in: .whitespaces)
-                if issuer != (link.issuer ?? "") {
-                    try? model.store.editEntry(vaultId: vault.id, entryId: id, change: .issuer(issuer: issuer.isEmpty ? nil : issuer))
-                }
-                if label != link.label {
-                    try? model.store.editEntry(vaultId: vault.id, entryId: id, change: .label(label: label))
-                }
-            }
-            let name = [service.isEmpty ? nil : service, label].compactMap { $0 }.joined(separator: " · ")
+        switch AccountAddition.review(
+            store: model.store,
+            vaultId: vault.id,
+            link: link,
+            service: service,
+            account: account,
+            allowSeedSwap: allowSeedSwap
+        ) {
+        case .completed(let result, let name):
             outcome = model.handle(result, name: name, vault: vault, folder: folder, data: data) {
                 add(data, allowSeedSwap: true)
             }
             if case .added = result { dismiss() }
+        case .error(let message):
+            error = message
+        }
+    }
+}
+
+enum ManualAddAttempt {
+    case completed(AddResult, name: String)
+    case accountError(String)
+    case keyError(String)
+}
+
+enum ReviewAddAttempt {
+    case completed(AddResult, name: String)
+    case error(String)
+}
+
+enum AccountAddition {
+    static func manual(
+        store: AstraStore,
+        vaultId: String,
+        service: String,
+        account: String,
+        secret: String,
+        counter: Bool,
+        digits: UInt8,
+        period: UInt32,
+        algorithm: OtpAlgorithm,
+        allowSeedSwap: Bool
+    ) -> ManualAddAttempt {
+        let label = account.trimmingCharacters(in: .whitespaces)
+        guard !label.isEmpty else {
+            return .accountError(Messages.noAccount)
+        }
+        let issuer = service.trimmingCharacters(in: .whitespaces)
+        let entry = ManualEntry(
+            issuer: issuer.isEmpty ? nil : issuer,
+            label: label,
+            kind: counter ? .hotp(counter: 0) : .totp(periodSeconds: period),
+            algorithm: algorithm,
+            digits: digits
+        )
+        do {
+            let result = try store.addManual(
+                vaultId: vaultId,
+                entry: entry,
+                secretBase32: Data(secret.uppercased().utf8),
+                allowSeedSwap: allowSeedSwap
+            )
+            let name = [entry.issuer, entry.label].compactMap { $0 }.joined(separator: " · ")
+            return .completed(result, name: name)
+        } catch AstraError.InvalidInput {
+            return .accountError(Messages.badAccountText)
         } catch {
-            self.error = Messages.notSetupCode
+            return .keyError(Messages.invalidKey)
+        }
+    }
+
+    static func review(
+        store: AstraStore,
+        vaultId: String,
+        link: SetupLink,
+        service: String,
+        account: String,
+        allowSeedSwap: Bool
+    ) -> ReviewAddAttempt {
+        let label = account.trimmingCharacters(in: .whitespaces)
+        guard !label.isEmpty else {
+            return .error(Messages.noAccount)
+        }
+        let issuer = service.trimmingCharacters(in: .whitespaces)
+        do {
+            let result = try store.addFromUriWithNames(
+                vaultId: vaultId,
+                uri: Data(link.uri.utf8),
+                issuer: issuer.isEmpty ? nil : issuer,
+                label: label,
+                allowSeedSwap: allowSeedSwap
+            )
+            let name = [issuer.isEmpty ? nil : issuer, label].compactMap { $0 }.joined(separator: " · ")
+            return .completed(result, name: name)
+        } catch AstraError.InvalidInput {
+            return .error(Messages.badAccountText)
+        } catch {
+            return .error(Messages.notSetupCode)
         }
     }
 }
@@ -360,11 +436,19 @@ extension AppModel {
     func handle(_ result: AddResult, name: String, vault: VaultView, folder: FolderView?, data: VaultData, retry: @escaping () -> Void) -> AddOutcome? {
         switch result {
         case .added(let id):
+            let placedFolder: String?
             if let folder {
-                try? store.moveEntryToFolder(vaultId: vault.id, entryId: id, folderId: folder.id)
+                do {
+                    try store.moveEntryToFolder(vaultId: vault.id, entryId: id, folderId: folder.id)
+                    placedFolder = folder.name
+                } catch {
+                    placedFolder = nil
+                }
+            } else {
+                placedFolder = nil
             }
             wrote()
-            show(Messages.added(name.components(separatedBy: " · ").first ?? name, to: AccountText.place(vault: vault.name, folder: folder?.name)))
+            show(Messages.added(name.components(separatedBy: " · ").first ?? name, to: AccountText.place(vault: vault.name, folder: placedFolder)))
             return nil
         case .duplicate(let existing):
             let found = (data.entries[vault.id] ?? []).first { $0.id == existing.entryId } ?? data.trash.first { $0.id == existing.entryId }

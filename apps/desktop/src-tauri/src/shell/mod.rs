@@ -1,6 +1,8 @@
 #[cfg(feature = "e2e")]
 pub mod e2e;
 pub mod ipc;
+#[cfg(test)]
+mod ipc_contract;
 pub mod tray;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
