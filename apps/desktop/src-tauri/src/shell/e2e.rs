@@ -44,8 +44,9 @@ pub async fn e2e_report(app: AppHandle, step: String, detail: String) -> Result<
             let mode = std::env::var("ASTRA_E2E_MODE").unwrap_or_default();
             let long = std::env::var("ASTRA_E2E_LONG").as_deref() == Ok("1");
             let quick = QUICK_MODE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let sync = std::env::var("ASTRA_E2E_SYNC_URL").unwrap_or_default();
             return Ok(format!(
-                "{{\"mode\":\"{mode}\",\"long\":{long},\"quick\":\"{quick}\"}}"
+                "{{\"mode\":\"{mode}\",\"long\":{long},\"quick\":\"{quick}\",\"sync\":\"{sync}\"}}"
             ));
         }
         "quickmode" => {

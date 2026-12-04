@@ -186,12 +186,14 @@ struct SyncVault {
 impl Desktop {
     pub fn pairing_start(&self, server: String) -> Outcome<PairingView> {
         validate_server_url(&server).map_err(|_| UiError::SyncAddress)?;
-        let mut active = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
-        if self.vault_path.exists() {
-            return Err(UiError::Exists);
-        }
-        if active.is_some() {
-            return Err(UiError::SyncBusy);
+        {
+            let active = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
+            if self.vault_path.exists() {
+                return Err(UiError::Exists);
+            }
+            if active.is_some() {
+                return Err(UiError::SyncBusy);
+            }
         }
         let offer =
             pairing_offer(server, Arc::new(Transport::new(|| true, || {})?)).map_err(sync_error)?;
@@ -202,6 +204,13 @@ impl Desktop {
         let payload = Zeroizing::new(BASE64URL_NOPAD.encode(&bytes));
         let qr = QrCode::with_error_correction_level(payload.as_bytes(), EcLevel::M)
             .map_err(|_| UiError::SyncAddress)?;
+        let mut active = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
+        if self.vault_path.exists() {
+            return Err(UiError::Exists);
+        }
+        if active.is_some() {
+            return Err(UiError::SyncBusy);
+        }
         let id = self.pairing_ids.fetch_add(1, Ordering::SeqCst);
         let view = PairingView {
             id,
@@ -232,6 +241,9 @@ impl Desktop {
             .filter(|pairing| pairing.id == id)
             .cloned()
             .ok_or(UiError::Locked)?;
+        if pairing.cancelled.load(Ordering::SeqCst) {
+            return Err(UiError::Locked);
+        }
         let offer = pairing.offer.clone();
         let transport = Arc::new(Transport::new(
             move || !pairing.cancelled.load(Ordering::SeqCst),

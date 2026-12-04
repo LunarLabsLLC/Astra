@@ -42,10 +42,10 @@ struct PairingFlow: View {
                 confirmation(scan, code: code)
             } else if let scannedQr {
                 VStack(spacing: Space.s4) {
-                    if let errorText {
-                        InlineError(text: errorText)
+                    if let message = errorText {
+                        InlineError(text: message)
                         Button("Scan again") {
-                            errorText = nil
+                            self.errorText = nil
                             self.scannedQr = nil
                         }
                     } else {

@@ -6,15 +6,20 @@ import json
 import os
 import shutil
 import sqlite3
+import ssl
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SECRET = "JBSWY3DPEHPK3PXP"
+RECEIPT_KEY = bytes.fromhex("e2fe2a39b7326642827d6d82d497622cd6c297fe78270eaa436b01f086b6f3cb")
 BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
@@ -38,6 +43,245 @@ def totp(secret, at):
     return f"{value % 1000000:06d}"
 
 
+def cbor_head(major, value):
+    prefix = major << 5
+    if value < 24:
+        return bytes([prefix | value])
+    if value < 256:
+        return bytes([prefix | 24, value])
+    if value < 65536:
+        return struct.pack(">BH", prefix | 25, value)
+    if value < 4294967296:
+        return struct.pack(">BI", prefix | 26, value)
+    return struct.pack(">BQ", prefix | 27, value)
+
+
+def cbor_encode(value):
+    if isinstance(value, bool):
+        return b"\xf5" if value else b"\xf4"
+    if isinstance(value, int):
+        return cbor_head(0, value)
+    if isinstance(value, bytes):
+        return cbor_head(2, len(value)) + value
+    if isinstance(value, str):
+        raw = value.encode("utf-8")
+        return cbor_head(3, len(raw)) + raw
+    if isinstance(value, list):
+        return cbor_head(4, len(value)) + b"".join(cbor_encode(item) for item in value)
+    if isinstance(value, dict):
+        items = [(cbor_encode(k), cbor_encode(v)) for k, v in value.items()]
+        items.sort(key=lambda pair: (len(pair[0]), pair[0]))
+        return cbor_head(5, len(items)) + b"".join(k + v for k, v in items)
+    raise TypeError(f"unsupported CBOR value: {type(value)}")
+
+
+def cbor_read_uint(data, offset, info):
+    if info < 24:
+        return info, offset
+    if info == 24:
+        return data[offset], offset + 1
+    if info == 25:
+        return struct.unpack(">H", data[offset : offset + 2])[0], offset + 2
+    if info == 26:
+        return struct.unpack(">I", data[offset : offset + 4])[0], offset + 4
+    if info == 27:
+        return struct.unpack(">Q", data[offset : offset + 8])[0], offset + 8
+    raise ValueError("unsupported CBOR integer")
+
+
+def cbor_decode_at(data, offset):
+    initial = data[offset]
+    offset += 1
+    major = initial >> 5
+    info = initial & 0x1F
+    if major == 0:
+        return cbor_read_uint(data, offset, info)
+    if major == 2:
+        length, offset = cbor_read_uint(data, offset, info)
+        return data[offset : offset + length], offset + length
+    if major == 3:
+        length, offset = cbor_read_uint(data, offset, info)
+        return data[offset : offset + length].decode("utf-8"), offset + length
+    if major == 4:
+        length, offset = cbor_read_uint(data, offset, info)
+        items = []
+        for _ in range(length):
+            item, offset = cbor_decode_at(data, offset)
+            items.append(item)
+        return items, offset
+    if major == 5:
+        length, offset = cbor_read_uint(data, offset, info)
+        mapping = {}
+        for _ in range(length):
+            key, offset = cbor_decode_at(data, offset)
+            val, offset = cbor_decode_at(data, offset)
+            mapping[key] = val
+        return mapping, offset
+    if major == 7 and info in (20, 21):
+        return info == 21, offset
+    raise ValueError(f"unsupported CBOR item: {initial}")
+
+
+def cbor_decode(data):
+    value, offset = cbor_decode_at(data, 0)
+    if offset != len(data):
+        raise ValueError("trailing CBOR bytes")
+    return value
+
+
+class MockSyncServer:
+    def __init__(self, directory):
+        self.lock = threading.Lock()
+        self.challenge_ready = False
+        self.offline = False
+        self.challenge_id = None
+        self.challenge_auth = {}
+        self.challenges = {}
+        self.reveals = {}
+        self.info_cbor = cbor_encode(
+            {
+                "v": 1,
+                "limits": {
+                    "max_vaults": 100,
+                    "max_devices": 50,
+                    "max_records": 10000,
+                    "max_request": 2097152,
+                    "max_storage": 52428800,
+                    "max_envelope": 65536,
+                    "max_mailbox_blob": 65536,
+                },
+                "versions": [1],
+                "receipt_key": RECEIPT_KEY,
+                "signup_mode": "open",
+                "pairing_commit_reveal": True,
+            }
+        )
+        self.cert = directory / "mock-sync.crt"
+        key = directory / "mock-sync.key"
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-keyout",
+                str(key),
+                "-out",
+                str(self.cert),
+                "-days",
+                "1",
+                "-nodes",
+                "-subj",
+                "/CN=127.0.0.1",
+                "-addext",
+                "subjectAltName=IP:127.0.0.1",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        mock = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def reply(self, status, body=b"", content_type=None):
+                self.send_response(status)
+                if content_type is not None:
+                    self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if body:
+                    self.wfile.write(body)
+
+            def read_body(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                return self.rfile.read(length) if length > 0 else b""
+
+            def do_GET(self):
+                if self.path == "/astra/v1/info":
+                    return self.reply(200, mock.info_cbor, "application/cbor")
+                if self.path.startswith("/astra/v1/mailboxes/"):
+                    mailbox_id = self.path.removeprefix("/astra/v1/mailboxes/")
+                    auth = self.headers.get("Authorization", "")
+                    if not auth.startswith("Bearer ") or len(auth) <= len("Bearer "):
+                        return self.reply(401)
+                    with mock.lock:
+                        if mock.offline:
+                            return self.reply(503)
+                        if mailbox_id not in mock.challenges and mock.challenge_ready and mock.challenge_id is None:
+                            mock.challenge_id = mailbox_id
+                            mock.challenges[mailbox_id] = bytes([7] * 32)
+                        blob = mock.challenges.get(mailbox_id)
+                        if blob is None:
+                            return self.reply(404)
+                        mock.challenge_auth[mailbox_id] = auth
+                        body = cbor_encode({"v": 1, "blob": blob})
+                    return self.reply(200, body, "application/cbor")
+                if self.path.startswith("/astra/v1/pairing/reveals/"):
+                    reveal_id = self.path.removeprefix("/astra/v1/pairing/reveals/")
+                    with mock.lock:
+                        body = mock.reveals.get(reveal_id)
+                    if body is None:
+                        return self.reply(404)
+                    return self.reply(200, body, "application/cbor")
+                return self.reply(404)
+
+            def do_POST(self):
+                raw = self.read_body()
+                if self.path == "/astra/v1/mailboxes":
+                    try:
+                        decoded = cbor_decode(raw)
+                        mailbox_id = decoded["id"]
+                        blob = decoded["blob"]
+                        if decoded.get("v") != 1 or not isinstance(mailbox_id, bytes) or not isinstance(blob, bytes):
+                            return self.reply(400)
+                    except Exception:
+                        return self.reply(400)
+                    with mock.lock:
+                        mock.challenges[mailbox_id.hex()] = blob
+                    body = cbor_encode({"v": 1, "id": mailbox_id, "expires_at": int(time.time() * 1000) + 600000})
+                    return self.reply(201, body, "application/cbor")
+                if self.path.startswith("/astra/v1/pairing/reveals/"):
+                    reveal_id = self.path.removeprefix("/astra/v1/pairing/reveals/")
+                    auth = self.headers.get("Authorization", "")
+                    if not auth.startswith("Bearer ") or len(auth) <= len("Bearer "):
+                        return self.reply(401)
+                    try:
+                        decoded = cbor_decode(raw)
+                        nonce = decoded.get("nonce") if isinstance(decoded, dict) else None
+                        if decoded.get("v") != 1 or not isinstance(nonce, bytes) or len(nonce) != 32:
+                            return self.reply(400)
+                    except Exception:
+                        return self.reply(400)
+                    with mock.lock:
+                        expected = mock.challenge_auth.get(reveal_id)
+                        if expected is not None and auth != expected:
+                            return self.reply(401)
+                        if reveal_id in mock.reveals:
+                            return self.reply(409)
+                        mock.reveals[reveal_id] = raw
+                    return self.reply(204)
+                return self.reply(404)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certfile=str(self.cert), keyfile=str(key))
+        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        self.url = f"https://127.0.0.1:{self.server.server_address[1]}/astra"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+
 class Run:
     def __init__(self, args):
         self.args = args
@@ -47,6 +291,7 @@ class Run:
         self.processes = []
         self.failures = []
         self.steps = []
+        self.mock = None
         self.mode = "skipped" if args.skipped else "keyring" if args.keyring else "password"
 
     def path(self, name):
@@ -78,6 +323,8 @@ class Run:
 
     def start(self):
         env = self.base_env()
+        self.mock = MockSyncServer(self.root)
+        env["SSL_CERT_FILE"] = str(self.mock.cert)
         self.spawn(["Xvfb", env["DISPLAY"], "-screen", "0", "1280x900x24", "-nolisten", "tcp"], env, stderr=subprocess.DEVNULL)
         time.sleep(1.5)
         config = self.root / "bus.conf"
@@ -199,6 +446,25 @@ class Run:
             (Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.keyring").unlink()
         elif name == "screenlock":
             subprocess.run(["dbus-send", "--session", "--type=signal", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver.ActiveChanged", "boolean:true"], env=self.env, check=True)
+        elif name == "pairing-challenge":
+            with self.mock.lock:
+                self.mock.challenge_ready = True
+        elif name == "pairing-revealed":
+            with self.mock.lock:
+                challenge_id = self.mock.challenge_id
+            context = ssl.create_default_context(cafile=str(self.mock.cert))
+            ok = False
+            if challenge_id:
+                try:
+                    with urllib.request.urlopen(f"{self.mock.url}/v1/pairing/reveals/{challenge_id}", context=context, timeout=5) as response:
+                        decoded = cbor_decode(response.read())
+                        ok = response.status == 200 and decoded.get("v") == 1 and isinstance(decoded.get("nonce"), bytes) and len(decoded["nonce"]) == 32
+                except Exception:
+                    ok = False
+            self.check(ok, "pairing reveal is stored and readable on the mock sync server")
+        elif name == "pairing-offline":
+            with self.mock.lock:
+                self.mock.offline = True
         else:
             return
         self.ack(name)
@@ -210,6 +476,7 @@ class Run:
         env["ASTRA_E2E_DIR"] = str(self.root)
         env["ASTRA_E2E_MODE"] = self.mode
         env["ASTRA_E2E_LONG"] = "1" if self.args.long else "0"
+        env["ASTRA_E2E_SYNC_URL"] = self.mock.url
         log = open(self.out / f"app-{self.mode}-{self.args.theme}.log", "w")
         app = self.spawn([self.args.app], env, stdout=subprocess.PIPE, stderr=log, text=True)
         deadline = time.time() + self.args.timeout
@@ -244,6 +511,8 @@ class Run:
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     process.kill()
+        if self.mock is not None:
+            self.mock.close()
         shutil.rmtree(self.root, ignore_errors=True)
 
 

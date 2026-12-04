@@ -2006,12 +2006,19 @@ async function startPairing(server = DEFAULT_SERVER) {
     Object.assign(current, view);
     showPairing(current);
     while (pairing === current && !current.code) {
-      const code = await invoke("pairing_code", { id: current.id });
-      if (pairing !== current) return;
-      if (code) {
-        current.code = code;
-        showPairing(current);
-        break;
+      try {
+        const code = await invoke("pairing_code", { id: current.id });
+        if (pairing !== current) return;
+        if (code) {
+          current.code = code;
+          showPairing(current);
+          break;
+        }
+        say(document.getElementById("pairing-network"), "");
+      } catch (error) {
+        if (pairing !== current) return;
+        if (error !== "syncOffline") throw error;
+        say(document.getElementById("pairing-network"), "Astra couldn't reach the sync server. Astra will keep checking until the QR code expires.");
       }
       await new Promise((resolve) => setTimeout(resolve, 3000));
     }
@@ -2160,7 +2167,7 @@ function pairingProblem(error, server) {
         : integrity ? "Astra couldn’t verify the pairing data. No vault was installed on this computer."
         : syncErrorText(error, safeHost(server))),
     !integrity && retry, back,
-    error === "syncAddress" && button("Change server", () => changePairingServer(server), "txt"),
+    !integrity && !expired && button("Change server", () => changePairingServer(server), "txt"),
   ), hints([[["Esc"], "Cancel"]]));
   (integrity ? back : retry).focus();
 }

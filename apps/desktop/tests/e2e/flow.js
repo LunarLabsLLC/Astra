@@ -38,11 +38,7 @@
     await shot("welcome");
     await report("wait", "identity");
     (await until(() => button("Pair with another device"), "pairing entry")).click();
-    await until(() => heading("Scan this QR code"), "pairing QR");
-    const qr = document.querySelector("canvas[aria-label^='Pairing QR code']");
-    const verification = document.querySelector(".pairing-code strong");
-    await report(qr && qr.width > 20 && /^\d{3} \d{3}$/.test(verification?.textContent) ? "ok" : "fail", "pairing displays a QR code and six-digit comparison code");
-    button("Change").click();
+    (await until(() => button("Change server") || button("Change"), "pairing server option")).click();
     const server = await until(() => document.getElementById("pairing-server"), "pairing server address");
     type(server, "http://sync.example/astra");
     button("Show QR code").click();
@@ -51,8 +47,21 @@
     await report(server.value === "https://sync.scala.gg/astra" ? "ok" : "fail", "pairing restores the default address");
     type(server, "https://127.0.0.1:1/astra");
     button("Show QR code").click();
-    await until(() => heading("Scan this QR code"), "new pairing QR");
-    button("The codes match").click();
+    await until(() => heading("Astra couldn't finish pairing"), "unreachable pairing start");
+    (await until(() => button("Change server"), "change server after unreachable pairing")).click();
+    const mockServer = await until(() => document.getElementById("pairing-server"), "mock pairing server address");
+    type(mockServer, config.sync);
+    button("Show QR code").click();
+    await until(() => heading("Scan this QR code"), "pairing QR");
+    const qr = document.querySelector("canvas[aria-label^='Pairing QR code']");
+    await report(qr && qr.width > 20 && !document.querySelector(".pairing-code") && !button("The codes match") ? "ok" : "fail", "pairing hides the comparison code before reveal");
+    await report("wait", "pairing-challenge");
+    const verification = await until(() => document.querySelector(".pairing-code strong"), "pairing verification code");
+    const revealedQr = document.querySelector("canvas[aria-label^='Pairing QR code']");
+    await report(revealedQr && revealedQr.width > 20 && /^\d{3} \d{3}$/.test(verification?.textContent) ? "ok" : "fail", "pairing displays a QR code and six-digit comparison code");
+    await report("wait", "pairing-revealed");
+    await report("wait", "pairing-offline");
+    (await until(() => button("The codes match"), "pairing match button")).click();
     await until(() => heading(config.mode === "password" ? "Set a master password" : "Add a master password?"), "pairing protection");
     if (config.mode === "password") {
       type(document.getElementById("create-password"), password);
