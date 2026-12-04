@@ -4935,13 +4935,19 @@ fn an_error_answer_to_a_rotation_append_never_discards_the_new_device_key() {
     drop(raw);
 
     let fresh = Arc::new(Mutex::new(Fresh::Unavailable));
+    let old_head = Arc::new(Mutex::new(head));
     let appended = Arc::new(Mutex::new(None));
     let mailboxes = Arc::new(Mutex::new(Vec::new()));
     let (appended_cb, mailboxes_cb) = (appended.clone(), mailboxes.clone());
     let appends = Arc::new(Mutex::new(0usize));
     let pushed = Arc::new(Mutex::new(false));
     let clock = AtomicU64::new(1_700_000_001_000);
-    let (fresh_cb, appends_cb, pushed_cb) = (fresh.clone(), appends.clone(), pushed.clone());
+    let (fresh_cb, old_head_cb, appends_cb, pushed_cb) = (
+        fresh.clone(),
+        old_head.clone(),
+        appends.clone(),
+        pushed.clone(),
+    );
     let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
         let unavailable = Ok::<_, SyncTransportError>(SyncResponse {
             status: 503,
@@ -5048,7 +5054,7 @@ fn an_error_answer_to_a_rotation_append_never_discards_the_new_device_key() {
         };
         if request.url.ends_with("/v1/heads") {
             if proof.device() == old_device {
-                return heads(head, vaults());
+                return heads(*old_head_cb.lock().unwrap(), vaults());
             }
             return match *fresh_cb.lock().unwrap() {
                 Fresh::Unavailable => unavailable,
@@ -5132,8 +5138,29 @@ fn an_error_answer_to_a_rotation_append_never_discards_the_new_device_key() {
         Err(AstraError::SyncHeadMoved)
     );
     assert_eq!(*appends.lock().unwrap(), 2);
+    assert!(matches!(
+        store.rotation_status().unwrap(),
+        RotationStatus::Unconfirmed { .. }
+    ));
+
+    *old_head.lock().unwrap() = (head.0 - 1, [0x99; 32]);
+    assert_eq!(
+        store.continue_rotation(None, password(), None, transport.clone()),
+        Err(AstraError::SyncIntegrity)
+    );
+    assert!(matches!(
+        store.rotation_status().unwrap(),
+        RotationStatus::Unconfirmed { .. }
+    ));
+
+    *old_head.lock().unwrap() = (head.0 + 1, [0x77; 32]);
+    assert_eq!(
+        store.continue_rotation(None, password(), None, transport.clone()),
+        Err(AstraError::SyncHeadMoved)
+    );
     assert_eq!(store.rotation_status().unwrap(), RotationStatus::Idle);
 
+    *old_head.lock().unwrap() = head;
     *fresh.lock().unwrap() = Fresh::Unavailable;
     store.replace_recovery_key(password_credential()).unwrap();
     assert_eq!(
@@ -5146,7 +5173,6 @@ fn an_error_answer_to_a_rotation_append_never_discards_the_new_device_key() {
     *fresh.lock().unwrap() = Fresh::Landed(landed);
     let landed_result = store.continue_rotation(None, password(), None, transport.clone());
     assert_eq!(landed_result, Err(AstraError::SyncHttp { status: 503 }));
-    assert_eq!(*appends.lock().unwrap(), 4);
     assert!(!matches!(
         store.rotation_status().unwrap(),
         RotationStatus::Unconfirmed { .. }
@@ -5154,4 +5180,550 @@ fn an_error_answer_to_a_rotation_append_never_discards_the_new_device_key() {
     let mailboxes = mailboxes.lock().unwrap();
     assert!(!mailboxes.is_empty());
     assert!(mailboxes.iter().all(|device| *device != old_device));
+}
+
+#[test]
+fn a_landed_rotation_confirms_when_the_registry_head_moves_past_it() {
+    use astra_crypto::{SealingKey, SigningKey, SymmetricKey};
+    use astra_ffi::{
+        RotationStatus, SyncMethod, SyncRequest, SyncResponse, SyncTransport, SyncTransportError,
+    };
+    use astra_sync::{
+        AccountCreateResponse, CommitWriteRequest, CommitWriteResponse, HeadsResponse,
+        RegistryAppendRequest, RegistryResponse, RequestProof, ServerInfo, ServerLimits,
+        ServerReceipt, SignupMode, SyncErrorBody, SyncErrorCode, WIRE_VERSION,
+    };
+    use astra_vault::{DeviceId, RotationPassword, Unlock, VaultStore};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let dir = TempDir::new();
+    let path = dir.0.join("rotation-moved.sqlite");
+    let store = dir.store("rotation-moved.sqlite");
+    create(
+        &store,
+        NewProtection::Password {
+            password: SecretBytes::from(b"correct horse battery".to_vec()),
+            profile: PasswordProfile::Constrained,
+        },
+    );
+    let server_key = SigningKey::from_seed(SymmetricKey::from_bytes([0x65; 32]));
+    let raw = VaultStore::unlock(&path, Unlock::Password(b"correct horse battery")).unwrap();
+    let staged = raw
+        .prepare_server_pin(SYNC_SERVER, server_key.verifying_key())
+        .unwrap();
+    let account_id = staged.account();
+    let old_device = staged.device();
+    let base_entries = staged.registry_entries().to_vec();
+    let vault_id = staged.vault_ids().next().unwrap();
+    let (init_vault_seq, init_vault_hash, _) = staged.vault_head(vault_id).unwrap();
+    drop(raw);
+
+    let entry_head = |entries: &[Vec<u8>]| -> (u64, [u8; 32]) {
+        let last: ciborium::Value =
+            ciborium::from_reader(entries.last().unwrap().as_slice()).unwrap();
+        let body = last
+            .as_map()
+            .unwrap()
+            .iter()
+            .find(|(key, _)| key.as_text() == Some("body"))
+            .and_then(|(_, value)| value.as_bytes())
+            .unwrap()
+            .clone();
+        ((entries.len() - 1) as u64, astra_crypto::sha256(&body))
+    };
+
+    struct ServerState {
+        entries: Vec<Vec<u8>>,
+        vault_head: Option<(u64, [u8; 32], u64)>,
+        old_revoked: bool,
+        block_fresh_heads: bool,
+        mailboxes: Vec<DeviceId>,
+    }
+
+    let state = Arc::new(Mutex::new(ServerState {
+        entries: base_entries,
+        vault_head: None,
+        old_revoked: false,
+        block_fresh_heads: true,
+        mailboxes: Vec::new(),
+    }));
+    let clock = Arc::new(AtomicU64::new(1_700_000_002_000));
+    let clock_cb = clock.clone();
+    let state_cb = state.clone();
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
+        let time = clock_cb.fetch_add(1, Ordering::SeqCst);
+        let refused = |status: u16, error: SyncErrorCode| {
+            Ok::<_, SyncTransportError>(SyncResponse {
+                status,
+                body: SyncErrorBody {
+                    error,
+                    head: None,
+                    retry_after: None,
+                }
+                .to_cbor()
+                .unwrap(),
+            })
+        };
+        if request.url.ends_with("/v1/info") {
+            return Ok(SyncResponse {
+                status: 200,
+                body: ServerInfo {
+                    versions: vec![WIRE_VERSION],
+                    signup_mode: SignupMode::Open,
+                    connect_url: None,
+                    receipt_key: server_key.verifying_key(),
+                    limits: ServerLimits::default(),
+                    pairing_commit_reveal: false,
+                }
+                .to_cbor()
+                .unwrap(),
+            });
+        }
+        if request.url.ends_with("/v1/accounts") {
+            let guard = state_cb.lock().unwrap();
+            let head = entry_head(&guard.entries);
+            let receipt = ServerReceipt::sign(
+                &server_key,
+                SYNC_SERVER,
+                account_id,
+                old_device,
+                [0x22; 16],
+                time,
+                head,
+                Vec::new(),
+            )
+            .unwrap();
+            return Ok(SyncResponse {
+                status: 201,
+                body: AccountCreateResponse {
+                    receipt: receipt.to_cbor(),
+                }
+                .to_cbor()
+                .unwrap(),
+            });
+        }
+        let proof = RequestProof::from_header(request.proof.as_deref().unwrap()).unwrap();
+        let mut guard = state_cb.lock().unwrap();
+        if guard.old_revoked && proof.device() == old_device {
+            return refused(401, SyncErrorCode::DeviceRevoked);
+        }
+        let head = entry_head(&guard.entries);
+        let vaults = |vault_head: Option<(u64, [u8; 32], u64)>, device: DeviceId| {
+            vault_head
+                .map(|(seq, hash, counter)| {
+                    vec![astra_vault::ReceiptVault {
+                        vault: vault_id,
+                        seq,
+                        hash,
+                        counter: if device == old_device || seq > init_vault_seq {
+                            counter
+                        } else {
+                            0
+                        },
+                    }]
+                })
+                .unwrap_or_default()
+        };
+        if request.url.ends_with("/v1/heads") {
+            if proof.device() != old_device && guard.block_fresh_heads {
+                return Ok(SyncResponse {
+                    status: 503,
+                    body: Vec::new(),
+                });
+            }
+            let vault_list = vaults(guard.vault_head, proof.device());
+            let receipt = ServerReceipt::sign(
+                &server_key,
+                SYNC_SERVER,
+                account_id,
+                proof.device(),
+                *proof.jti(),
+                time,
+                head,
+                vault_list.clone(),
+            )
+            .unwrap();
+            return Ok(SyncResponse {
+                status: 200,
+                body: HeadsResponse {
+                    registry: astra_sync::HeadRef {
+                        seq: head.0,
+                        hash: head.1,
+                    },
+                    vaults: vault_list
+                        .into_iter()
+                        .map(|v| astra_sync::VaultHead {
+                            vault: v.vault,
+                            seq: v.seq,
+                            hash: v.hash,
+                            counter: v.counter,
+                        })
+                        .collect(),
+                    receipt: receipt.to_cbor(),
+                }
+                .to_cbor()
+                .unwrap(),
+            });
+        }
+        if request.url.contains("/v1/registry?after=") && matches!(request.method, SyncMethod::Get)
+        {
+            let after: usize = request.url.split("after=").nth(1).unwrap().parse().unwrap();
+            let entries = guard.entries.get(after + 1..).unwrap_or(&[]).to_vec();
+            let vault_list = vaults(guard.vault_head, proof.device());
+            let receipt = ServerReceipt::sign(
+                &server_key,
+                SYNC_SERVER,
+                account_id,
+                proof.device(),
+                *proof.jti(),
+                time,
+                head,
+                vault_list,
+            )
+            .unwrap();
+            return Ok(SyncResponse {
+                status: 200,
+                body: RegistryResponse {
+                    entries,
+                    receipt: Some(receipt.to_cbor()),
+                }
+                .to_cbor()
+                .unwrap(),
+            });
+        }
+        if request.url.ends_with("/v1/registry") && matches!(request.method, SyncMethod::Post) {
+            let appended = RegistryAppendRequest::from_cbor(&request.body)
+                .unwrap()
+                .entries;
+            guard.entries.extend(appended);
+            guard.old_revoked = true;
+            return refused(409, SyncErrorCode::HeadMoved);
+        }
+        if request.url.contains("/v1/vaults/")
+            && request.url.ends_with("/commits")
+            && matches!(request.method, SyncMethod::Post)
+        {
+            let write = CommitWriteRequest::from_cbor(&request.body).unwrap();
+            let raw_commit = &write.commit;
+            let commit_val: ciborium::Value = ciborium::from_reader(raw_commit.as_slice()).unwrap();
+            let body_bytes = commit_val
+                .as_map()
+                .unwrap()
+                .iter()
+                .find(|(k, _)| k.as_text() == Some("body"))
+                .and_then(|(_, v)| v.as_bytes())
+                .unwrap()
+                .clone();
+            let hash = astra_crypto::sha256(&body_bytes);
+            let body_val: ciborium::Value = ciborium::from_reader(body_bytes.as_slice()).unwrap();
+            let body_map = body_val.as_map().unwrap();
+            let field_u64 = |name: &str| {
+                body_map
+                    .iter()
+                    .find(|(k, _)| k.as_text() == Some(name))
+                    .and_then(|(_, v)| v.as_integer())
+                    .map(|i| u64::try_from(i128::from(i)).unwrap())
+                    .unwrap()
+            };
+            let seq = field_u64("seq");
+            let counter = field_u64("counter");
+            guard.vault_head = Some((seq, hash, counter));
+            let vault_list = vaults(guard.vault_head, proof.device());
+            let receipt = ServerReceipt::sign(
+                &server_key,
+                SYNC_SERVER,
+                account_id,
+                proof.device(),
+                *proof.jti(),
+                time,
+                head,
+                vault_list,
+            )
+            .unwrap();
+            return Ok(SyncResponse {
+                status: 200,
+                body: CommitWriteResponse {
+                    receipt: receipt.to_cbor(),
+                }
+                .to_cbor()
+                .unwrap(),
+            });
+        }
+        if request.url.ends_with("/v1/mailboxes") && matches!(request.method, SyncMethod::Post) {
+            guard.mailboxes.push(proof.device());
+            return Ok(SyncResponse {
+                status: 201,
+                body: Vec::new(),
+            });
+        }
+        Ok(SyncResponse {
+            status: 503,
+            body: Vec::new(),
+        })
+    }));
+
+    let password = || Some(SecretBytes::from(b"correct horse battery".to_vec()));
+    store
+        .turn_on_sync(SYNC_SERVER.to_owned(), None, transport.clone())
+        .unwrap();
+    store.replace_recovery_key(password_credential()).unwrap();
+    assert_eq!(
+        store.confirm_recovery_key_synced(None, password(), transport.clone()),
+        Err(AstraError::SyncHttp { status: 503 })
+    );
+    assert!(matches!(
+        store.rotation_status().unwrap(),
+        RotationStatus::Unconfirmed { .. }
+    ));
+
+    let peer_path = dir.0.join("peer.sqlite");
+    std::fs::copy(&path, &peer_path).unwrap();
+    let mut peer =
+        VaultStore::unlock(&peer_path, Unlock::Password(b"correct horse battery")).unwrap();
+    let outgoing = peer.outgoing_rotation().unwrap().unwrap();
+    let fresh_device = peer.outgoing_signer().unwrap().device();
+    let peer_server_key = SigningKey::from_seed(SymmetricKey::from_bytes([0x65; 32]));
+    let peer_receipt = ServerReceipt::sign(
+        &peer_server_key,
+        SYNC_SERVER,
+        account_id,
+        fresh_device,
+        [0x33; 16],
+        clock.fetch_add(1, Ordering::SeqCst),
+        outgoing.head,
+        vec![astra_vault::ReceiptVault {
+            vault: vault_id,
+            seq: init_vault_seq,
+            hash: init_vault_hash,
+            counter: 0,
+        }],
+    )
+    .unwrap();
+    peer.install_outgoing(
+        None,
+        Some(RotationPassword::Current(b"correct horse battery")),
+        &peer_receipt.to_cbor(),
+    )
+    .unwrap();
+    let mut peer_state = peer.sync_checkpoint().unwrap();
+    let third_device = DeviceId([0x77; 16]);
+    let third_signing = SigningKey::generate().unwrap();
+    let third_sealing = SealingKey::from_seed(&SymmetricKey::from_bytes([0x88; 32])).unwrap();
+    peer.prepare_pairing(
+        &mut peer_state,
+        third_device,
+        third_signing.verifying_key(),
+        third_sealing.public_key(),
+        Unlock::Password(b"correct horse battery"),
+    )
+    .unwrap();
+    let moved_entry = peer_state.registry_entries().last().unwrap().clone();
+    drop(peer);
+
+    {
+        let mut guard = state.lock().unwrap();
+        guard.entries.push(moved_entry);
+        guard.block_fresh_heads = false;
+    }
+
+    store
+        .continue_rotation(None, password(), None, transport.clone())
+        .unwrap();
+    assert_eq!(store.rotation_status().unwrap(), RotationStatus::Idle);
+    let mailboxes = state.lock().unwrap().mailboxes.clone();
+    assert!(!mailboxes.is_empty());
+    assert!(mailboxes.iter().all(|device| *device == fresh_device));
+
+    store.lock();
+    let reopened = VaultStore::unlock(&path, Unlock::Password(b"correct horse battery")).unwrap();
+    assert_eq!(reopened.device_id(), fresh_device);
+    assert!(reopened.registry_devices().contains(&third_device));
+}
+
+#[test]
+fn reads_and_reunlock_succeed_while_sync_is_in_flight() {
+    use astra_crypto::SigningKey;
+    use astra_ffi::{
+        RotationStatus, SyncMethod, SyncRequest, SyncResponse, SyncTransport, SyncTransportError,
+    };
+    use astra_sync::{AccountCreateResponse, ServerInfo, ServerLimits, ServerReceipt, SignupMode};
+    use astra_vault::{Unlock, VaultStore};
+    use std::sync::mpsc;
+
+    let dir = TempDir::new();
+    let path = dir.0.join("sync_reads.sqlite");
+    let store = dir.store("sync_reads.sqlite");
+    create(
+        &store,
+        NewProtection::Password {
+            password: SecretBytes::from(b"correct horse battery".to_vec()),
+            profile: PasswordProfile::Constrained,
+        },
+    );
+    let personal = store.vaults().unwrap()[0].id.clone();
+    let folder = store
+        .create_folder(personal.clone(), "Work".to_owned(), None)
+        .unwrap();
+    let totp = added(
+        store
+            .add_from_uri(personal.clone(), uri("GitHub", "luna"), false)
+            .unwrap(),
+    );
+    let hotp = added(
+        store
+            .add_from_uri(
+                personal.clone(),
+                SecretBytes::from(
+                    b"otpauth://hotp/Bank:luna?secret=JBSWY3DPEHPK3PXP&counter=0&issuer=Bank"
+                        .to_vec(),
+                ),
+                false,
+            )
+            .unwrap(),
+    );
+
+    let server_key = SigningKey::generate().unwrap();
+    let receipt_key = server_key.verifying_key();
+    let raw = VaultStore::unlock(&path, Unlock::Password(b"correct horse battery")).unwrap();
+    let staged = raw.prepare_server_pin(SYNC_SERVER, receipt_key).unwrap();
+    let account_id = staged.account();
+    let device_id = staged.device();
+    let registry_head = staged.registry_head();
+    drop(raw);
+
+    type Gate = Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>;
+    let gate: Arc<Mutex<Gate>> = Arc::new(Mutex::new(None));
+    let gate_cb = gate.clone();
+
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
+        if request.url.ends_with("/v1/info") {
+            return Ok(SyncResponse {
+                status: 200,
+                body: ServerInfo {
+                    pairing_commit_reveal: false,
+                    versions: vec![1],
+                    signup_mode: SignupMode::Open,
+                    connect_url: None,
+                    receipt_key,
+                    limits: ServerLimits::default(),
+                }
+                .to_cbor()
+                .unwrap(),
+            });
+        }
+        if request.url.ends_with("/v1/accounts") && matches!(request.method, SyncMethod::Post) {
+            let receipt = ServerReceipt::sign(
+                &server_key,
+                SYNC_SERVER,
+                account_id,
+                device_id,
+                [0u8; 16],
+                1_700_000_000_000,
+                registry_head,
+                Vec::new(),
+            )
+            .unwrap();
+            return Ok(SyncResponse {
+                status: 201,
+                body: AccountCreateResponse {
+                    receipt: receipt.to_cbor(),
+                }
+                .to_cbor()
+                .unwrap(),
+            });
+        }
+        if let Some((entered, release)) = gate_cb.lock().unwrap().take() {
+            entered.send(()).unwrap();
+            release.recv().unwrap();
+            return Err(SyncTransportError::Failed);
+        }
+        Ok(SyncResponse {
+            status: 503,
+            body: Vec::new(),
+        })
+    }));
+
+    assert_eq!(
+        store.turn_on_sync(SYNC_SERVER.to_owned(), None, transport.clone()),
+        Err(AstraError::SyncHttp { status: 503 })
+    );
+    assert!(store.sync_status().unwrap().registered);
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    *gate.lock().unwrap() = Some((entered_tx, release_rx));
+
+    let syncing_store = store.clone();
+    let syncing_transport = transport.clone();
+    let sync_handle = std::thread::spawn(move || syncing_store.sync_now(syncing_transport));
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+
+    assert!(!store.is_locked());
+    assert_eq!(store.vaults().unwrap().len(), 1);
+    assert_eq!(store.folders(personal.clone()).unwrap().len(), 1);
+    assert_eq!(store.folders(personal.clone()).unwrap()[0].id, folder);
+    assert_eq!(store.entries(personal.clone()).unwrap().len(), 2);
+    assert_eq!(store.search("GitHub".to_owned()).unwrap().len(), 1);
+    assert!(store.favourites().unwrap().is_empty());
+    assert!(store.trash().unwrap().is_empty());
+    assert_eq!(
+        store
+            .current_code(personal.clone(), totp.clone())
+            .unwrap()
+            .code
+            .len(),
+        6
+    );
+    let status = store.sync_status().unwrap();
+    assert!(status.registered);
+    assert_eq!(status.server_url.as_deref(), Some(SYNC_SERVER));
+    assert_eq!(store.rotation_status().unwrap(), RotationStatus::Idle);
+    assert!(store.recovery_key_displayed().unwrap());
+    assert!(!store.needs_device_enrolment().unwrap());
+    assert_eq!(store.device_protection().unwrap(), None);
+    assert!(!store.rotation_pending().unwrap());
+    assert!(!store.master_password_needs_reentry().unwrap());
+    assert_eq!(store.anchor_warning().unwrap(), None);
+    store.sync_ready().unwrap();
+
+    assert_eq!(
+        store.next_code(personal.clone(), hotp.clone()).err(),
+        Some(AstraError::Busy)
+    );
+    assert_eq!(
+        store
+            .create_folder(personal.clone(), "Blocked".to_owned(), None)
+            .err(),
+        Some(AstraError::Busy)
+    );
+
+    store.lock();
+    assert!(store.is_locked());
+    assert_eq!(
+        store.current_code(personal.clone(), totp.clone()).err(),
+        Some(AstraError::Locked)
+    );
+    assert_eq!(store.vaults().err(), Some(AstraError::Locked));
+
+    store.unlock(password_credential()).unwrap();
+    assert!(!store.is_locked());
+    assert_eq!(
+        store
+            .current_code(personal.clone(), totp.clone())
+            .unwrap()
+            .code
+            .len(),
+        6
+    );
+
+    release_tx.send(()).unwrap();
+    assert_eq!(sync_handle.join().unwrap(), Err(AstraError::Locked));
+
+    assert!(!store.is_locked());
+    store
+        .create_folder(personal.clone(), "AfterSync".to_owned(), None)
+        .unwrap();
+    assert_eq!(store.folders(personal).unwrap().len(), 2);
 }

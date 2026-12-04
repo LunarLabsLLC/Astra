@@ -21,7 +21,7 @@ use super::*;
 
 pub(super) mod cloud;
 
-struct Transport<'a> {
+pub(super) struct Transport<'a> {
     client: reqwest::blocking::Client,
     valid: Box<dyn Fn() -> bool + Send + Sync + 'a>,
     received: Box<dyn Fn() + Send + Sync + 'a>,
@@ -144,7 +144,7 @@ pub struct PairingView {
     expires_ms: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncView {
     server: Option<String>,
@@ -158,7 +158,7 @@ pub struct SyncView {
     keys_updated: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 enum RotationView {
     Idle,
@@ -176,7 +176,7 @@ pub struct DeviceView {
     platform: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SyncVault {
     name: String,
@@ -476,47 +476,61 @@ impl Desktop {
     }
 
     pub fn sync_status(&self) -> Outcome<SyncView> {
-        self.with(|session| {
-            let state = match session.store.sync_checkpoint() {
-                Ok(state) => state,
-                Err(
-                    error @ (VaultError::RotationRequired | VaultError::RecoveryKeyUnconfirmed),
-                ) => {
-                    return Ok(SyncView {
-                        server: None,
-                        registered: false,
-                        ready: false,
-                        blocked: Some(if error == VaultError::RecoveryKeyUnconfirmed {
-                            UiError::SyncRecovery
-                        } else {
-                            UiError::SyncNotReady
-                        }),
-                        stopped: self.sync_stopped.load(Ordering::SeqCst),
-                        vaults: Vec::new(),
-                        rotation: RotationView::Idle,
-                        revoked: false,
-                        keys_updated: false,
-                    });
+        let guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(session) = guard.open.as_ref() {
+            self.sync_view(&session.store)
+        } else if let Some(snapshot) = guard.snapshot.as_ref() {
+            snapshot.sync_view.clone().map(|mut view| {
+                view.stopped = self.sync_stopped.load(Ordering::SeqCst);
+                if view.ready {
+                    view.revoked = self.revoked.load(Ordering::SeqCst);
+                    view.keys_updated = self.keys_updated.load(Ordering::SeqCst);
                 }
-                Err(error) => return Err(error.into()),
-            };
-            Ok(SyncView {
-                server: state.server_pin().map(|(server, _)| server.to_owned()),
-                registered: state.registry_receipt().is_some(),
-                ready: true,
-                blocked: None,
-                stopped: self.sync_stopped.load(Ordering::SeqCst),
-                vaults: state
-                    .vault_ids()
-                    .map(|vault| SyncVault {
-                        name: vault_name(&session.store, vault),
-                        last_synced_ms: state.receipt(vault).map(|receipt| receipt.time),
-                    })
-                    .collect(),
-                rotation: rotation(&session.store)?,
-                revoked: self.revoked.load(Ordering::SeqCst),
-                keys_updated: self.keys_updated.load(Ordering::SeqCst),
+                view
             })
+        } else {
+            Err(UiError::Locked)
+        }
+    }
+
+    fn sync_view(&self, store: &VaultStore) -> Outcome<SyncView> {
+        let state = match store.sync_checkpoint() {
+            Ok(state) => state,
+            Err(error @ (VaultError::RotationRequired | VaultError::RecoveryKeyUnconfirmed)) => {
+                return Ok(SyncView {
+                    server: None,
+                    registered: false,
+                    ready: false,
+                    blocked: Some(if error == VaultError::RecoveryKeyUnconfirmed {
+                        UiError::SyncRecovery
+                    } else {
+                        UiError::SyncNotReady
+                    }),
+                    stopped: self.sync_stopped.load(Ordering::SeqCst),
+                    vaults: Vec::new(),
+                    rotation: RotationView::Idle,
+                    revoked: false,
+                    keys_updated: false,
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
+        Ok(SyncView {
+            server: state.server_pin().map(|(server, _)| server.to_owned()),
+            registered: state.registry_receipt().is_some(),
+            ready: true,
+            blocked: None,
+            stopped: self.sync_stopped.load(Ordering::SeqCst),
+            vaults: state
+                .vault_ids()
+                .map(|vault| SyncVault {
+                    name: vault_name(store, vault),
+                    last_synced_ms: state.receipt(vault).map(|receipt| receipt.time),
+                })
+                .collect(),
+            rotation: rotation(store)?,
+            revoked: self.revoked.load(Ordering::SeqCst),
+            keys_updated: self.keys_updated.load(Ordering::SeqCst),
         })
     }
 
@@ -650,30 +664,75 @@ impl Desktop {
         revoked.ok_or(UiError::SyncNotReady)
     }
 
-    fn online<T>(
+    pub(super) fn online<T>(
         &self,
         start: impl FnOnce(&mut Session) -> Outcome<bool>,
         work: impl FnOnce(&mut VaultStore, &Transport<'_>) -> Outcome<T>,
     ) -> Outcome<Option<T>> {
         let (mut session, epoch) = {
             let mut guard = self.session();
-            let session = guard.as_mut().ok_or(UiError::Locked)?;
+            let session = guard.open.as_mut().ok_or(UiError::Locked)?;
             if !start(session)? {
                 return Ok(None);
             }
             if self.sync_stopped.load(Ordering::SeqCst) {
                 return Err(UiError::SyncIntegrity);
             }
+            let snapshot = SyncSnapshot {
+                store: session.store.snapshot()?,
+                protection: session.protection,
+                shown: session.shown.clone(),
+                sync_view: self.sync_view(&session.store),
+            };
             let epoch = self.locks.load(Ordering::SeqCst);
-            self.sync_epoch.store(epoch, Ordering::SeqCst);
+            guard.snapshot = Some(snapshot);
+            guard.syncing_epoch = Some(epoch);
             self.syncing.store(true, Ordering::SeqCst);
-            (guard.take().ok_or(UiError::Locked)?, epoch)
+            (guard.open.take().ok_or(UiError::Locked)?, epoch)
+        };
+        struct Cleanup<'a> {
+            desktop: &'a Desktop,
+            epoch: u64,
+            armed: bool,
+        }
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                let mut guard = self
+                    .desktop
+                    .session
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if guard.syncing_epoch == Some(self.epoch) {
+                    guard.snapshot = None;
+                    guard.syncing_epoch = None;
+                    self.desktop.syncing.store(false, Ordering::SeqCst);
+                    self.desktop.sync_done.notify_all();
+                }
+            }
+        }
+        let mut cleanup = Cleanup {
+            desktop: self,
+            epoch,
+            armed: true,
         };
         let valid = || self.locks.load(Ordering::SeqCst) == epoch;
         let result = Transport::new(valid, || {})
             .and_then(|transport| work(&mut session.store, &transport))
             .map(Some);
+        cleanup.armed = false;
         let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        if !valid() {
+            if guard.syncing_epoch == Some(epoch) {
+                guard.snapshot = None;
+                guard.syncing_epoch = None;
+                self.syncing.store(false, Ordering::SeqCst);
+                self.sync_done.notify_all();
+            }
+            return Err(UiError::Locked);
+        }
         if matches!(result, Err(UiError::SyncIntegrity)) {
             self.sync_stopped.store(true, Ordering::SeqCst);
         }
@@ -682,9 +741,11 @@ impl Desktop {
             Ok(Some(_)) => self.revoked.store(false, Ordering::SeqCst),
             _ => {}
         }
-        if valid() && !matches!(result, Err(UiError::Stale)) {
-            *guard = Some(session);
+        if !matches!(result, Err(UiError::Stale)) {
+            guard.open = Some(session);
         }
+        guard.snapshot = None;
+        guard.syncing_epoch = None;
         self.syncing.store(false, Ordering::SeqCst);
         self.sync_done.notify_all();
         result

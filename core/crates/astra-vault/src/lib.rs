@@ -37,8 +37,8 @@ pub use store::{
     AddOutcome, AnchorStamp, AnchorWarning, Delivery, DeviceLabel, EpochKeys, Existing,
     FreshnessAnchor, MAX_DEVICE_LABEL_LEN, MAX_DEVICE_NAME_LEN, MAX_DEVICE_PLATFORM_LEN,
     OutgoingRotation, OutgoingSigner, Protection, Rotation, RotationPassword, RotationRecovery,
-    SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState, Unlock, UnlockMethods,
-    VaultStore, device_label_epoch,
+    StoreSnapshot, SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState, Unlock,
+    UnlockMethods, VaultRead, VaultStore, device_label_epoch,
 };
 
 #[cfg(feature = "fuzzing")]

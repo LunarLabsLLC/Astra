@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use astra_vault::{ID_LEN, SyncScope, SyncSigner, SyncState, VaultId, VaultStore};
+use percent_encoding::utf8_percent_encode;
 
 use crate::{
     AccountCreateRequest, AccountCreateResponse, AccountLinkOutcome, AccountLinkRequest,
@@ -8,7 +9,8 @@ use crate::{
     CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, JTI_LEN,
     MAX_COMMIT_REQUEST_LEN, MAX_RECORDS_PER_VAULT, RegistryResponse, RequestProof, ServerReceipt,
     SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, UploadChunkRequest,
-    UploadCreateResponse, WireRecord, WireRecordState, counter_drift, validate_server_url,
+    UploadCreateResponse, WireRecord, WireRecordState, counter_drift, pairing_session::QUERY_VALUE,
+    validate_server_url,
 };
 
 const UPLOAD_CHUNK_BUDGET: usize = MAX_COMMIT_REQUEST_LEN - 4096;
@@ -47,6 +49,7 @@ pub(crate) enum Operation {
     RotationAppend,
     RotationMailbox,
     RotationHeads,
+    RotationRegistry(u64),
     ReadRotationMailbox,
     ReadRecoveryMailbox,
 }
@@ -132,9 +135,12 @@ impl Client {
         let state = store.sync_checkpoint()?;
         let (server, _) = state.server_pin().ok_or(SyncError::InvalidField)?;
         validate_server_url(server)?;
+        let needs_pull = state
+            .registry_receipt()
+            .is_some_and(|receipt| receipt.registry != state.registry_head());
         Ok(Self {
             state,
-            needs_pull: false,
+            needs_pull,
             moving_heads: None,
         })
     }
@@ -514,6 +520,9 @@ impl Client {
         let receipt = HeadsResponse::from_cbor(bytes)?.parsed_receipt()?;
         self.verify_receipt(request, &receipt)?;
         check_pin(self.state.registry_head(), receipt.registry)?;
+        if let Some(previous) = self.state.registry_receipt() {
+            check_pin(previous.registry, receipt.registry)?;
+        }
         for previous in self.moving_heads.iter().flatten() {
             check_receipt_progress(previous, &receipt)?;
         }
@@ -644,6 +653,9 @@ impl Client {
     ) -> Result<(), SyncError> {
         self.verify_receipt(request, receipt)?;
         check_pin(self.state.registry_head(), receipt.registry)?;
+        if let Some(previous) = self.state.registry_receipt() {
+            check_pin(previous.registry, receipt.registry)?;
+        }
         if self
             .state
             .registry_receipt()
@@ -722,6 +734,12 @@ impl Pull<'_> {
         candidate.receive_registry(&response.entries[..count])?;
         let head = candidate.registry_head();
         check_pin(head, self.receipt.registry)?;
+        if let Some(previous) = self.client.state.registry_receipt()
+            && head.0 >= previous.registry.0
+            && candidate.registry_entry_hash(previous.registry.0) != Some(previous.registry.1)
+        {
+            return Err(SyncError::Fork);
+        }
         for previous in self.client.moving_heads.iter().flatten() {
             if head.0 >= previous.registry.0
                 && candidate.registry_entry_hash(previous.registry.0) != Some(previous.registry.1)
@@ -777,7 +795,8 @@ impl Pull<'_> {
             Some(paged) => {
                 let mut path = format!("/vaults/{}/snapshot", vault_path(vault));
                 if let Some(page) = &paged.next_page {
-                    path.push_str(&format!("?page={page}"));
+                    path.push_str("?page=");
+                    path.push_str(&utf8_percent_encode(page, QUERY_VALUE).to_string());
                 }
                 (
                     Operation::ReadSnapshot(vault, paged.snapshot.is_none()),
@@ -1172,7 +1191,10 @@ fn check_vault_set(state: &SyncState, receipt: &ServerReceipt) -> Result<(), Syn
     Ok(())
 }
 
-fn check_pin(pin: (u64, crate::Hash), head: (u64, crate::Hash)) -> Result<(), SyncError> {
+pub(crate) fn check_pin(
+    pin: (u64, crate::Hash),
+    head: (u64, crate::Hash),
+) -> Result<(), SyncError> {
     if head.0 < pin.0 {
         return Err(SyncError::Vault(astra_vault::VaultError::Rollback));
     }

@@ -12,6 +12,7 @@ use super::rotation::{EpochPlan, Plan, Rotation, RotationPassword, RotationRecov
 use super::{
     Change, OUTGOING_EPOCH_SLOT, PASSWORD_SLOT, PENDING_EPOCH_SLOT, PENDING_REVOKE_SLOT,
     RECOVERY_SLOT, ROTATION_BLOBS_SLOT, Unlock, VaultStore, check_account_keys, db,
+    pinned_counters,
 };
 use crate::cbor::{decode_canonical, encode};
 use crate::registry::{EntryKind, Hash};
@@ -199,6 +200,16 @@ impl VaultStore {
         password: Option<RotationPassword<'_>>,
         receipt: &[u8],
     ) -> Result<(), VaultError> {
+        self.install_outgoing_at(device_key, password, receipt, &[])
+    }
+
+    pub fn install_outgoing_at(
+        &mut self,
+        device_key: Option<&dyn DeviceWrappingKey>,
+        password: Option<RotationPassword<'_>>,
+        receipt: &[u8],
+        tail: &[Vec<u8>],
+    ) -> Result<(), VaultError> {
         let bytes = db::slot(&self.connection, OUTGOING_EPOCH_SLOT)?.ok_or(VaultError::NotFound)?;
         let wire: WireOutgoing = decode_canonical(&bytes, MAX_OUTGOING_LEN)?;
         if wire.v != FORMAT_VERSION
@@ -229,6 +240,17 @@ impl VaultStore {
         {
             return Err(VaultError::Tampered);
         }
+        let mut full_registry = registry.clone();
+        if !tail.is_empty() {
+            let received = tail
+                .iter()
+                .map(|bytes| RegistryEntry::from_cbor(bytes))
+                .collect::<Result<Vec<_>, _>>()?;
+            full_registry.receive(&received, &pinned_counters(&self.vaults))?;
+            if full_registry.active(fresh.device) != Some(fresh.signer.verifying_key()) {
+                return Err(VaultError::Tampered);
+            }
+        }
         let keyring = Keyring::open(
             &next,
             registry.account(),
@@ -239,7 +261,12 @@ impl VaultStore {
         check_account_keys(&registry, &keyring)?;
         let checkpoint = self
             .read_sync_checkpoint(self.sync_snapshot()?)?
-            .adopt_registry_receipt(receipt, registry.head(), [self.device, fresh.device])?;
+            .adopt_registry_receipt(
+                receipt,
+                registry.head(),
+                &full_registry,
+                [self.device, fresh.device],
+            )?;
         let password_reentry = seals.password_missing()
             && (self.account.password_reentry
                 || db::slot(&self.connection, PASSWORD_SLOT)?.is_some());
@@ -284,7 +311,9 @@ impl VaultStore {
         }
         let local = self.sync_snapshot()?;
         let synced = self.read_sync_checkpoint(local.clone())?;
-        if synced.registry_receipt().is_none()
+        if synced
+            .registry_receipt()
+            .is_none_or(|receipt| receipt.registry != synced.registry_head())
             || synced.registry_head() != local.registry_head()
             || local
                 .vault_ids()

@@ -35,6 +35,8 @@ struct EpochInstall<'a> {
 struct Checkpoint {
     registry: ByteBuf,
     vaults: Vec<CheckpointVault>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    registry_head: Option<(u64, ByteArray<32>)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -256,7 +258,9 @@ impl VaultStore {
         if local.registry_head() != state.registry_head()
             || local.account() != state.account()
             || local.device() != state.device()
-            || state.registry_receipt().is_none()
+            || state
+                .registry_receipt()
+                .is_none_or(|receipt| receipt.registry != state.registry_head())
             || state.server_pin().is_none()
         {
             return Err(VaultError::Stale);
@@ -955,6 +959,7 @@ impl SyncState {
         &mut self,
         receipt: &[u8],
         head: (u64, Hash),
+        full_registry: &Registry,
         devices: [DeviceId; 2],
     ) -> Result<Vec<u8>, VaultError> {
         let receipt = Receipt::from_cbor(receipt)?;
@@ -963,7 +968,7 @@ impl SyncState {
         if !devices.contains(&receipt.device) {
             return Err(VaultError::UnknownSigner);
         }
-        if receipt.registry != head {
+        if receipt.registry != full_registry.head() {
             return Err(VaultError::Stale);
         }
         let latest = self
@@ -975,11 +980,47 @@ impl SyncState {
         if latest.is_some_and(|time| receipt.time < time) {
             return Err(VaultError::Rollback);
         }
-        for vault in &receipt.vaults {
-            self.check_receipt_head(vault.vault, &receipt)?;
+        let moved = receipt.registry != head;
+        if moved {
+            if receipt.registry.0 <= head.0 {
+                return Err(VaultError::Stale);
+            }
+            for vault in &receipt.vaults {
+                if !full_registry.vaults().contains_key(&vault.vault) {
+                    return Err(VaultError::NotFound);
+                }
+                if let Some(local) = self.vaults.get(&vault.vault) {
+                    let local_head = &local.head;
+                    let counter = local_head
+                        .header()
+                        .counters
+                        .get(&receipt.device)
+                        .copied()
+                        .unwrap_or(0);
+                    if vault.seq < local_head.header().seq
+                        || (vault.seq == local_head.header().seq && vault.hash != local_head.hash())
+                        || counter_drift(counter, vault.counter).is_some()
+                    {
+                        return Err(VaultError::Rollback);
+                    }
+                } else if counter_drift(0, vault.counter).is_some() {
+                    return Err(VaultError::Rollback);
+                }
+            }
+            for id in self.vaults.keys() {
+                if full_registry.vaults().contains_key(id)
+                    && !receipt.vaults.iter().any(|head| head.vault == *id)
+                {
+                    return Err(VaultError::Rollback);
+                }
+            }
+        } else {
+            for vault in &receipt.vaults {
+                self.check_receipt_head(vault.vault, &receipt)?;
+            }
         }
         self.registry_receipt = Some(receipt);
-        self.encode_checkpoint()
+        self.encode_checkpoint_with(moved.then_some((head.0, ByteArray::new(head.1))))
     }
 
     pub fn is_rekey_head(&self, vault: VaultId) -> bool {
@@ -1044,6 +1085,13 @@ impl SyncState {
     }
 
     fn encode_checkpoint(&self) -> Result<Vec<u8>, VaultError> {
+        self.encode_checkpoint_with(None)
+    }
+
+    fn encode_checkpoint_with(
+        &self,
+        registry_head: Option<(u64, ByteArray<32>)>,
+    ) -> Result<Vec<u8>, VaultError> {
         let registry = self.registry_receipt.as_ref().ok_or(VaultError::NotFound)?;
         let vaults = self
             .receipts
@@ -1078,6 +1126,7 @@ impl SyncState {
         Ok(encode(&Checkpoint {
             registry: ByteBuf::from(registry.to_cbor()),
             vaults,
+            registry_head,
         }))
     }
 }
@@ -1105,14 +1154,23 @@ impl VaultStore {
         let checkpoint: Checkpoint = crate::cbor::decode_canonical(&bytes, bytes.len())?;
         let registry = Receipt::from_cbor(&checkpoint.registry)?;
         state.verify_stored_receipt(&registry)?;
-        let count = usize::try_from(next_position(registry.registry.0)?)
-            .map_err(|_| VaultError::Rollback)?;
+        let expected_head = match checkpoint.registry_head {
+            Some((seq, hash)) => {
+                if registry.registry.0 <= seq {
+                    return Err(VaultError::Rollback);
+                }
+                (seq, hash.into_array())
+            }
+            None => registry.registry,
+        };
+        let count =
+            usize::try_from(next_position(expected_head.0)?).map_err(|_| VaultError::Rollback)?;
         if count > state.entries.len() {
             return Err(VaultError::Rollback);
         }
         state.entries.truncate(count);
         state.registry = Registry::from_entries(state.entries.iter().map(Vec::as_slice))?;
-        if state.registry_head() != registry.registry {
+        if state.registry_head() != expected_head {
             return Err(VaultError::Rollback);
         }
         state.registry_receipt = Some(registry);
@@ -1209,6 +1267,15 @@ impl VaultStore {
             || state.registry_head() != receipt.registry
         {
             return Err(VaultError::Rollback);
+        }
+        if let Some(previous) = &base.registry_receipt {
+            let (seq, hash) = previous.registry;
+            if receipt.registry.0 < seq
+                || (receipt.registry.0 == seq && receipt.registry.1 != hash)
+                || (receipt.registry.0 > seq && state.registry_entry_hash(seq) != Some(hash))
+            {
+                return Err(VaultError::Rollback);
+            }
         }
         for head in &receipt.vaults {
             state.check_receipt_head(head.vault, &receipt)?;
@@ -1845,10 +1912,20 @@ impl VaultStore {
             }
             if !previous.folders.contains_key(item)
                 && !target.folders.contains_key(item)
-                && outbox.items.contains_key(item)
+                && let Some(slot) = outbox.items.get_mut(item)
             {
+                let matches = match (&record.state, &slot.local) {
+                    (SyncRecordState::Live { .. }, Presence::Live(live)) => {
+                        live.version == record.version
+                    }
+                    (SyncRecordState::Deleted, Presence::Deleted { .. }) => true,
+                    _ => false,
+                };
+                if !matches {
+                    return Err(VaultError::Tampered);
+                }
                 if before.is_none() {
-                    outbox.items.get_mut(item).ok_or(VaultError::NotFound)?.base = None;
+                    slot.base = None;
                 }
                 continue;
             }
@@ -1931,6 +2008,13 @@ impl VaultStore {
                     None => changes.push(change),
                 }
             }
+        }
+        if outbox
+            .items
+            .keys()
+            .any(|item| !local.records.contains_key(item))
+        {
+            return Err(VaultError::Tampered);
         }
         let mut clocks = BTreeMap::new();
         for commit in history.prefix.iter().chain(history.remote) {
@@ -2204,5 +2288,125 @@ mod tests {
                 .collect::<BTreeMap<_, _>>(),
             BTreeMap::from([(local_folder, "Offline rename"), (remote_folder, "Remote")])
         );
+    }
+
+    #[test]
+    fn legacy_outbox_replay_with_mismatched_version_or_state_is_refused_in_rebase() {
+        for delete_local in [false, true] {
+            let fixture = super::super::tests::fixture();
+            let password = b"correct horse battery";
+            let mut store = VaultStore::create(
+                &fixture.path,
+                Protection::Password(password, Argon2Profile::Constrained),
+            )
+            .unwrap();
+            let id = store.personal_vault();
+            let first_otp =
+                OtpUri::parse("otpauth://totp/GitHub:luna?secret=JBSWY3DPEHPK3PXP").unwrap();
+            let second_otp =
+                OtpUri::parse("otpauth://totp/Second:luna?secret=JBSWY3DPEHPK3PXP").unwrap();
+            let AddOutcome::Added(item) = store.add_entry(id, first_otp, false).unwrap() else {
+                panic!("expected first entry");
+            };
+            let AddOutcome::Added(other) = store.add_entry(id, second_otp, false).unwrap() else {
+                panic!("expected second entry");
+            };
+            let (peer, peer_key) = super::super::tests::paired_device(&mut store);
+            let key = SigningKey::generate().unwrap();
+            store
+                .pin_server("https://example.test", key.verifying_key())
+                .unwrap();
+            let mut state = store.sync_checkpoint().unwrap();
+            let now = unix_now_ms().unwrap();
+            let receipt = |state: &SyncState, time, include_vault: bool| {
+                let (seq, hash, counter) = state.vault_head(id).unwrap();
+                Receipt::sign(
+                    &key,
+                    "https://example.test",
+                    state.account(),
+                    state.device(),
+                    [0; crate::JTI_LEN],
+                    time,
+                    state.registry_head(),
+                    if include_vault {
+                        vec![crate::ReceiptVault {
+                            vault: id,
+                            seq,
+                            hash,
+                            counter,
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                )
+                .unwrap()
+                .to_cbor()
+            };
+            let registered = receipt(&state, now, false);
+            store
+                .persist_sync(&mut state, &registered, SyncScope::Registration)
+                .unwrap();
+            let uploaded = receipt(&state, now + 1, true);
+            store
+                .persist_sync(&mut state, &uploaded, SyncScope::Push(id))
+                .unwrap();
+
+            let peer_path = fixture.path.with_file_name("peer.sqlite");
+            std::fs::copy(&fixture.path, &peer_path).unwrap();
+            let mut remote = VaultStore::unlock(&peer_path, Unlock::Password(password)).unwrap();
+            remote.device = peer;
+            remote.signer = peer_key;
+            remote
+                .edit_entry(id, item, EntryEdit::Tags(vec!["remote".into()]))
+                .unwrap();
+            let remote_view = remote.sync_state().unwrap();
+            let (_, records) = remote_view.vault_snapshot(id).unwrap();
+            let records: Vec<_> = records
+                .into_iter()
+                .filter(|record| record.item == item)
+                .collect();
+            let commits = db::commits(&remote.connection, id)
+                .unwrap()
+                .into_iter()
+                .skip((state.vault_head(id).unwrap().0 + 1) as usize)
+                .collect::<Vec<_>>();
+
+            store
+                .edit_entry(id, item, EntryEdit::Name(Some("Older".into())))
+                .unwrap();
+            let older = db::outbox_rows(&store.connection)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.vault == id)
+                .unwrap();
+            if delete_local {
+                store.trash_entry(id, item).unwrap();
+                store.delete_forever(id, item).unwrap();
+            } else {
+                store
+                    .edit_entry(id, item, EntryEdit::Name(Some("Final".into())))
+                    .unwrap();
+            }
+
+            let mut legacy = store.account.clone();
+            legacy.slots.remove(OUTBOX_DIGEST);
+            let sealed = legacy.seal(&store.user_key, store.store).unwrap();
+            db::put_slot(&store.connection, ACCOUNT_SLOT, &sealed).unwrap();
+            db::put_outbox(&store.connection, id, &older.nonce, &older.data).unwrap();
+            drop(store);
+
+            let mut store = VaultStore::unlock(&fixture.path, Unlock::Password(password)).unwrap();
+            store
+                .edit_entry(id, other, EntryEdit::Name(Some("Resealed".into())))
+                .unwrap();
+
+            let mut candidate = state.clone();
+            candidate.receive_vault(id, &commits, records).unwrap();
+            let pulled = receipt(&candidate, now + 2, true);
+            assert_eq!(
+                store.persist_sync(&mut candidate, &pulled, SyncScope::Pull),
+                Err(VaultError::Tampered)
+            );
+        }
     }
 }

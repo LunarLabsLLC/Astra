@@ -125,7 +125,7 @@ pub enum AccountLinkResult {
     AlreadyLinked,
 }
 
-#[derive(uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct SyncStatus {
     pub account_id: String,
     pub server_url: Option<String>,
@@ -133,7 +133,7 @@ pub struct SyncStatus {
     pub vaults: Vec<VaultSyncStatus>,
 }
 
-#[derive(uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct VaultSyncStatus {
     pub vault_id: String,
     pub last_synced_ms: Option<u64>,
@@ -475,37 +475,43 @@ fn pairing_snapshots(
     Ok(())
 }
 
+pub(super) fn sync_status(store: &VaultStore) -> Result<SyncStatus, AstraError> {
+    let state = store.sync_checkpoint()?;
+    Ok(SyncStatus {
+        account_id: hex(&state.account().0),
+        server_url: state.server_pin().map(|(server, _)| server.to_owned()),
+        registered: state.registry_receipt().is_some(),
+        vaults: state
+            .vault_ids()
+            .map(|vault| VaultSyncStatus {
+                vault_id: hex(&vault.0),
+                last_synced_ms: state.receipt(vault).map(|receipt| receipt.time),
+            })
+            .collect(),
+    })
+}
+
 #[uniffi::export]
 impl AstraStore {
     pub fn sync_status(&self) -> Result<SyncStatus, AstraError> {
-        self.with(|session| {
-            let state = session.store.sync_checkpoint()?;
-            Ok(SyncStatus {
-                account_id: hex(&state.account().0),
-                server_url: state.server_pin().map(|(server, _)| server.to_owned()),
-                registered: state.registry_receipt().is_some(),
-                vaults: state
-                    .vault_ids()
-                    .map(|vault| VaultSyncStatus {
-                        vault_id: hex(&vault.0),
-                        last_synced_ms: state.receipt(vault).map(|receipt| receipt.time),
-                    })
-                    .collect(),
-            })
-        })
+        self.with_read(
+            |store, _| sync_status(store),
+            |snapshot| snapshot.sync_status.clone(),
+        )
     }
 
     pub fn account_link_status(
         &self,
         transport: Arc<dyn SyncTransport>,
     ) -> Result<bool, AstraError> {
-        self.with_released(|session| {
+        self.with_sync(|session| {
+            let epoch = session.epoch;
             let client = Client::open(&session.store)?;
             if client.state().registry_receipt().is_none() {
                 return Err(AstraError::NotAllowed);
             }
             let request = client.account_link_status(&session.store.sync_signer()?, stamp()?)?;
-            let response = self.send_sync(transport.as_ref(), (&request).into())?;
+            let response = self.send_sync(epoch, transport.as_ref(), (&request).into())?;
             let body = link_response_body(&response)?;
             Ok(client.accept_account_link_status(&request, body)?)
         })
@@ -529,7 +535,8 @@ impl AstraStore {
         {
             return Err(AstraError::InvalidInput);
         }
-        self.with_released(|session| {
+        self.with_sync(|session| {
+            let epoch = session.epoch;
             let client = Client::open(&session.store)?;
             if client.state().registry_receipt().is_none()
                 || client.state().server_pin().map(|(server, _)| server)
@@ -543,7 +550,7 @@ impl AstraStore {
                 token.bytes().to_vec(),
                 stamp()?,
             )?;
-            let response = self.send_sync(transport.as_ref(), (&request).into())?;
+            let response = self.send_sync(epoch, transport.as_ref(), (&request).into())?;
             let body = link_response_body(&response)?;
             Ok(match client.accept_account_link(&request, body)? {
                 AccountLinkOutcome::Linked => AccountLinkResult::Linked,
@@ -564,14 +571,15 @@ impl AstraStore {
         }) {
             return Err(AstraError::InvalidInput);
         }
-        self.with_released_write(|session| {
+        self.with_sync_write(|session| {
+            let epoch = session.epoch;
             let store = &mut session.store;
             let mut client = match store.sync_state()?.server_pin() {
                 Some((server, _)) if server == server_url => Client::open(store)?,
                 Some(_) => return Err(AstraError::NotAllowed),
                 None => {
                     let info = fetch_server_info(&server_url, |request| {
-                        self.send_sync(transport.as_ref(), request)
+                        self.send_sync(epoch, transport.as_ref(), request)
                     })?;
                     Client::turn_on_sync(store, &server_url, info.receipt_key)?
                 }
@@ -579,17 +587,24 @@ impl AstraStore {
             if client.state().registry_receipt().is_none() {
                 let request =
                     client.register(invite.map(|invite| invite.bytes().to_vec()), stamp()?)?;
-                let response = self.send_sync(transport.as_ref(), (&request).into())?;
+                let response = self.send_sync(epoch, transport.as_ref(), (&request).into())?;
                 client.accept_registration(store, &request, response.body_for(&[200, 201])?)?;
             }
-            self.run_sync(store, &mut client, transport.as_ref(), None)
+            self.run_sync(epoch, store, &mut client, transport.as_ref(), None)
         })
     }
 
     pub fn sync_now(&self, transport: Arc<dyn SyncTransport>) -> Result<(), AstraError> {
-        self.with_released_write(|session| {
+        self.with_sync_write(|session| {
+            let epoch = session.epoch;
             let mut client = Client::open(&session.store)?;
-            self.run_sync(&mut session.store, &mut client, transport.as_ref(), None)
+            self.run_sync(
+                epoch,
+                &mut session.store,
+                &mut client,
+                transport.as_ref(),
+                None,
+            )
         })
     }
 
@@ -598,15 +613,16 @@ impl AstraStore {
         qr: SecretBytes,
         transport: Arc<dyn SyncTransport>,
     ) -> Result<Arc<PairingScan>, AstraError> {
-        self.with_released_write(|session| {
+        self.with_sync_write(|session| {
+            let epoch = session.epoch;
             let client = Client::open(&session.store)?;
             let (server, _) = client.state().server_pin().ok_or(AstraError::NotAllowed)?;
             let info = fetch_server_info(server, |request| {
-                self.send_sync(transport.as_ref(), request)
+                self.send_sync(epoch, transport.as_ref(), request)
             })?;
             let scan = astra_sync::PairingScan::new(&client, qr.bytes(), now_ms()?, &info)?;
             let request = scan.challenge(&client, &session.store, stamp()?)?;
-            let response = self.send_sync(transport.as_ref(), (&request).into())?;
+            let response = self.send_sync(epoch, transport.as_ref(), (&request).into())?;
             scan.accept_challenge(response.body_for(&[201])?, now_ms()?)?;
             Ok(Arc::new(PairingScan {
                 state: Mutex::new(Some(SenderPairing::Scanned(Box::new(scan)))),
@@ -619,7 +635,8 @@ impl AstraStore {
         scan: Arc<PairingScan>,
         transport: Arc<dyn SyncTransport>,
     ) -> Result<Option<String>, AstraError> {
-        self.with_released_write(|session| {
+        self.with_sync_write(|session| {
+            let epoch = session.epoch;
             let client = Client::open(&session.store)?;
             let mut state = scan.state.lock().map_err(|_| AstraError::Internal)?;
             let Some(SenderPairing::Scanned(scanned)) = state.as_mut() else {
@@ -629,7 +646,7 @@ impl AstraStore {
                 return Ok(Some(code.formatted()));
             }
             let request = scanned.reveal_read(&client, &session.store, now_ms()?, stamp()?)?;
-            let response = self.send_sync(transport.as_ref(), (&request).into())?;
+            let response = self.send_sync(epoch, transport.as_ref(), (&request).into())?;
             if response.status == 404 {
                 return Ok(None);
             }
@@ -649,7 +666,8 @@ impl AstraStore {
         credential: Credential,
         transport: Arc<dyn SyncTransport>,
     ) -> Result<(), AstraError> {
-        self.with_released_write(|session| {
+        self.with_sync_write(|session| {
+            let epoch = session.epoch;
             require_hardware(session, &credential)?;
             let store = &mut session.store;
             let mut client = Client::open(store)?;
@@ -709,11 +727,11 @@ impl AstraStore {
                             return Err(error);
                         }
                     };
-                    if self.is_locked() {
+                    if self.is_cancelled(epoch) {
                         return Err(AstraError::Locked);
                     }
                     let response = self
-                        .send_sync(transport.as_ref(), append.request().into())
+                        .send_sync(epoch, transport.as_ref(), append.request().into())
                         .map_err(|_| AstraError::PairingIncomplete)?;
                     Box::new(append.accept(
                         &mut client,
@@ -725,7 +743,7 @@ impl AstraStore {
                 }
             };
             let request = mailbox.request(now_ms()?)?;
-            let response = self.send_sync(transport.as_ref(), request.into());
+            let response = self.send_sync(epoch, transport.as_ref(), request.into());
             match response
                 .as_ref()
                 .map_err(|error| *error)
@@ -749,20 +767,22 @@ impl AstraStore {
 impl AstraStore {
     pub(super) fn send_sync(
         &self,
+        epoch: u64,
         transport: &dyn SyncTransport,
         request: SyncRequest,
     ) -> Result<SyncResponse, AstraError> {
-        SyncLink::new(transport, &|| self.is_locked()).send(request)
+        SyncLink::new(transport, &|| self.is_cancelled(epoch)).send(request)
     }
 
     pub(super) fn run_sync(
         &self,
+        epoch: u64,
         store: &mut VaultStore,
         client: &mut Client,
         transport: &dyn SyncTransport,
         keys: Option<&astra_vault::EpochKeys<'_>>,
     ) -> Result<(), AstraError> {
-        SyncLink::new(transport, &|| self.is_locked()).run_sync(store, client, keys)
+        SyncLink::new(transport, &|| self.is_cancelled(epoch)).run_sync(store, client, keys)
     }
 }
 
@@ -780,7 +800,16 @@ impl<'a> SyncLink<'a> {
         if (self.locked)() {
             return Err(AstraError::Locked);
         }
-        let response = send(self.transport, request)?;
+        let response = match send(self.transport, request) {
+            Ok(response) => response,
+            Err(error) => {
+                return Err(if (self.locked)() {
+                    AstraError::Locked
+                } else {
+                    error
+                });
+            }
+        };
         if (self.locked)() {
             return Err(AstraError::Locked);
         }
