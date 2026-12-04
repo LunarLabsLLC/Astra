@@ -921,7 +921,88 @@ fn fixed_pairing_qr_does_not_fix_the_verification_code() {
         let codes = [0x92, 0x93, 0x94]
             .map(|value| pairing_verification_code(&qr, &nonce_new, &[value; 32]).unwrap());
         assert!(codes.iter().any(|code| *code != codes[0]));
+        let mut wrong_nonce = nonce_new;
+        wrong_nonce[0] ^= 1;
+        assert_eq!(
+            pairing_verification_code(&qr, &wrong_nonce, &[0x92; 32]),
+            Err(SyncError::Tampered)
+        );
     }
+}
+
+#[test]
+fn commit_reveal_wire_messages_match_scala_cloud_vectors_and_bounds() {
+    let key = signing_key(0x43);
+    let sealing = sealing_key(0x41);
+    let qr = PairingQr::new(
+        [0x88; 16],
+        Zeroizing::new([0x99; 32]),
+        sealing.public_key(),
+        key.verifying_key(),
+        SERVER.to_owned(),
+        1_700_000_600_000,
+        astra_sync::pairing_commitment(&[0x91; 32]),
+    )
+    .unwrap();
+    let expected_challenge_id = hex::decode("79aa14aff5be988ea3731c42f244e70b").unwrap();
+    assert_eq!(
+        qr.challenge_id().as_slice(),
+        expected_challenge_id.as_slice()
+    );
+
+    let challenge_hex = "a56176016269645079aa14aff5be988ea3731c42f244e70b64626c6f625830aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa646b696e647170616972696e672d6368616c6c656e676570726561645f7365637265745f686173685820af834b2357bae6ad7eccd35c0a050538af38b19023275f58d1f3b39e4d1a0435";
+    let challenge_bytes = hex::decode(challenge_hex).unwrap();
+    let challenge = MailboxCreateRequest::from_cbor(&challenge_bytes).unwrap();
+    assert_eq!(
+        challenge,
+        MailboxCreateRequest {
+            kind: MailboxKind::PairingChallenge {
+                id: qr.challenge_id(),
+                read_secret_hash: qr.read_secret_hash(),
+            },
+            blob: vec![0xaa; 48],
+        }
+    );
+    assert_eq!(challenge.to_cbor().unwrap(), challenge_bytes);
+
+    for (len, expected) in [
+        (0usize, Err(SyncError::InvalidField)),
+        (1, Ok(())),
+        (256, Ok(())),
+        (257, Err(SyncError::TooLarge)),
+    ] {
+        let request = MailboxCreateRequest {
+            kind: MailboxKind::PairingChallenge {
+                id: qr.challenge_id(),
+                read_secret_hash: qr.read_secret_hash(),
+            },
+            blob: vec![0xaa; len],
+        };
+        assert_eq!(request.to_cbor().map(|_| ()), expected);
+        assert_eq!(
+            pairing_verification_code(&qr, &[0x91; 32], &vec![0xaa; len]).map(|_| ()),
+            expected
+        );
+    }
+
+    let reveal_hex =
+        "a2617601656e6f6e636558200101010101010101010101010101010101010101010101010101010101010101";
+    let reveal_bytes = hex::decode(reveal_hex).unwrap();
+    let reveal = astra_sync::PairingRevealRequest::from_cbor(&reveal_bytes).unwrap();
+    assert_eq!(reveal.nonce, [0x01; 32]);
+    assert_eq!(reveal.to_cbor(), reveal_bytes);
+
+    let short_reveal = hex::decode(
+        "a2617601656e6f6e6365581f01010101010101010101010101010101010101010101010101010101010101",
+    )
+    .unwrap();
+    assert!(astra_sync::PairingRevealRequest::from_cbor(&short_reveal).is_err());
+
+    let info_hex = "a7617601666c696d697473a76a6d61785f7661756c747318646b6d61785f6465766963657318326b6d61785f7265636f7264731927106b6d61785f726571756573741a002000006b6d61785f73746f726167651a032000006c6d61785f656e76656c6f70651a00010000706d61785f6d61696c626f785f626c6f621a000100006876657273696f6e7381016b636f6e6e6563745f75726c782568747470733a2f2f706f7274616c2e7363616c612e67672f636f6e6e6563742f61737472616b726563656970745f6b65795820e2fe2a39b7326642827d6d82d497622cd6c297fe78270eaa436b01f086b6f3cb6b7369676e75705f6d6f646566696e766974657570616972696e675f636f6d6d69745f72657665616cf5";
+    let info_bytes = hex::decode(info_hex).unwrap();
+    let info = ServerInfo::from_cbor(&info_bytes).unwrap();
+    assert!(info.pairing_commit_reveal);
+    assert_eq!(info.to_cbor().unwrap(), info_bytes);
 }
 
 #[test]

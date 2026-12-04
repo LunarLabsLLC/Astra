@@ -146,6 +146,11 @@ pub struct PairingOffer {
 
 enum ReceiverPairing {
     Offered(astra_sync::PairingOffer),
+    Revealing(
+        astra_sync::PairingOffer,
+        Vec<u8>,
+        astra_sync::VerificationCode,
+    ),
     Pending(PendingPairing, String),
 }
 
@@ -153,8 +158,11 @@ enum ReceiverPairing {
 impl PairingOffer {
     pub fn qr(&self) -> Result<SecretBytes, AstraError> {
         let state = self.state.lock().map_err(|_| AstraError::Internal)?;
-        let Some(ReceiverPairing::Offered(offer)) = state.as_ref() else {
-            return Err(AstraError::PairingUsed);
+        let offer = match state.as_ref() {
+            Some(ReceiverPairing::Offered(offer) | ReceiverPairing::Revealing(offer, _, _)) => {
+                offer
+            }
+            _ => return Err(AstraError::PairingUsed),
         };
         let qr = offer.qr();
         Ok(SecretBytes::from(qr.to_cbor()?.to_vec()))
@@ -165,34 +173,56 @@ impl PairingOffer {
         transport: Arc<dyn SyncTransport>,
     ) -> Result<Option<String>, AstraError> {
         let mut state = self.state.lock().map_err(|_| AstraError::Internal)?;
-        let Some(ReceiverPairing::Offered(offer)) = state.as_ref() else {
-            return Err(AstraError::PairingUsed);
+        let (mut offer, body, code) = match state.as_ref() {
+            Some(ReceiverPairing::Offered(offer)) => {
+                if let Ok(code) = offer.code() {
+                    return Ok(Some(code.formatted()));
+                }
+                let read = offer.challenge_read(now_ms()?)?;
+                let response = send(
+                    transport.as_ref(),
+                    pairing_bearer(read, SyncMethod::Get, Vec::new()),
+                )?;
+                if response.status == 404 {
+                    return Ok(None);
+                }
+                let challenge = response.body_for(&[200])?;
+                let Some(ReceiverPairing::Offered(offer)) = state.take() else {
+                    return Err(AstraError::Internal);
+                };
+                let (_, body, code) = offer.reveal(challenge, now_ms()?)?;
+                (offer, body, code)
+            }
+            Some(ReceiverPairing::Revealing(_, _, _)) => {
+                let Some(ReceiverPairing::Revealing(offer, body, code)) = state.take() else {
+                    return Err(AstraError::Internal);
+                };
+                (offer, body, code)
+            }
+            _ => return Err(AstraError::PairingUsed),
         };
-        if let Ok(code) = offer.code() {
-            return Ok(Some(code.formatted()));
-        }
-        let now = now_ms()?;
-        let read = offer.challenge_read(now)?;
-        let response = send(
+        let reveal = offer.reveal_target(now_ms()?)?;
+        let response = match send(
             transport.as_ref(),
-            pairing_bearer(read, SyncMethod::Get, Vec::new()),
-        )?;
-        if response.status == 404 {
-            return Ok(None);
-        }
-        let challenge = response.body_for(&[200])?;
-        let Some(ReceiverPairing::Offered(mut offer)) = state.take() else {
-            return Err(AstraError::Internal);
+            pairing_bearer(reveal, SyncMethod::Post, body.clone()),
+        ) {
+            Ok(response) => response,
+            Err(error) => {
+                if transient_sync(error) {
+                    *state = Some(ReceiverPairing::Revealing(offer, body, code));
+                }
+                return Err(error);
+            }
         };
-        let (reveal, body, code) = offer.reveal(challenge, now_ms()?)?;
-        let response = send(
-            transport.as_ref(),
-            pairing_bearer(reveal, SyncMethod::Post, body),
-        )?;
         if response.status == 409 {
             return Err(AstraError::PairingUsed);
         }
-        response.body_for(&[204])?;
+        if let Err(error) = response.body_for(&[204]) {
+            if transient_sync(error) {
+                *state = Some(ReceiverPairing::Revealing(offer, body, code));
+            }
+            return Err(error);
+        }
         offer.accept_reveal(response.status, code)?;
         *state = Some(ReceiverPairing::Offered(offer));
         Ok(Some(code.formatted()))
@@ -283,6 +313,7 @@ fn verify_pairing(
         let mut state = offer.state.lock().map_err(|_| AstraError::Internal)?;
         let expected = match state.as_ref().ok_or(AstraError::PairingUsed)? {
             ReceiverPairing::Offered(offer) => offer.code()?.formatted(),
+            ReceiverPairing::Revealing(_, _, _) => return Err(AstraError::InvalidInput),
             ReceiverPairing::Pending(_, code) => code.clone(),
         };
         check_code(confirmed_code, &expected)?;
@@ -290,6 +321,7 @@ fn verify_pairing(
     };
     let pending = match state {
         ReceiverPairing::Pending(pending, _) => pending,
+        ReceiverPairing::Revealing(_, _, _) => return Err(AstraError::InvalidInput),
         ReceiverPairing::Offered(session) => {
             let code = session.code()?;
             let read = session.read(code, now_ms()?)?;
@@ -599,7 +631,11 @@ impl AstraStore {
             if response.status == 404 {
                 return Ok(None);
             }
-            scanned.accept_reveal(response.body_for(&[200])?, now_ms()?)?;
+            let body = response.body_for(&[200])?;
+            if let Err(error) = scanned.accept_reveal(body, now_ms()?) {
+                *state = None;
+                return Err(error.into());
+            }
             Ok(Some(scanned.code()?.formatted()))
         })
     }

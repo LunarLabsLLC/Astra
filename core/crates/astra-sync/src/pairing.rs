@@ -18,6 +18,8 @@ use crate::url::validate_server_url;
 
 pub const PAIRING_VERSION: u64 = 2;
 pub const PAIRING_TRANSCRIPT_LABEL: &[u8] = b"astra/v1/pairing-transcript";
+pub const PAIRING_COMMIT_LABEL: &[u8] = b"astra/v1/pairing-commit";
+pub const PAIRING_CHALLENGE_ID_LABEL: &[u8] = b"astra/v1/pairing-challenge-id";
 pub const PAIRING_BLOB_INFO: &[u8] = b"astra/v1/pairing-blob";
 pub const PAIRING_OFFLINE_SERVER: &str = "offline";
 pub const PAIRING_ID_LEN: usize = ID_LEN;
@@ -139,17 +141,15 @@ impl PairingQr {
         &self.server
     }
 
-    pub(crate) fn challenge_id(&self) -> [u8; PAIRING_ID_LEN] {
-        let digest = sha256(
-            &[
-                b"astra/v1/pairing-challenge-id".as_slice(),
-                &self.pairing_id,
-            ]
-            .concat(),
-        );
+    pub fn challenge_id(&self) -> [u8; PAIRING_ID_LEN] {
+        let digest = sha256(&[PAIRING_CHALLENGE_ID_LABEL, &self.pairing_id].concat());
         let mut id = [0; PAIRING_ID_LEN];
         id.copy_from_slice(&digest[..PAIRING_ID_LEN]);
         id
+    }
+
+    pub const fn commit(&self) -> Hash {
+        self.commit
     }
 
     pub const fn expiry(&self) -> u64 {
@@ -168,9 +168,8 @@ pub fn pairing_transcript_hash(qr: &PairingQr) -> Result<Hash, SyncError> {
 }
 
 pub fn pairing_commitment(nonce: &Hash) -> Hash {
-    let label = b"astra/v1/pairing-commit";
-    let mut bytes = Zeroizing::new(Vec::with_capacity(label.len() + nonce.len()));
-    bytes.extend_from_slice(label);
+    let mut bytes = Zeroizing::new(Vec::with_capacity(PAIRING_COMMIT_LABEL.len() + nonce.len()));
+    bytes.extend_from_slice(PAIRING_COMMIT_LABEL);
     bytes.extend_from_slice(nonce);
     sha256(&bytes)
 }
@@ -178,14 +177,20 @@ pub fn pairing_commitment(nonce: &Hash) -> Hash {
 pub fn pairing_verification_code(
     qr: &PairingQr,
     nonce_new: &Hash,
-    nonce_approver: &Hash,
+    nonce_approver: &[u8],
 ) -> Result<VerificationCode, SyncError> {
+    if nonce_approver.is_empty() {
+        return Err(SyncError::InvalidField);
+    }
+    if nonce_approver.len() > crate::api::MAX_PAIRING_CHALLENGE_LEN {
+        return Err(SyncError::TooLarge);
+    }
     if pairing_commitment(nonce_new) != qr.commit {
         return Err(SyncError::Tampered);
     }
     let qr = qr.to_cbor()?;
     let mut bytes = Zeroizing::new(Vec::with_capacity(
-        qr.len() + PAIRING_TRANSCRIPT_LABEL.len() + 64,
+        qr.len() + PAIRING_TRANSCRIPT_LABEL.len() + nonce_new.len() + nonce_approver.len(),
     ));
     bytes.extend_from_slice(PAIRING_TRANSCRIPT_LABEL);
     bytes.extend_from_slice(&qr);

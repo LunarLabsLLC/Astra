@@ -6,17 +6,13 @@ use astra_vault::{
     VaultId, VaultStore,
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use serde::{Deserialize, Serialize};
-use serde_bytes::ByteArray;
 use zeroize::Zeroizing;
-
-use crate::cbor::{decode_canonical, encode};
 
 use crate::client::{Operation, exact_head};
 use crate::{
     Client, ClientRequest, HeadRef, HttpMethod, MailboxCreateRequest, MailboxCreateResponse,
-    MailboxKind, MailboxReadResponse, PairingPayload, PairingQr, READ_SECRET_LEN,
-    RegistryAppendRequest, RegistryAppendResponse, RequestProof, RequestStamp,
+    MailboxKind, MailboxReadResponse, PairingPayload, PairingQr, PairingRevealRequest,
+    READ_SECRET_LEN, RegistryAppendRequest, RegistryAppendResponse, RequestProof, RequestStamp,
     SealedPairingPayload, ServerReceipt, SyncError, VaultPin, VerificationCode, pairing_commitment,
     pairing_verification_code, validate_server_url,
 };
@@ -84,31 +80,32 @@ impl PairingOffer {
         })
     }
 
+    pub fn reveal_target(&self, now_ms: u64) -> Result<PairingRead<'_>, SyncError> {
+        check_expiry(&self.qr, now_ms)?;
+        let id = data_encoding::HEXLOWER.encode(&self.qr.challenge_id());
+        Ok(PairingRead {
+            url: format!(
+                "{}/v1/pairing/reveals/{id}",
+                self.qr.server().trim_end_matches('/')
+            ),
+            secret: self.qr.read_secret(),
+        })
+    }
+
     pub fn reveal(
         &self,
         challenge: &[u8],
         now_ms: u64,
     ) -> Result<(PairingRead<'_>, Vec<u8>, VerificationCode), SyncError> {
-        check_expiry(&self.qr, now_ms)?;
+        let target = self.reveal_target(now_ms)?;
         let mailbox = MailboxReadResponse::from_cbor(challenge)?;
-        let nonce_approver = mailbox
-            .blob
-            .try_into()
-            .map_err(|_| SyncError::InvalidField)?;
-        let code = pairing_verification_code(&self.qr, &self.nonce_new, &nonce_approver)?;
-        let id = data_encoding::HEXLOWER.encode(&self.qr.challenge_id());
+        let code = pairing_verification_code(&self.qr, &self.nonce_new, &mailbox.blob)?;
         Ok((
-            PairingRead {
-                url: format!(
-                    "{}/v1/pairing/reveals/{id}",
-                    self.qr.server().trim_end_matches('/')
-                ),
-                secret: self.qr.read_secret(),
-            },
-            encode(&PairingReveal {
-                v: 1,
-                nonce: ByteArray::new(*self.nonce_new),
-            }),
+            target,
+            PairingRevealRequest {
+                nonce: *self.nonce_new,
+            }
+            .to_cbor(),
             code,
         ))
     }
@@ -159,16 +156,9 @@ pub struct PairingRead<'a> {
     pub secret: &'a [u8; READ_SECRET_LEN],
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PairingReveal {
-    v: u64,
-    nonce: ByteArray<32>,
-}
-
 pub struct PairingScan {
     qr: PairingQr,
-    nonce_approver: [u8; 32],
+    nonce_approver: Zeroizing<[u8; 32]>,
     code: Option<VerificationCode>,
 }
 
@@ -185,7 +175,7 @@ impl PairingScan {
         check_expiry(&qr, now_ms)?;
         Ok(Self {
             qr,
-            nonce_approver: random_bytes()?,
+            nonce_approver: Zeroizing::new(random_bytes()?),
             code: None,
         })
     }
@@ -254,14 +244,11 @@ impl PairingScan {
         if self.code.is_some() {
             return Err(SyncError::InvalidField);
         }
-        let reveal: PairingReveal = decode_canonical(body, 128)?;
-        if reveal.v != 1 {
-            return Err(SyncError::UnsupportedVersion);
-        }
+        let reveal = PairingRevealRequest::from_cbor(body)?;
         self.code = Some(pairing_verification_code(
             &self.qr,
-            &reveal.nonce.into_array(),
-            &self.nonce_approver,
+            &reveal.nonce,
+            self.nonce_approver.as_slice(),
         )?);
         Ok(())
     }

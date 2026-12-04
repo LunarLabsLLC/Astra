@@ -81,8 +81,36 @@ class EndToEndTest {
 
     @Test
     fun pairingUsesTheForeignTransportOnlyAfterCodeConfirmation() {
-        val offer = pairingOffer("https://sync.example/astra")
-        val code = offer.verificationCode()
+        val serverInfoCbor = hex(
+            "a7617601666c696d697473a76a6d61785f7661756c747318646b6d61785f6465766963657318326b6d" +
+                "61785f7265636f7264731927106b6d61785f726571756573741a002000006b6d61785f73746f72" +
+                "6167651a032000006c6d61785f656e76656c6f70651a00010000706d61785f6d61696c626f785f" +
+                "626c6f621a000100006876657273696f6e7381016b636f6e6e6563745f75726c78256874747073" +
+                "3a2f2f706f7274616c2e7363616c612e67672f636f6e6e6563742f61737472616b726563656970" +
+                "745f6b65795820e2fe2a39b7326642827d6d82d497622cd6c297fe78270eaa436b01f086b6f3cb" +
+                "6b7369676e75705f6d6f646566696e766974657570616972696e675f636f6d6d69745f72657665" +
+                "616cf5",
+        )
+        val challengeReadCbor = hex(
+            "a261760164626c6f625820" + "07".repeat(32),
+        )
+        val setupTransport = object : SyncTransport {
+            override fun send(request: SyncRequest): SyncResponse = when {
+                request.url.endsWith("/v1/info") -> SyncResponse(200u, serverInfoCbor)
+                request.url.contains("/v1/mailboxes/") -> {
+                    request.mailboxReadSecret!!.fill(0)
+                    SyncResponse(200u, challengeReadCbor)
+                }
+                request.url.contains("/v1/pairing/reveals/") -> {
+                    assertEquals(SyncMethod.POST, request.method)
+                    request.mailboxReadSecret!!.fill(0)
+                    SyncResponse(204u, byteArrayOf())
+                }
+                else -> error("unexpected request: ${request.url}")
+            }
+        }
+        val offer = pairingOffer("https://sync.example/astra", setupTransport)
+        val code = offer.pairingCode(setupTransport)!!
         val qr = offer.qr()
         assertTrue(qr.isNotEmpty())
         qr.fill(0)
@@ -231,4 +259,9 @@ class EndToEndTest {
         val bits = bytes.joinToString("") { (it.toInt() and 0xff).toString(2).padStart(8, '0') }
         return bits.chunked(5).joinToString("") { alphabet[it.padEnd(5, '0').toInt(2)].toString() }
     }
+
+    private fun hex(value: String): ByteArray =
+        ByteArray(value.length / 2) { index ->
+            value.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+        }
 }

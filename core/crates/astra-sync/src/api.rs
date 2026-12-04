@@ -22,6 +22,8 @@ pub const MAX_INVITE_LEN: usize = 512;
 pub const MAX_ACCOUNT_LINK_REQUEST_LEN: usize = 1024;
 const MAX_ACCOUNT_LINK_RESPONSE_LEN: usize = MAX_RECEIPT_LEN + 128;
 pub const MAX_MAILBOX_BLOB_LEN: usize = 64 * 1024;
+pub const MAX_PAIRING_CHALLENGE_LEN: usize = 256;
+pub const MAX_PAIRING_REVEAL_LEN: usize = 128;
 pub const MAX_REGISTRY_BATCH_ENTRIES: usize = 256;
 pub const MAX_COMMIT_BATCH: usize = 1000;
 pub const MAX_PAGE_TOKEN_LEN: usize = 256;
@@ -1016,7 +1018,9 @@ impl MailboxCreateRequest {
     }
 
     fn validate(&self) -> Result<(), SyncError> {
-        if matches!(self.kind, MailboxKind::PairingChallenge { .. }) && self.blob.len() > 256 {
+        if matches!(self.kind, MailboxKind::PairingChallenge { .. })
+            && self.blob.len() > MAX_PAIRING_CHALLENGE_LEN
+        {
             return Err(SyncError::TooLarge);
         }
         validate_mailbox_blob(&self.blob)
@@ -1046,6 +1050,30 @@ impl MailboxCreateResponse {
         Ok(Self {
             id: wire.id.into_array(),
             expires_at: wire.expires_at,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairingRevealRequest {
+    pub nonce: Hash,
+}
+
+impl PairingRevealRequest {
+    pub fn to_cbor(self) -> Vec<u8> {
+        encode(&WirePairingRevealRequest {
+            v: WIRE_VERSION,
+            nonce: ByteArray::new(self.nonce),
+        })
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WirePairingRevealRequest = decode_canonical(bytes, MAX_PAIRING_REVEAL_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        Ok(Self {
+            nonce: wire.nonce.into_array(),
         })
     }
 }
@@ -1618,6 +1646,13 @@ struct WireMailboxCreateResponse {
 struct WireMailboxReadResponse {
     v: u64,
     blob: ByteBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WirePairingRevealRequest {
+    v: u64,
+    nonce: ByteArray<KEY_LEN>,
 }
 
 #[derive(Serialize, Deserialize)]
