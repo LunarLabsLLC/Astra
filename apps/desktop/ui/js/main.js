@@ -2013,7 +2013,7 @@ async function startPairing(server = DEFAULT_SERVER) {
         showPairing(current);
         break;
       }
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await new Promise((resolve) => setTimeout(resolve, 3000));
     }
   } catch (error) {
     if (pairing !== current) return;
