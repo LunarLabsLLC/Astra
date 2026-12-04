@@ -3174,6 +3174,22 @@ fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential
     let offer = pairing_offer(SYNC_SERVER.to_owned()).unwrap();
     let scan = store.pairing_scan(offer.qr().unwrap()).unwrap();
     let code = scan.verification_code();
+    for level in [
+        ProtectionLevel::Software,
+        ProtectionLevel::Keyring,
+        ProtectionLevel::Keychain,
+    ] {
+        assert_eq!(
+            store.pairing_confirm(
+                scan.clone(),
+                code.clone(),
+                device(&TestKey::new(Ok(level))),
+                transport.clone(),
+            ),
+            Err(AstraError::CredentialTooWeak)
+        );
+    }
+    assert_eq!(*seen_registry_append.lock().unwrap(), 0);
     assert_eq!(
         store.pairing_confirm(
             scan.clone(),
