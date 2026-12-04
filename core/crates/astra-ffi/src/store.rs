@@ -289,7 +289,7 @@ impl AstraStore {
         key: Option<DeviceKey>,
         password: Option<SecretBytes>,
         recovery_key: Option<SecretBytes>,
-    ) -> Result<(), AstraError> {
+    ) -> Result<Arc<RecoveryKeyDisplay>, AstraError> {
         let device = id(&device_id).map(astra_vault::DeviceId)?;
         self.with_released_write(|session| {
             if session.store.is_synced() {
@@ -322,7 +322,7 @@ impl AstraStore {
                     },
                 )
             })
-            .map(|_| ())
+            .map(|(key, _)| RecoveryKeyDisplay::of(&key))
             .map_err(
                 |error| match platform.as_ref().and_then(PlatformKey::failure) {
                     Some(reason) => AstraError::DeviceKey { reason },

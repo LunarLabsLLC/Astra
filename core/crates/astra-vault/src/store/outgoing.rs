@@ -59,6 +59,8 @@ struct WireOutgoing {
     base_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recovery: Option<ByteBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_recovery: Option<ByteBuf>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -77,16 +79,21 @@ impl VaultStore {
         device: DeviceId,
         credential: Unlock<'_>,
         rotation: Rotation<'_>,
-    ) -> Result<OutgoingRotation, VaultError> {
-        if device == self.device || self.registry.active(device).is_none() {
-            return Err(VaultError::NotFound);
-        }
+    ) -> Result<(OutgoingRotation, RecoveryKey), VaultError> {
         let signer = match &credential {
             Unlock::RecoveryKey(key) => Some(*key),
             Unlock::Device(_) | Unlock::Password(_) => None,
         };
-        self.reauthenticated(credential)?;
-        self.prepare_outgoing(&rotation, Some(device), signer)
+        let replacement = self.revoke_recovery_key(device, credential, &rotation)?;
+        let outgoing = self.prepare_outgoing(
+            &Rotation {
+                recovery: RotationRecovery::Replace(&replacement),
+                ..rotation
+            },
+            Some(device),
+            signer,
+        )?;
+        Ok((outgoing, replacement))
     }
 
     pub fn rotate_keys_synced(
@@ -239,6 +246,7 @@ impl VaultStore {
         let recovery_public = keyring.recovery.map(|recovery| recovery.seal);
         let recovery_displayed = self.recovery_displayed || recovery_public != self.recovery_public;
         let plan = EpochPlan {
+            pending_recovery: wire.pending_recovery.map(ByteBuf::into_vec),
             next,
             fresh,
             registry,
@@ -335,6 +343,7 @@ impl VaultStore {
             entries: plan.entries.iter().cloned().map(ByteBuf::from).collect(),
             base_seq: base.0,
             recovery: plan.recovery_blob.clone().map(ByteBuf::from),
+            pending_recovery: plan.pending_recovery.clone().map(ByteBuf::from),
         }))
     }
 

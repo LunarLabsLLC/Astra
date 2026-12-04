@@ -603,6 +603,7 @@ impl Desktop {
             let listed = store.registry_devices().contains(&device);
             match transport
                 .link(|link| link.revoke(store, device, unlock, rotation))
+                .map(|_| ())
                 .map_err(sync_error)
             {
                 Err(

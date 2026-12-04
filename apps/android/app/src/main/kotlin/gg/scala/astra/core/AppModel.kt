@@ -577,7 +577,7 @@ class AppModel(
     private fun syncReady(): Boolean = runCatching { store.syncReady() }.isSuccess
 
     fun refreshSyncStatus() {
-        if (phase != Phase.OPEN || syncBusy) return
+        if ((phase != Phase.OPEN && phase != Phase.RECOVERY_KEY) || syncBusy) return
         syncStatus = runCatching { store.syncStatus() }.getOrNull()
     }
 
@@ -635,7 +635,7 @@ class AppModel(
             }
             val revokingKey = if (credential is Credential.Device) null else key
             performSync(server, reportStatus = false) { store, transport ->
-                store.revokeSyncedDevice(device.deviceId, credential, revokingKey, password, null, transport)
+                store.revokeSyncedDevice(device.deviceId, credential, revokingKey, password, null, transport).destroy()
             }
         } catch (error: DeviceKeyException) {
             return if (error is DeviceKeyException.Cancelled) null else "Astra couldn't confirm it's you. Nothing was changed."
@@ -755,7 +755,10 @@ class AppModel(
             val queued = syncQueued
             syncQueued = false
             refreshSyncStatus()
-            if (phase == Phase.OPEN) changed()
+            if (phase == Phase.OPEN) {
+                if (pendingRecoveryKey() != null) phase = Phase.RECOVERY_KEY
+                changed()
+            }
             if (queued) scheduleSync()
         }
     }

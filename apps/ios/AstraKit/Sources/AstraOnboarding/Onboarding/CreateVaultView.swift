@@ -199,14 +199,16 @@ struct RecoveryKeyStep: View {
     @State private var exporting = false
     @State private var recoveryKey = ""
 
+    private var replacement: Bool { model.syncStatus?.registered == true }
+
     var body: some View {
         Scaffold {
-            StepHeader(step: step ?? "", skip: { confirmSkip = true })
+            StepHeader(step: step ?? "", skip: replacement ? nil : { confirmSkip = true })
         } content: {
             VStack(alignment: .leading, spacing: Space.s4) {
                 Text("Save your Recovery Key").textStyle(.display).foregroundStyle(Palette.textPrimary)
                     .accessibilityAddTraits(.isHeader)
-                Text(Messages.recoveryKeyStep).textStyle(.body).foregroundStyle(Palette.textSecondary)
+                Text(replacement ? "Save this key to recover your vault. It replaces your previous Recovery Key." : Messages.recoveryKeyStep).textStyle(.body).foregroundStyle(Palette.textSecondary)
                 CaptureHidden {
                     RecoveryKeyBox(groups: RecoveryKeyText.groups(recoveryKey))
                 }
@@ -218,7 +220,9 @@ struct RecoveryKeyStep: View {
                     Button { exporting = true } label: { Label("Save as a file", systemImage: "doc") }
                         .astraButton(.secondary)
                 }
-                InfoBox(title: "It doesn't replace a lost iPhone", text: "This vault lives only on this iPhone. The key has nothing else to open.")
+                if !replacement {
+                    InfoBox(title: "It doesn't replace a lost iPhone", text: "This vault lives only on this iPhone. The key has nothing else to open.")
+                }
                 Toggle(isOn: $saved) {
                     Text("I've saved it somewhere safe").textStyle(.body).foregroundStyle(Palette.textPrimary)
                 }
@@ -239,7 +243,7 @@ struct RecoveryKeyStep: View {
         }
         .fileExporter(
             isPresented: $exporting,
-            document: RecoveryKeyFile(text: Messages.recoveryFile(recoveryKey, date: Date().formatted(date: .long, time: .omitted), hasPassword: model.methods.password)),
+            document: RecoveryKeyFile(text: Messages.recoveryFile(recoveryKey, date: Date().formatted(date: .long, time: .omitted), hasPassword: model.methods.password, synced: replacement)),
             contentType: .plainText,
             defaultFilename: "Astra Recovery Key"
         ) { _ in }

@@ -594,7 +594,7 @@ public final class AppModel: ObservableObject {
     }
 
     private func refreshSyncStatus() {
-        guard phase == .open, !syncBusy else { return }
+        guard phase == .open || phase == .recoveryKey, !syncBusy else { return }
         #if DEBUG
         if let demo = DemoDevices.active {
             syncStatus = demo.status(store)
@@ -754,7 +754,10 @@ public final class AppModel: ObservableObject {
             let queued = syncQueued
             syncQueued = false
             refreshSyncStatus()
-            if phase == .open { changed() }
+            if phase == .open {
+                if pendingRecoveryKey() != nil { phase = .recoveryKey }
+                changed()
+            }
             if queued { scheduleSync() }
         }
         do {
@@ -870,7 +873,7 @@ extension AppModel: DeviceService {
         #endif
         try await whenSyncIdle()
         try await performSync(server: syncedServer(), reportStatus: false) { store, transport in
-            try store.revokeSyncedDevice(
+            _ = try store.revokeSyncedDevice(
                 deviceId: id, credential: credential, key: key, password: password, recoveryKey: nil, transport: transport
             )
         }

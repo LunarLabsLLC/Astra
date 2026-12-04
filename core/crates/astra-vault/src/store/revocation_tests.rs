@@ -207,13 +207,7 @@ fn a_synced_store_replaces_its_recovery_key_only_through_the_server() {
         .collect();
     assert_eq!(
         kinds,
-        [
-            "set-recovery",
-            "keyring",
-            "add-device",
-            "replace-device",
-            "epoch"
-        ]
+        ["set-recovery", "add-device", "replace-device", "epoch"]
     );
     assert_eq!(first.sync_state().err(), Some(VaultError::RotationRequired));
 
@@ -284,10 +278,12 @@ fn an_unsent_synced_rotation_is_dropped_and_a_sent_one_waits_for_the_server() {
         mut first, second, ..
     } = pair(&fixture.path);
     let revoked = second.device;
-    registered(&mut first);
+    let receipt_key = registered(&mut first);
     assert_eq!(
-        first.revoke_device_synced(first.device, Unlock::Password(PASSWORD), rotation()),
-        Err(VaultError::NotFound)
+        first
+            .revoke_device_synced(first.device, Unlock::Password(PASSWORD), rotation())
+            .err(),
+        Some(VaultError::NotFound)
     );
 
     first
@@ -299,7 +295,7 @@ fn an_unsent_synced_rotation_is_dropped_and_a_sent_one_waits_for_the_server() {
     assert!(!first.rotation_pending().unwrap());
     assert!(first.active_devices().contains(&revoked));
 
-    let outgoing = first
+    let (outgoing, _) = first
         .revoke_device_synced(revoked, Unlock::Password(PASSWORD), rotation())
         .unwrap();
     assert_eq!(outgoing.revoking, Some(revoked));
@@ -317,6 +313,24 @@ fn an_unsent_synced_rotation_is_dropped_and_a_sent_one_waits_for_the_server() {
     assert_eq!(first.outgoing_rotation().unwrap(), None);
     assert!(!first.rotation_pending().unwrap());
     assert!(first.sync_state().is_ok());
+    assert!(first.pending_recovery_key().unwrap().is_none());
+
+    let (outgoing, replacement) = first
+        .revoke_device_synced(revoked, Unlock::Password(PASSWORD), rotation())
+        .unwrap();
+    drop(first);
+    let mut first = VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
+    let receipt = receipt(&first, &receipt_key, outgoing.head);
+    first
+        .install_outgoing(None, Some(RotationPassword::Current(PASSWORD)), &receipt)
+        .unwrap();
+    assert!(!first.active_devices().contains(&revoked));
+    assert!(first.sync_checkpoint().is_ok());
+    drop(first);
+    let mut first = VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
+    assert!(first.pending_recovery_key().unwrap().unwrap().encode() == replacement.encode());
+    first.confirm_recovery_key().unwrap();
+    assert!(first.pending_recovery_key().unwrap().is_none());
 }
 
 #[test]
