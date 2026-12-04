@@ -1,0 +1,18 @@
+@import url("../../apps/desktop/ui/css/tokens.css");
+
+@font-face { font-family: "Outfit"; src: url("../../apps/desktop/ui/fonts/Outfit.ttf"); font-weight: 100 900; }
+@font-face { font-family: "DM Sans"; src: url("../../apps/desktop/ui/fonts/DMSans.ttf"); font-weight: 100 1000; }
+
+:root { --page: var(--bg-sunken); }
+
+* { box-sizing: border-box; margin: 0; }
+
+html, body { background: var(--page); color: var(--text-primary); font-family: var(--font-body); -webkit-font-smoothing: antialiased; }
+
+h1, h2 { font-family: var(--font-heading); font-weight: 700; letter-spacing: -0.03em; text-wrap: balance; }
+
+em { font-style: normal; color: var(--accent); }
+
+.phone { position: relative; filter: drop-shadow(0 24px 32px rgb(0 0 0 / 0.45)); }
+.phone > img { display: block; width: 100%; height: auto; position: relative; pointer-events: none; }
+.phone > .screen { position: absolute; object-fit: cover; object-position: top; }

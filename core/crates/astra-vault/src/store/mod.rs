@@ -77,6 +77,7 @@ const PENDING_REVOKE_SLOT: &str = "pending-revoke";
 const ROTATION_BLOBS_SLOT: &str = "rotation-blobs";
 const OUTGOING_EPOCH_SLOT: &str = "outgoing-epoch";
 const SYNC_SLOT: &str = "sync-checkpoint";
+const OUTBOX_DIGEST: &str = "outbox";
 const BOUND_SLOTS: [&str; 14] = [
     DEVICE_SLOT,
     PASSWORD_SLOT,
@@ -643,7 +644,7 @@ impl VaultStore {
         {
             return Err(VaultError::Tampered);
         }
-        if slot_digests(&connection)? != account.slots {
+        if !slots_match(&connection, &account.slots)? {
             return Err(VaultError::Tampered);
         }
         let keyring = Keyring::open(
@@ -2076,10 +2077,10 @@ impl VaultStore {
         {
             account.password_reentry = false;
         }
+        self.persist_outbox(&tx, &staged)?;
         account.slots = slot_digests(&tx)?;
         let sealed = account.seal(&self.user_key, self.store)?;
         db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
-        self.persist_outbox(&tx, &staged)?;
         tx.commit()?;
         self.revision = self.revision.wrapping_add(1);
         self.registry = registry;
@@ -2977,7 +2978,29 @@ fn slot_digests(connection: &Connection) -> Result<BTreeMap<String, Hash>, Vault
             digests.insert(name.to_owned(), sha256(&data));
         }
     }
+    let outbox: Vec<_> = db::outbox_rows(connection)?
+        .into_iter()
+        .map(|row| {
+            (
+                ByteArray::new(row.vault.0),
+                serde_bytes::ByteBuf::from(row.nonce),
+                serde_bytes::ByteBuf::from(row.data),
+            )
+        })
+        .collect();
+    digests.insert(OUTBOX_DIGEST.to_owned(), sha256(&encode(&outbox)));
     Ok(digests)
+}
+
+fn slots_match(
+    connection: &Connection,
+    sealed: &BTreeMap<String, Hash>,
+) -> Result<bool, VaultError> {
+    let mut digests = slot_digests(connection)?;
+    if !sealed.contains_key(OUTBOX_DIGEST) {
+        digests.remove(OUTBOX_DIGEST);
+    }
+    Ok(&digests == sealed)
 }
 
 fn renumber<T: Copy + PartialEq>(ids: &[T], moved: T, index: usize) -> Vec<(T, u64)> {

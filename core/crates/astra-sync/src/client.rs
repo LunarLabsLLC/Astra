@@ -858,7 +858,9 @@ impl Pull<'_> {
         if paged.vault != vault || paged.after() != after || paged.snapshot.is_some() {
             return Err(SyncError::StaleResponse);
         }
-        let wanted = paged.wanted(target.seq);
+        let remaining = paged
+            .wanted(target.seq)
+            .saturating_sub(paged.commits.len() as u64);
         let response = CommitsReadResponse::from_cbor(bytes)?;
         if let Some(bytes) = response.receipt {
             self.verify_read_receipt(request, &bytes)?;
@@ -866,11 +868,15 @@ impl Pull<'_> {
         if response.commits.is_empty() || !response.records.is_empty() {
             return Err(SyncError::InvalidField);
         }
-        let paged = self.paged.as_mut().ok_or(SyncError::StaleResponse)?;
-        paged.commits.extend(response.commits);
-        paged
+        let page = &response.commits[..response
             .commits
-            .truncate(usize::try_from(wanted).map_err(|_| SyncError::TooLarge)?);
+            .len()
+            .min(usize::try_from(remaining).unwrap_or(usize::MAX))];
+        let paged = self.paged.as_ref().ok_or(SyncError::StaleResponse)?;
+        self.candidate
+            .check_history(vault, &paged.commits, page, None)?;
+        let paged = self.paged.as_mut().ok_or(SyncError::StaleResponse)?;
+        paged.commits.extend_from_slice(page);
         Ok(())
     }
 

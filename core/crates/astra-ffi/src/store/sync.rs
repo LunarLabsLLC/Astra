@@ -452,11 +452,13 @@ fn pairing_snapshots(
                         return Err(AstraError::SyncRollback);
                     }
                     let remaining = seq - history.len() as u64;
-                    history.extend(
-                        batch.commits.into_iter().take(
-                            usize::try_from(remaining.saturating_add(1)).unwrap_or(usize::MAX),
-                        ),
-                    );
+                    let page: Vec<Vec<u8>> = batch
+                        .commits
+                        .into_iter()
+                        .take(usize::try_from(remaining.saturating_add(1)).unwrap_or(usize::MAX))
+                        .collect();
+                    bootstrap.check_history(pin.vault, &history, &page)?;
+                    history.extend(page);
                 }
                 if history.last() != Some(&batch.commit) {
                     return Err(AstraError::SyncFork);
@@ -648,6 +650,7 @@ impl AstraStore {
         transport: Arc<dyn SyncTransport>,
     ) -> Result<(), AstraError> {
         self.with_released_write(|session| {
+            require_hardware(session, &credential)?;
             let store = &mut session.store;
             let mut client = Client::open(store)?;
             let state = {

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1166 2474">
+<defs>
+<linearGradient id="m" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#4a4c51"/><stop offset=".012" stop-color="#232427"/><stop offset=".5" stop-color="#2e3034"/><stop offset=".988" stop-color="#232427"/><stop offset="1" stop-color="#4a4c51"/>
+</linearGradient>
+<linearGradient id="k" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#1c1d20"/><stop offset=".5" stop-color="#45474c"/><stop offset="1" stop-color="#26272a"/>
+</linearGradient>
+<radialGradient id="l" cx=".38" cy=".35" r=".7">
+<stop offset="0" stop-color="#2a3346"/><stop offset=".45" stop-color="#0b0e15"/><stop offset="1" stop-color="#020203"/>
+</radialGradient>
+<mask id="s">
+<rect width="1166" height="2474" fill="#fff"/>
+<rect x="43" y="37" width="1080" height="2400" rx="113" fill="#000"/>
+</mask>
+</defs>
+<rect x="1154" y="520" width="12" height="290" rx="4" fill="url(#k)"/>
+<rect x="1154" y="900" width="12" height="170" rx="4" fill="url(#k)"/>
+<g mask="url(#s)">
+<rect x="6" width="1154" height="2474" rx="150" fill="url(#m)"/>
+<rect x="7.5" y="1.5" width="1151" height="2471" rx="148.5" fill="none" stroke="#6b6e74" stroke-opacity=".55" stroke-width="3"/>
+<rect x="22" y="16" width="1122" height="2442" rx="134" fill="#050505"/>
+<rect x="22" y="16" width="1122" height="2442" rx="134" fill="none" stroke="#000" stroke-width="2"/>
+</g>
+<circle cx="583" cy="105" r="22" fill="#020202"/>
+<circle cx="583" cy="105" r="13" fill="url(#l)"/>
+<circle cx="578" cy="100" r="3" fill="#8aa0c8" fill-opacity=".35"/>
+</svg>
