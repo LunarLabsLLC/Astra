@@ -3464,7 +3464,7 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
     second
         .rename_vault(vault.clone(), "Edited before the key update".to_owned())
         .unwrap();
-    let replacement = first
+    first
         .revoke_synced_device(
             third_id.clone(),
             password_credential(),
@@ -3474,7 +3474,7 @@ fn revokes_devices_and_rotates_keys_through_scala_cloud() {
             transport.clone(),
         )
         .unwrap();
-    assert!(first.pending_new_recovery_key().unwrap().unwrap().grouped() == replacement.grouped());
+    let replacement = first.pending_new_recovery_key().unwrap().unwrap();
     assert!(
         first
             .preview_restore(

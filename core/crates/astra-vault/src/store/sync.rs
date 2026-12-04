@@ -1311,6 +1311,7 @@ impl VaultStore {
         if registry.epoch() == base.registry.epoch() {
             return Ok(None);
         }
+        self.require_confirmed_recovery_key()?;
         if !matches!(scope, SyncScope::Pull) {
             return Err(VaultError::InvalidField);
         }

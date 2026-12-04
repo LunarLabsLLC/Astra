@@ -63,7 +63,7 @@ impl AstraStore {
         password: Option<SecretBytes>,
         recovery_key: Option<SecretBytes>,
         transport: Arc<dyn SyncTransport>,
-    ) -> Result<Arc<RecoveryKeyDisplay>, AstraError> {
+    ) -> Result<(), AstraError> {
         let device = id(&device_id).map(DeviceId)?;
         self.with_released_write(|session| {
             if !session.store.is_synced() {
@@ -102,7 +102,7 @@ impl AstraStore {
                     },
                 )
             })
-            .map(|(key, _)| RecoveryKeyDisplay::of(&key))
+            .map(|_| ())
             .map_err(
                 |error| match platform.as_ref().and_then(PlatformKey::failure) {
                     Some(reason) => AstraError::DeviceKey { reason },
@@ -306,16 +306,16 @@ impl SyncLink<'_> {
         device: DeviceId,
         unlock: Unlock<'_>,
         rotation: Rotation<'_>,
-    ) -> Result<RecoveryKey, AstraError> {
+    ) -> Result<(), AstraError> {
         if !store.is_synced() {
             return Err(AstraError::NotAllowed);
         }
         let mut client = Client::open(store)?;
         self.run_sync(store, &mut client, None)?;
         let (device_key, password) = (rotation.device_key, rotation.password);
-        let (_, replacement) = store.revoke_device_synced(device, unlock, rotation)?;
+        store.revoke_device_synced(device, unlock, rotation)?;
         self.complete_rotation(store, device_key, password)?;
-        Ok(replacement)
+        Ok(())
     }
 
     pub fn set_label(

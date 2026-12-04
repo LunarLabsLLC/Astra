@@ -873,7 +873,7 @@ extension AppModel: DeviceService {
         #endif
         try await whenSyncIdle()
         try await performSync(server: syncedServer(), reportStatus: false) { store, transport in
-            _ = try store.revokeSyncedDevice(
+            try store.revokeSyncedDevice(
                 deviceId: id, credential: credential, key: key, password: password, recoveryKey: nil, transport: transport
             )
         }

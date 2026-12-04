@@ -635,7 +635,7 @@ class AppModel(
             }
             val revokingKey = if (credential is Credential.Device) null else key
             performSync(server, reportStatus = false) { store, transport ->
-                store.revokeSyncedDevice(device.deviceId, credential, revokingKey, password, null, transport).destroy()
+                store.revokeSyncedDevice(device.deviceId, credential, revokingKey, password, null, transport)
             }
         } catch (error: DeviceKeyException) {
             return if (error is DeviceKeyException.Cancelled) null else "Astra couldn't confirm it's you. Nothing was changed."
