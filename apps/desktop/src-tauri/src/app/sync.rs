@@ -697,6 +697,9 @@ impl Desktop {
         let (mut session, epoch) = {
             let mut guard = self.session();
             let session = guard.open.as_mut().ok_or(UiError::Locked)?;
+            if session.store.master_password_needs_reentry() {
+                return Err(UiError::Locked);
+            }
             if !start(session)? {
                 return Ok(None);
             }
