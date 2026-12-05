@@ -286,7 +286,7 @@ package struct PasswordSheet: View {
             .background(Palette.canvas.ignoresSafeArea())
             .navigationTitle(intro == nil ? "Master password" : "")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { CloseButton().disabled(busy) }
+            .toolbar { CloseButton(disabled: busy) }
         }
         .interactiveDismissDisabled(busy)
         .onDisappear {
