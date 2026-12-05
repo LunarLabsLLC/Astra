@@ -2259,32 +2259,38 @@ fn a_master_password_that_may_have_leaked_rotates_with_the_recovery_key() {
             None,
         )
         .unwrap();
-    let leaked = |recovery: Option<SecretBytes>| {
+    let fresh = || -> SecretBytes { b"a third long master password".to_vec().into() };
+    let leaked = |password: SecretBytes, recovery: Option<SecretBytes>| {
         store.set_master_password(
             device(&key),
-            new(),
+            password,
             PasswordProfile::Constrained,
             true,
             recovery,
             None,
         )
     };
-    leaked(None).unwrap();
+    leaked(new(), None).unwrap();
     let other =
         RecoveryKeyDisplay::grouped(&create(&directory.store("other.sqlite"), new_device(&key)));
     assert_eq!(
-        leaked(Some(other.into_bytes().into())).err(),
+        leaked(fresh(), Some(other.into_bytes().into())).err(),
         Some(AstraError::WrongCredential)
     );
     assert!(!store.rotation_pending().unwrap());
-    leaked(Some(recovery_key.grouped().into_bytes().into())).unwrap();
+    assert_eq!(
+        leaked(new(), Some(recovery_key.grouped().into_bytes().into())).err(),
+        Some(AstraError::NewPasswordRequired)
+    );
+    assert!(!store.rotation_pending().unwrap());
+    leaked(fresh(), Some(recovery_key.grouped().into_bytes().into())).unwrap();
     store.lock();
     assert_eq!(
-        store.unlock(Credential::Password { password: old() }).err(),
+        store.unlock(Credential::Password { password: new() }).err(),
         Some(AstraError::WrongCredential)
     );
     store
-        .unlock(Credential::Password { password: new() })
+        .unlock(Credential::Password { password: fresh() })
         .unwrap();
     store.lock();
     store
