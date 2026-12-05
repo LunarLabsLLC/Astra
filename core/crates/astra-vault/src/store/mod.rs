@@ -759,6 +759,16 @@ impl VaultStore {
             authenticated_ms: None,
         };
         vault_store.load()?;
+        if password_slot.is_none() && vault_store.account.password_reentry {
+            vault_store.argon2 = vault_store.vaults.values().fold(argon2, |profile, state| {
+                let required = state.head.header().argon2;
+                if profile.is_weaker_than(required) {
+                    required
+                } else {
+                    profile
+                }
+            });
+        }
         if let Some(fallback) = &fallback
             && registry.active(device).is_none()
         {

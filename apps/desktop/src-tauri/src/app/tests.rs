@@ -683,6 +683,57 @@ fn a_master_password_is_set_with_the_recovery_key_and_then_asked_for() {
 }
 
 #[test]
+fn password_reentry_blocks_codes_until_resealed_across_relock_and_restart() {
+    let fixture = fixture(true);
+    let desktop = &fixture.desktop;
+    desktop.create_vault(Some(password().unwrap())).unwrap();
+    let recovery = desktop.take_recovery_key().unwrap().unwrap().join("-");
+    desktop.finish_recovery_key(true).unwrap();
+    let device_key = desktop.sealed_device_key().unwrap().unwrap();
+    let entered = astra_crypto::RecoveryKey::parse(&recovery).unwrap();
+    desktop
+        .write(|session| {
+            session.store.rotate_keys(astra_vault::Rotation {
+                recovery: astra_vault::RotationRecovery::Entered(&entered),
+                device_key: Some(&device_key),
+                password: None,
+            })?;
+            Ok(())
+        })
+        .unwrap();
+    desktop.lock();
+    assert!(!desktop.status().unwrap().password_reentry);
+    desktop.unlock(None).unwrap();
+    assert!(desktop.status().unwrap().password_reentry);
+    assert!(matches!(desktop.library(), Err(UiError::Locked)));
+    desktop.lock();
+
+    let restarted = Desktop::new(
+        fixture._dir.path().join("data"),
+        fixture._dir.path().join("config"),
+        Box::new(fixture.keystore.clone()),
+        Box::new(fixture.clipboard.clone()),
+    );
+    assert!(!restarted.status().unwrap().password_reentry);
+    restarted.unlock(None).unwrap();
+    assert!(restarted.status().unwrap().password_reentry);
+    assert!(matches!(restarted.library(), Err(UiError::Locked)));
+    let wrong = astra_crypto::RecoveryKey::generate().unwrap().encode();
+    assert_eq!(
+        restarted.set_master_password(&wrong, password().unwrap(), false),
+        Err(UiError::RecoveryKeyWrong)
+    );
+    restarted
+        .set_master_password(&recovery, password().unwrap(), false)
+        .unwrap();
+    assert!(!restarted.status().unwrap().password_reentry);
+    assert!(restarted.library().is_ok());
+    restarted.lock();
+    restarted.unlock(password()).unwrap();
+    assert!(!restarted.status().unwrap().password_reentry);
+}
+
+#[test]
 fn a_master_password_that_may_have_leaked_rotates_every_key() {
     let fixture = fixture(true);
     fixture.desktop.create_vault(None).unwrap();

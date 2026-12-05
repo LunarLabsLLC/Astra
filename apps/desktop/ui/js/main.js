@@ -146,7 +146,9 @@ async function start() {
     state.syncError = result.Err ?? null;
     if (!state.syncError) state.resumeFailed = false;
     await refreshSync();
-    if (state.screen !== "recovery" && (await refreshStatus()).recoveryPending) return recoveryStep();
+    const status = await refreshStatus();
+    if (status.passwordReentry && state.screen !== "reentry") return route();
+    if (!status.passwordReentry && state.screen !== "recovery" && status.recoveryPending) return recoveryStep();
     if (state.view === "settings" && state.pane === "sync" && state.sync?.registered) {
       const current = document.querySelector(".sync-pane");
       if (current && !current.querySelector("[aria-busy=true]") && !current.contains(document.activeElement)) current.replaceWith(syncPane());
@@ -205,6 +207,12 @@ async function route() {
     return unlockScreen();
   }
   state.protection = status.protection;
+  if (status.passwordReentry) {
+    if (state.screen === "reentry" && dialog) return;
+    show(column(mark(48), h("h1", { class: "t1", text: "Set a master password" })));
+    state.screen = "reentry";
+    return openSetPassword(document.activeElement, true);
+  }
   await refreshSync();
   if (status.recoveryPending) return recoveryStep();
   return codes();
@@ -1744,7 +1752,7 @@ function openForgot(opener) {
       }
       close(false);
       await route();
-      openNewPassword();
+      if (!state.status.passwordReentry) openNewPassword();
     };
     key.input.addEventListener("input", () => {
       key.bad(false);
@@ -2776,7 +2784,7 @@ function securityPane() {
   ];
 }
 
-function openSetPassword(opener) {
+function openSetPassword(opener, reentry = false) {
   openDialog(opener, (close) => {
     const recovery = recoveryKeyField("set-recovery", "set-recovery-help set-error");
     const first = passwordField("Master password", "set-password");
@@ -2789,28 +2797,42 @@ function openSetPassword(opener) {
       meter.paint(first.input.value ? strength : null);
     };
     first.input.addEventListener("input", check);
+    let working = false;
+    const cancel = async () => {
+      if (working) return;
+      close();
+      if (reentry) {
+        await invoke("lock");
+        await route();
+      }
+    };
     const save = async () => {
+      if (working) return;
       if (strength === "weak") return say(error, "Use at least 8 characters with 5 different characters.");
       if (first.input.value !== again.input.value) return say(error, "These don't match. Type the same password in both fields.");
+      working = true;
       try {
         await invoke("set_master_password", { recoveryKey: recovery.input.value, password: first.input.value, leaked: false });
       } catch (code) {
+        working = false;
+        if (code === "locked") return route();
         return say(error, unlockErrors.words(code));
       }
       first.input.value = "";
       again.input.value = "";
       recovery.clear();
       close(false);
+      if (reentry) return route();
       await openSettings("security");
     };
     const node = h(
       "div",
       { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "set-title" },
-      titleBar("set-title", "Set a master password", () => close()),
+      titleBar("set-title", "Set a master password", cancel),
       h(
         "div",
         { class: "pbody" },
-        h("p", { text: "With one, Astra asks for it every time you unlock on this computer. Nobody can reset it, not Astra and not Scala Studios." }),
+        h("p", { text: reentry ? "Your encryption keys were updated. Set your master password to see your codes." : "With one, Astra asks for it every time you unlock on this computer. Nobody can reset it, not Astra and not Scala Studios." }),
         recovery.label,
         recovery.box,
         recovery.field,
@@ -2822,8 +2844,9 @@ function openSetPassword(opener) {
         again.field,
         error,
       ),
-      h("div", { class: "pfoot" }, h("button", { type: "button", onclick: save }, kbd("Enter"), "Set master password"), h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
+      h("div", { class: "pfoot" }, h("button", { type: "button", onclick: save }, kbd("Enter"), "Set master password"), h("span", { class: "grow" }), h("button", { type: "button", onclick: cancel }, "Cancel", kbd("Esc"))),
     );
+    node.cancel = cancel;
     node.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && event.target.tagName !== "BUTTON") {
         event.preventDefault();

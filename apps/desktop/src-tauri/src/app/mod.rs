@@ -406,22 +406,30 @@ impl Desktop {
         }
         let recovery_key = recovery_key(recovery_key_text)?;
         let device_key = self.sealed_device_key()?;
-        self.write(|session| {
+        self.with_session(|session| {
+            session.recovered = None;
+            if may_have_leaked && session.store.master_password_needs_reentry() {
+                return Err(UiError::Locked);
+            }
             session
                 .store
                 .reauthenticate(Unlock::RecoveryKey(&recovery_key))
                 .map_err(wrong_recovery_key)?;
             let device_key = device_key.as_ref().map(|key| key as &dyn DeviceWrappingKey);
             if may_have_leaked {
-                return Ok(session.store.rotate_keys(Rotation {
+                session.store.rotate_keys(Rotation {
                     recovery: RotationRecovery::Entered(&recovery_key),
                     device_key,
                     password: Some(RotationPassword::New(password.as_bytes(), PROFILE)),
-                })?);
+                })?;
+                self.sync_due.store(true, Ordering::SeqCst);
+                return Ok(());
             }
-            Ok(session
+            session
                 .store
-                .set_master_password(password.as_bytes(), PROFILE, device_key)?)
+                .set_master_password(password.as_bytes(), PROFILE, device_key)?;
+            self.sync_due.store(true, Ordering::SeqCst);
+            Ok(())
         })
     }
 
@@ -961,15 +969,21 @@ impl Desktop {
     ) -> Outcome<T> {
         let guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(session) = guard.open.as_ref() {
+            if session.store.master_password_needs_reentry() {
+                return Err(UiError::Locked);
+            }
             run(&session.store, &session.shown)
         } else if let Some(snapshot) = guard.snapshot.as_ref() {
+            if snapshot.store.master_password_needs_reentry() {
+                return Err(UiError::Locked);
+            }
             run(&snapshot.store, &snapshot.shown)
         } else {
             Err(UiError::Locked)
         }
     }
 
-    fn with<T>(&self, run: impl FnOnce(&mut Session) -> Outcome<T>) -> Outcome<T> {
+    fn with_session<T>(&self, run: impl FnOnce(&mut Session) -> Outcome<T>) -> Outcome<T> {
         let mut guard = self.session();
         let session = guard.open.as_mut().ok_or(UiError::Locked)?;
         let result = run(session);
@@ -977,6 +991,15 @@ impl Desktop {
             guard.open = None;
         }
         result
+    }
+
+    fn with<T>(&self, run: impl FnOnce(&mut Session) -> Outcome<T>) -> Outcome<T> {
+        self.with_session(|session| {
+            if session.store.master_password_needs_reentry() {
+                return Err(UiError::Locked);
+            }
+            run(session)
+        })
     }
 
     fn write<T>(&self, run: impl FnOnce(&mut Session) -> Outcome<T>) -> Outcome<T> {
