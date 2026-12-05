@@ -1,10 +1,12 @@
 package gg.scala.astra.core
 
 import gg.scala.astra.core.keys.UnlockMethod
+import gg.scala.astra.ffi.AstraException
 import gg.scala.astra.ffi.AstraStore
 import gg.scala.astra.ffi.DeviceKeyException
 import gg.scala.astra.ffi.EntryKind
 import gg.scala.astra.ffi.OtpAlgorithm
+import gg.scala.astra.ffi.RotationStatus
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +19,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -221,5 +224,23 @@ class AppModelTest {
         assertEquals("Account ID copied.", model.toast?.text)
         assertEquals("Sync isn’t set up on this phone.", model.deleteSyncAccount())
         assertEquals(1, model.entries.size)
+    }
+
+    @Test
+    fun refusesSyncedCredentialReplacementWithoutSync() = runTest(dispatcher) {
+        val model = created("correct horse battery")
+        assertThrows(AstraException.NotAllowed::class.java) {
+            model.beginRecoveryReplacement(ByteArray(32))
+        }
+        model.cancelRecoveryReplacement()
+        assertEquals(
+            "The credential hasn't changed. Try again.",
+            model.replaceLeakedPassword(ByteArray(32), "another long password".toByteArray()),
+        )
+        assertEquals(
+            "The credential hasn't changed. Try again.",
+            model.confirmRecoveryReplacement("correct horse battery".toByteArray()),
+        )
+        assertEquals(RotationStatus.Idle, model.rotationStatus())
     }
 }
