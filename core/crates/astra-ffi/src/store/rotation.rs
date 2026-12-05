@@ -557,8 +557,14 @@ impl SyncLink<'_> {
 
     fn seen_devices(&self, store: &VaultStore) -> Result<Vec<DeviceSeen>, AstraError> {
         let client = Client::open(store)?;
-        let request = client.devices(&store.sync_signer()?, stamp()?)?;
-        let response = self.send((&request).into())?;
+        let signer = store.sync_signer()?;
+        let mut request = client.devices(&signer, stamp()?)?;
+        let mut response = self.send((&request).into())?;
+        if response.status == 400 {
+            response.body_for(&[400])?;
+            request = client.devices_without_labels(&signer, stamp()?)?;
+            response = self.send((&request).into())?;
+        }
         Ok(client
             .accept_devices(&request, response.body_for(&[200])?)?
             .devices)

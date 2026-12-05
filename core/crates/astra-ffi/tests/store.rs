@@ -6196,3 +6196,96 @@ fn delete_sync_account_enforces_capability_maps_errors_and_returns_to_local_only
         assert_eq!(store.entries(personal).unwrap().len(), 1);
     }
 }
+
+#[test]
+fn device_listing_retries_without_labels_only_after_bad_request() {
+    use astra_crypto::SigningKey;
+    use astra_ffi::{SyncLink, SyncRequest, SyncResponse};
+    use astra_sync::{DeviceSeen, DevicesResponse, RequestProof, ServerReceipt};
+    use astra_vault::{SyncScope, Unlock, VaultStore};
+
+    let dir = TempDir::new();
+    let path = dir.0.join("legacy-device-list.sqlite");
+    let store = dir.store("legacy-device-list.sqlite");
+    let password = b"correct horse battery";
+    create(
+        &store,
+        NewProtection::Password {
+            password: SecretBytes::from(password.to_vec()),
+            profile: PasswordProfile::Constrained,
+        },
+    );
+    store.lock();
+    let mut store = VaultStore::unlock(&path, Unlock::Password(password)).unwrap();
+    let server_key = SigningKey::generate().unwrap();
+    store
+        .pin_server(SYNC_SERVER, server_key.verifying_key())
+        .unwrap();
+    let mut state = store.sync_checkpoint().unwrap();
+    let device = state.device();
+    let receipt = ServerReceipt::sign(
+        &server_key,
+        SYNC_SERVER,
+        state.account(),
+        device,
+        [0; 16],
+        1_700_000_000_000,
+        state.registry_head(),
+        Vec::new(),
+    )
+    .unwrap();
+    store
+        .persist_sync(&mut state, &receipt.to_cbor(), SyncScope::Registration)
+        .unwrap();
+    let device_key = store.sync_signer().unwrap().verifying_key();
+
+    for status in [400, 503] {
+        let proofs = Arc::new(Mutex::new(Vec::new()));
+        let observed = proofs.clone();
+        let transport = SyncCallback(move |request: SyncRequest| {
+            let proof = RequestProof::from_header(request.proof.as_deref().unwrap()).unwrap();
+            proof.verify_signature(&device_key).unwrap();
+            assert_eq!(proof.htu(), request.url);
+            observed
+                .lock()
+                .unwrap()
+                .push((request.url.clone(), *proof.jti()));
+            if request.url.ends_with("/v1/devices?labels") {
+                return Ok(SyncResponse {
+                    status,
+                    body: Vec::new(),
+                });
+            }
+            assert!(request.url.ends_with("/v1/devices"));
+            Ok(SyncResponse {
+                status: 200,
+                body: DevicesResponse {
+                    devices: vec![DeviceSeen {
+                        device,
+                        added: Some(10),
+                        last_seen: Some(20),
+                        label: None,
+                    }],
+                }
+                .to_cbor()
+                .unwrap(),
+            })
+        });
+        let result = SyncLink::new(&transport, &|| false).devices(&store);
+        let proofs = proofs.lock().unwrap();
+        assert!(proofs[0].0.ends_with("/v1/devices?labels"));
+        if status == 400 {
+            assert_eq!(proofs.len(), 2);
+            assert_ne!(proofs[0].1, proofs[1].1);
+            let listed = result.unwrap();
+            assert_eq!(listed.len(), 1);
+            assert!(listed[0].this_device);
+            assert_eq!(listed[0].enrolled_ms, Some(10));
+            assert_eq!(listed[0].last_seen_ms, Some(20));
+            assert!(listed[0].label.is_none());
+        } else {
+            assert_eq!(proofs.len(), 1);
+            assert_eq!(result, Err(AstraError::SyncHttp { status }));
+        }
+    }
+}
