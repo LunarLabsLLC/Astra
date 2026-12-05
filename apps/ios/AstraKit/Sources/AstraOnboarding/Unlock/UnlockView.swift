@@ -309,6 +309,7 @@ struct ForgotPasswordSheet: View {
 package struct RecoveryKeySheet: View {
     let intro: (String, String)?
     var button = "Use your Recovery Key"
+    var dismissOnSuccess: Bool
     var submit: ((Data) async -> String?)?
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -318,9 +319,10 @@ package struct RecoveryKeySheet: View {
     @FocusState private var focused: Bool
 
     package init(intro: (String, String)?, button: String = "Use your Recovery Key", error: String? = nil,
-                 submit: ((Data) async -> String?)? = nil) {
+                 dismissOnSuccess: Bool = true, submit: ((Data) async -> String?)? = nil) {
         self.intro = intro
         self.button = button
+        self.dismissOnSuccess = dismissOnSuccess
         self.submit = submit
         _error = State(initialValue: error)
     }
@@ -362,7 +364,7 @@ package struct RecoveryKeySheet: View {
                         if let submit {
                             error = await submit(Data(key.uppercased().utf8))
                             key = ""
-                            if error == nil { dismiss() }
+                            if error == nil && dismissOnSuccess { dismiss() }
                         } else {
                             error = await model.unlock(recoveryKey: key.uppercased())
                         }

@@ -20,7 +20,9 @@ private final class FakeDeviceService: DeviceService {
     var continued: [(key: DeviceKey?, password: Data?)] = []
     var hasPassword = true
     var needsReentry = false
+    var hardwareProtected = true
     var reentered: [Data] = []
+    var reentryRecoveryKeys: [Data?] = []
     var reenterError: Error?
     var syncs = 0
     var toasts: [String] = []
@@ -65,8 +67,9 @@ private final class FakeDeviceService: DeviceService {
 
     func passwordNeedsReentry() -> Bool { needsReentry }
 
-    func reenterPassword(_ password: Data) async throws {
+    func reenterPassword(_ password: Data, recoveryKey: Data?) async throws {
         reentered.append(password)
+        reentryRecoveryKeys.append(recoveryKey)
         if let reenterError { throw reenterError }
         hasPassword = true
         needsReentry = false
@@ -448,6 +451,44 @@ final class DevicesModelTests: XCTestCase {
         model.reset()
         await model.unlocked(key: service.key)
         XCTAssertEqual(model.reentry, "Your encryption keys were updated. Enter your master password to continue.")
+    }
+
+    func testKeychainReentryRestartsAfterCancelAndRejectsAWrongRecoveryKey() async {
+        service.hardwareProtected = false
+        service.needsReentry = true
+        await model.unlocked(key: service.key)
+        XCTAssertTrue(model.asksForReentryRecoveryKey)
+
+        let password = Data("master password".utf8)
+        _ = await model.reenter(password)
+        XCTAssertTrue(service.reentered.isEmpty)
+
+        let wrong = Data("wrong key".utf8)
+        model.stageReentryRecoveryKey(wrong)
+        model.postponeReentry()
+        XCTAssertTrue(service.reentered.isEmpty)
+        XCTAssertTrue(service.needsReentry)
+        model.reset()
+        await model.unlocked(key: service.key)
+        XCTAssertTrue(model.asksForReentryRecoveryKey)
+
+        model.stageReentryRecoveryKey(wrong)
+        service.reenterError = AstraError.WrongCredential
+        _ = await model.reenter(password)
+        XCTAssertTrue(model.asksForReentryRecoveryKey)
+        XCTAssertNotNil(model.reentryRecoveryError)
+        XCTAssertTrue(service.needsReentry)
+
+        let correct = Data("right key".utf8)
+        model.stageReentryRecoveryKey(correct)
+        service.reenterError = nil
+        let error = await model.reenter(password)
+        XCTAssertNil(error)
+        XCTAssertEqual(service.reentryRecoveryKeys, [wrong, correct])
+        XCTAssertNil(model.reentry)
+        model.reset()
+        await model.unlocked(key: service.key)
+        XCTAssertNil(model.reentry)
     }
 
     func testReentryErrorsKeepThePromptOrCloseItWhenCancelledOrLocked() async {
