@@ -114,7 +114,11 @@ pub async fn set_master_password(
     let recovery_key = Zeroizing::new(recovery_key);
     let password = Zeroizing::new(password);
     run(&desktop, move |desktop| {
-        desktop.set_master_password(&recovery_key, password, leaked)
+        if leaked && desktop.sync_status()?.registered {
+            desktop.replace_leaked_password(&recovery_key, &password)
+        } else {
+            desktop.set_master_password(&recovery_key, password, leaked)
+        }
     })
     .await
 }
@@ -455,13 +459,42 @@ pub async fn revoke_device(
 }
 
 #[tauri::command]
+pub async fn begin_recovery_replacement(desktop: Shared<'_>, recovery_key: String) -> Reply<()> {
+    let recovery_key = Zeroizing::new(recovery_key);
+    run(&desktop, move |desktop| {
+        desktop.begin_recovery_replacement(&recovery_key)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn finish_recovery_replacement(
+    app: AppHandle,
+    desktop: Shared<'_>,
+    saved: bool,
+    password: Option<String>,
+) -> Reply<()> {
+    let password = secret(password);
+    let result = run(&desktop, move |desktop| {
+        desktop.finish_recovery_replacement(saved, password)
+    })
+    .await;
+    super::state_changed(&app);
+    result
+}
+
+#[tauri::command]
 pub async fn continue_rotation(
     app: AppHandle,
     desktop: Shared<'_>,
     password: Option<String>,
+    new_password: Option<bool>,
 ) -> Reply<()> {
     let password = secret(password);
-    let result = run(&desktop, move |desktop| desktop.continue_rotation(password)).await;
+    let result = run(&desktop, move |desktop| {
+        desktop.continue_rotation(password, new_password.unwrap_or(false))
+    })
+    .await;
     super::state_changed(&app);
     result
 }

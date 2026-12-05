@@ -8,7 +8,7 @@ use serde_bytes::{ByteArray, ByteBuf};
 use super::RegistryEntry;
 use super::account::Keyring;
 use super::identity::Identity;
-use super::rotation::{EpochPlan, Plan, Rotation, RotationPassword, RotationRecovery};
+use super::rotation::{EpochPlan, Plan, Reason, Rotation, RotationPassword, RotationRecovery};
 use super::{
     Change, OUTGOING_EPOCH_SLOT, PASSWORD_SLOT, PENDING_EPOCH_SLOT, PENDING_REVOKE_SLOT,
     RECOVERY_SLOT, ROTATION_BLOBS_SLOT, Unlock, VaultStore, check_account_keys, db,
@@ -226,6 +226,14 @@ impl VaultStore {
         self.install_outgoing_at(device_key, password, receipt, &[])
     }
 
+    pub fn recovery_rotation_needs_password(&self) -> Result<bool, VaultError> {
+        let Some(plan) = db::slot(&self.connection, PENDING_EPOCH_SLOT)? else {
+            return Ok(false);
+        };
+        let plan = Plan::from_cbor(&plan)?;
+        Ok(plan.reason == Reason::ReplaceRecoveryKey && self.has_master_password()?)
+    }
+
     pub fn install_outgoing_at(
         &mut self,
         device_key: Option<&dyn DeviceWrappingKey>,
@@ -240,20 +248,33 @@ impl VaultStore {
         {
             return Err(VaultError::Stale);
         }
-        let seals = self.rotation_seals(&Rotation {
-            recovery: RotationRecovery::None,
-            device_key,
-            password,
-        })?;
         let plan = Plan::from_cbor(
             &db::slot(&self.connection, PENDING_EPOCH_SLOT)?.ok_or(VaultError::NotFound)?,
         )?;
         if plan.epoch != wire.epoch {
             return Err(VaultError::Tampered);
         }
-        if plan.new_password && !seals.password_missing() && !seals.new_password_requested() {
-            return Err(VaultError::PasswordChangeRequired);
+        if plan.new_password {
+            let Some(RotationPassword::New(_, profile)) = password else {
+                return Err(VaultError::PasswordChangeRequired);
+            };
+            if plan
+                .password_profile
+                .is_some_and(|expected| expected != profile)
+            {
+                return Err(VaultError::Downgrade);
+            }
         }
+        if self.recovery_rotation_needs_password()?
+            && !matches!(password, Some(RotationPassword::Current(_)))
+        {
+            return Err(VaultError::CredentialRequired);
+        }
+        let seals = self.rotation_seals(&Rotation {
+            recovery: RotationRecovery::None,
+            device_key,
+            password,
+        })?;
         let (next, fresh) = self.open_outgoing(&wire)?;
         let entries: Vec<Vec<u8>> = wire.entries.iter().map(|entry| entry.to_vec()).collect();
         let registry = self.received_registry(&self.connection, &entries)?;
@@ -350,7 +371,7 @@ impl VaultStore {
             &rotation.recovery,
             revoke,
             recovery_signer.is_some(),
-            seals.new_password_requested(),
+            seals.new_password_profile(),
         )?;
         let built = self
             .build_epoch(&seals, recovery_signer, replacement)

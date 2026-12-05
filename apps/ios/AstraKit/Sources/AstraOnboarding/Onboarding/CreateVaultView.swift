@@ -190,7 +190,7 @@ package struct CreateVaultView: View {
     }
 }
 
-struct RecoveryKeyStep: View {
+package struct RecoveryKeyStep: View {
     let step: String?
     let done: (Bool) -> Void
     @EnvironmentObject private var model: AppModel
@@ -198,10 +198,33 @@ struct RecoveryKeyStep: View {
     @State private var confirmSkip = false
     @State private var exporting = false
     @State private var recoveryKey = ""
+    @State private var currentPassword = ""
+    @State private var busy = false
+    @State private var error: String?
+    private let replacementKey: String?
+    private let confirmReplacement: ((Data?) async -> String?)?
+    private let cancelReplacement: (() -> Void)?
+
+    init(step: String?, done: @escaping (Bool) -> Void) {
+        self.step = step
+        self.done = done
+        replacementKey = nil
+        confirmReplacement = nil
+        cancelReplacement = nil
+    }
+
+    package init(replacementKey: String, confirm: @escaping (Data?) async -> String?,
+                 cancel: @escaping () -> Void, done: @escaping (Bool) -> Void) {
+        step = nil
+        self.done = done
+        self.replacementKey = replacementKey
+        confirmReplacement = confirm
+        cancelReplacement = cancel
+    }
 
     private var replacement: Bool { model.syncStatus?.registered == true }
 
-    var body: some View {
+    package var body: some View {
         Scaffold {
             StepHeader(step: step ?? "", skip: replacement ? nil : { confirmSkip = true })
         } content: {
@@ -228,12 +251,21 @@ struct RecoveryKeyStep: View {
                 }
                 .toggleStyle(CheckboxStyle())
                 .accessibilityIdentifier("saved-key")
+                if confirmReplacement != nil && model.methods.password {
+                    SecureInput(label: "Master password", text: $currentPassword)
+                }
+                if let error { InlineError(text: error) }
             }
         } bottom: {
             Button("Continue") { finish(saved: true) }
-                .astraButton(.primary)
-                .disabled(!saved)
+                .astraButton(.primary, busy: busy)
+                .disabled(!saved || (confirmReplacement != nil && model.methods.password && currentPassword.isEmpty))
                 .accessibilityIdentifier("continue")
+            if let cancelReplacement {
+                Button("Cancel", action: cancelReplacement)
+                    .astraButton(.text)
+                    .disabled(busy)
+            }
         }
         .alert("Skip the Recovery Key?", isPresented: $confirmSkip) {
             Button("Skip anyway", role: .destructive) { finish(saved: false) }
@@ -247,10 +279,27 @@ struct RecoveryKeyStep: View {
             contentType: .plainText,
             defaultFilename: "Astra Recovery Key"
         ) { _ in }
-        .onAppear { recoveryKey = model.pendingRecoveryKey() ?? "" }
+        .onAppear { recoveryKey = replacementKey ?? model.pendingRecoveryKey() ?? "" }
+        .onChange(of: model.scrub) { currentPassword = "" }
+        .interactiveDismissDisabled(busy)
     }
 
     private func finish(saved: Bool) {
+        if let confirmReplacement {
+            guard !busy else { return }
+            busy = true
+            Task {
+                let password = currentPassword.isEmpty ? nil : Data(currentPassword.utf8)
+                currentPassword = ""
+                error = await confirmReplacement(password)
+                busy = false
+                if error == nil {
+                    recoveryKey = ""
+                    done(saved)
+                }
+            }
+            return
+        }
         guard model.finishRecoveryKey(saved: saved) else { return }
         recoveryKey = ""
         done(saved)

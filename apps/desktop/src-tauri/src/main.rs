@@ -64,6 +64,8 @@ macro_rules! commands {
             shell::ipc::cloud_cancel,
             shell::ipc::sync_devices,
             shell::ipc::revoke_device,
+            shell::ipc::begin_recovery_replacement,
+            shell::ipc::finish_recovery_replacement,
             shell::ipc::continue_rotation,
             shell::ipc::dismiss_key_update,
             $($extra),*

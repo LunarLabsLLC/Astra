@@ -259,10 +259,12 @@ package struct PasswordSheet: View {
                             alternative.1()
                         }
                         .astraButton(.text)
+                        .disabled(busy)
                     }
                     Button(button) {
+                        guard !busy else { return }
+                        busy = true
                         Task {
-                            busy = true
                             let typed = Data(password.utf8)
                             if let submit {
                                 error = await submit(typed)
@@ -276,7 +278,7 @@ package struct PasswordSheet: View {
                         }
                     }
                     .astraButton(.primary, busy: busy)
-                    .disabled(password.isEmpty || (confirm && again != password))
+                    .disabled(busy || password.isEmpty || (confirm && again != password))
                 }
                 .padding(Space.s4)
                 .background(Palette.canvas)
@@ -284,8 +286,9 @@ package struct PasswordSheet: View {
             .background(Palette.canvas.ignoresSafeArea())
             .navigationTitle(intro == nil ? "Master password" : "")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { CloseButton() }
+            .toolbar { CloseButton().disabled(busy) }
         }
+        .interactiveDismissDisabled(busy)
         .onDisappear {
             password = ""
             again = ""

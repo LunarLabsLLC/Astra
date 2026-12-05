@@ -751,6 +751,80 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    package func replaceLeakedPassword(_ password: Data, recoveryKey: Data) async -> String? {
+        await changeSyncedCredential {
+            let key = try await deviceKey(reason: "Replace your master password")
+            try await performSync(server: syncedServer(), reportStatus: false) { store, transport in
+                try store.setMasterPasswordSynced(
+                    credential: .recoveryKey(recoveryKey: recoveryKey), password: password, profile: .standard,
+                    mayHaveLeaked: true, recoveryKey: nil, key: key, transport: transport
+                )
+            }
+        }
+    }
+
+    package func beginSyncedRecoveryReplacement(_ recoveryKey: Data) throws -> String {
+        guard phase == .open, !syncBusy, syncStatus?.registered == true else { throw AstraError.NotAllowed }
+        return try store.replaceRecoveryKey(credential: .recoveryKey(recoveryKey: recoveryKey)).grouped()
+    }
+
+    package func cancelSyncedRecoveryReplacement() {
+        try? store.cancelRecoveryKeyReplacement()
+    }
+
+    package func confirmSyncedRecoveryReplacement(_ password: Data?) async -> String? {
+        await changeSyncedCredential {
+            let key = try await deviceKey(reason: "Replace your Recovery Key")
+            try await performSync(server: syncedServer(), reportStatus: false) { store, transport in
+                try store.confirmRecoveryKeySynced(key: key, password: password, transport: transport)
+            }
+        }
+    }
+
+    package func resumePasswordReplacement(_ password: Data) async -> String? {
+        guard case .replacingPassword(let profile)? = rotationStatus() else { return nil }
+        return await changeSyncedCredential(resuming: true) {
+            let key = try await deviceKey(reason: "Finish the key update")
+            try await performSync(server: syncedServer(), reportStatus: false) { store, transport in
+                try store.continueRotation(key: key, password: password, newPasswordProfile: profile, transport: transport)
+            }
+        }
+    }
+
+    private func changeSyncedCredential(resuming: Bool = false, _ update: () async throws -> Void) async -> String? {
+        let generation = sessionGeneration
+        do {
+            try await whenSyncIdle()
+            try await update()
+            refreshMethods()
+            changed()
+        } catch {
+            guard phase == .open, sessionGeneration == generation else { return nil }
+            devices.refreshRotation()
+            if DevicesModel.cancelled(error) {
+                return "Confirmation was canceled."
+            }
+            if case .NewPasswordRequired? = error as? AstraError {
+                return "Enter a different password. The old password can’t be used."
+            }
+            if devices.interrupted {
+                if resuming { return "Astra couldn’t finish the key update. Try again." }
+                show("Key update started. Resume it from Sync.", failure: true)
+                return nil
+            }
+            switch error as? AstraError {
+            case .WrongCredential?, .RecoveryKeyMistyped?, .InvalidInput?:
+                return "Check the credential you entered and try again."
+            case .PasswordTooWeak?:
+                return PasswordText.tooWeak
+            default:
+                return "The credential hasn’t changed. Try again."
+            }
+        }
+        devices.refreshRotation()
+        return nil
+    }
+
     package func deleteSyncAccount(server: String) async throws {
         try await whenSyncIdle()
         try await performSync(server: server, reportStatus: false, allowWhenStopped: true) { store, transport in

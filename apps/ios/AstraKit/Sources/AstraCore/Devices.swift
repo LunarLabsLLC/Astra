@@ -166,9 +166,14 @@ package final class DevicesModel: ObservableObject {
 
     package var interrupted: Bool {
         switch rotation {
-        case .unconfirmed, .delivering: true
+        case .unconfirmed, .delivering, .replacingPassword: true
         default: false
         }
+    }
+
+    package var needsNewPassword: Bool {
+        if case .replacingPassword = rotation { return true }
+        return false
     }
 
     package var revokingName: String? {
@@ -364,14 +369,15 @@ package final class DevicesModel: ObservableObject {
         }
     }
 
-    package func resume() async {
-        await finish(key: nil, password: nil, cover: true)
+    package func resume(password: Data? = nil) async {
+        await finish(key: nil, password: password, cover: true)
         refreshReentry()
     }
 
     package func unlocked(key: DeviceKey?, password: Data? = nil) async {
         guard let service else { return }
         refreshRotation()
+        if needsNewPassword { return }
         if interrupted {
             await finish(key: key, password: password, cover: false)
             refreshReentry()

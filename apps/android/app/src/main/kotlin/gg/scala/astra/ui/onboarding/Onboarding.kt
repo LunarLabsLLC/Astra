@@ -1,5 +1,6 @@
 package gg.scala.astra.ui.onboarding
 
+import androidx.activity.compose.BackHandler
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
@@ -177,18 +178,48 @@ private fun PasswordStep(model: AppModel, method: UnlockMethod, onBack: () -> Un
 }
 
 @Composable
-fun RecoveryKeyStep(model: AppModel, step: String?, done: () -> Unit) {
+fun RecoveryKeyStep(
+    model: AppModel,
+    step: String?,
+    replacementKey: String? = null,
+    cancel: (() -> Unit)? = null,
+    done: () -> Unit,
+) {
     val replacement = model.syncStatus?.registered == true
-    val key = remember { model.pendingRecoveryKey() }
+    val key = remember(replacementKey) { replacementKey ?: model.pendingRecoveryKey() }
+    val scope = rememberCoroutineScope()
+    var password by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     var saved by remember { mutableStateOf(false) }
     var confirmSkip by remember { mutableStateOf(false) }
 
     fun finish(kept: Boolean) {
-        if (model.finishRecoveryKey(kept)) done()
+        if (replacementKey == null) {
+            if (model.finishRecoveryKey(kept)) done()
+            return
+        }
+        if (busy) return
+        busy = true
+        scope.launch {
+            val entered = password.takeIf { it.isNotEmpty() }?.toByteArray()
+            password = ""
+            try {
+                error = model.confirmRecoveryReplacement(entered)
+                if (error == null) done()
+            } finally {
+                entered?.fill(0)
+                busy = false
+            }
+        }
     }
 
+    if (cancel != null) BackHandler { if (!busy) cancel() }
+
     Screen(bottom = {
-        AstraButton("Continue", { finish(true) }, enabled = saved)
+        AstraButton("Continue", { finish(true) }, busy = busy,
+            enabled = saved && (replacementKey == null || !model.methods.password || password.isNotEmpty()))
+        if (cancel != null) AstraButton("Cancel", cancel, kind = ButtonKind.TEXT, enabled = !busy)
         if (!replacement) AstraButton("Skip", { confirmSkip = true }, kind = ButtonKind.TEXT)
     }) {
         step?.let { Text(it, style = Type.labelSmall, color = Palette.textSecondary) }
@@ -211,6 +242,10 @@ fun RecoveryKeyStep(model: AppModel, step: String?, done: () -> Unit) {
             Checkbox(saved, { saved = it }, colors = CheckboxDefaults.colors(checkedColor = Palette.accent))
             Text("I've saved it somewhere safe", style = Type.body, color = Palette.text)
         }
+        if (replacementKey != null && model.methods.password) {
+            TextInput("Master password", password, { password = it }, secure = true)
+        }
+        error?.let { InlineError(it) }
     }
     if (confirmSkip) {
         AlertDialog(

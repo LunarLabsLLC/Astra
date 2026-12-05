@@ -374,6 +374,10 @@ async function recoveryStep() {
   if (!groups) return ready(false);
   const replacement = state.sync?.registered === true;
   const keyNode = h("div", { class: "rkey", role: "group", "aria-label": "Recovery Key" }, groups.map((group) => h("span", { text: group })));
+  const password = replacement && state.status.password ? passwordField("Master password", "save-recovery-password") : null;
+  const error = errorLine("save-recovery-error");
+  const cancel = replacement ? button("Cancel", () => finish(false), "txt") : null;
+  let working = false;
   let saved = false;
   const box = h("button", { class: "crow", type: "button", role: "checkbox", "aria-checked": "false" }, h("span", { class: "check", "aria-hidden": "true" }, icon("i-check")), "I've saved it somewhere safe");
   const next = h("button", { class: "btn pri d", type: "button", disabled: true }, "Continue");
@@ -383,10 +387,32 @@ async function recoveryStep() {
     next.disabled = !saved;
   });
   const finish = async (kept) => {
-    await invoke("finish_recovery_key", { saved: kept });
+    if (working) return;
+    working = true;
+    if (cancel) cancel.disabled = true;
+    const done = busy(next);
+    try {
+      if (replacement) {
+        await invoke("finish_recovery_replacement", { saved: kept, password: kept ? password?.input.value ?? null : null });
+      } else {
+        await invoke("finish_recovery_key", { saved: kept });
+      }
+    } catch (code) {
+      if (password) password.input.value = "";
+      await refreshStatus();
+      if (!state.status.unlocked || !state.status.recoveryPending) return route();
+      say(error, code === "wrongPassword" || code === "passwordRequired"
+        ? "Enter your current master password to confirm the saved key."
+        : "The Recovery Key hasn't changed. Check your connection and try again.");
+      working = false;
+      if (cancel) cancel.disabled = false;
+      done();
+      return;
+    }
+    if (password) password.input.value = "";
     keyNode.replaceChildren();
     await refreshStatus();
-    if (replacement) return codes();
+    if (replacement) return route();
     ready(kept);
   };
   next.addEventListener("click", () => finish(true));
@@ -421,6 +447,7 @@ async function recoveryStep() {
       copied,
       replacement ? null : h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "It doesn't replace a lost computer" }), "This vault lives only on this computer. The key has nothing else to open.")),
       box,
+      password?.label, password?.field, error, cancel,
       next,
     ),
   );
@@ -1789,7 +1816,8 @@ function openForgot(opener) {
 
 const UNCHANGED = "Your master password wasn't changed. To set a new one, lock Astra and use your Recovery Key again.";
 
-function openNewPassword() {
+function openNewPassword({ resume = false, recoveryKey = null } = {}) {
+  const replacing = resume || recoveryKey !== null;
   openDialog(document.activeElement, (close) => {
     const first = passwordField("New master password", "new-password");
     const again = passwordField("Type it again", "new-again");
@@ -1819,8 +1847,10 @@ function openNewPassword() {
     const cancel = () => {
       if (working) return;
       close();
-      invoke("end_replacement").catch(() => {});
-      tell(UNCHANGED);
+      if (!replacing) {
+        invoke("end_replacement").catch(() => {});
+        tell(UNCHANGED);
+      }
     };
     const save = async () => {
       if (working) return;
@@ -1828,24 +1858,43 @@ function openNewPassword() {
       if (strength === "weak" || first.input.value !== again.input.value) return first.input.focus();
       working = true;
       try {
-        await invoke("replace_master_password", { password: first.input.value });
+        if (resume) {
+          await invoke("continue_rotation", { password: first.input.value, newPassword: true });
+        } else if (replacing) {
+          await invoke("set_master_password", { recoveryKey, password: first.input.value, leaked: true });
+        } else {
+          await invoke("replace_master_password", { password: first.input.value });
+        }
       } catch (code) {
         working = false;
         if (lost(code)) return;
+        if (replacing) {
+          if (code === "newPasswordRequired") return say(error, "Enter a different password. The old password can’t be used.");
+          await refreshSync();
+          if (!resume && ["pending", "replacingPassword"].includes(state.sync?.rotation?.kind)) {
+            close(false);
+            return openSettings("sync");
+          }
+          const message = resume ? "The key update is still pending. Check your connection and try again."
+            : code === "recoveryKeyWrong" || code === "recoveryKeyMistyped" ? "The Recovery Key wasn't accepted. Cancel and enter it again."
+            : "The password hasn't changed. Check your connection and try again.";
+          return say(error, code === "weakPassword" ? unlockErrors.words(code) : message);
+        }
         return say(error, code === "weakPassword" ? unlockErrors.words(code) : UNCHANGED);
       }
       close();
       await refreshStatus();
+      if (replacing) await openSettings(resume ? "sync" : "security");
       tell("Master password changed. The old one no longer opens Astra. Your Recovery Key stays the same.");
     };
     const node = h(
       "div",
       { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "new-title" },
-      titleBar("new-title", "Set a new master password", cancel),
+      titleBar("new-title", resume ? "Enter your new master password" : "Set a new master password", cancel),
       h(
         "div",
         { class: "pbody" },
-        h("p", { text: "You unlocked with your Recovery Key, so Astra doesn't ask for the old one." }),
+        h("p", { text: resume ? "Use the new password to finish the key update." : replacing ? "Astra will also replace the encryption keys for your synced vaults." : "You unlocked with your Recovery Key, so Astra doesn't ask for the old one." }),
         first.label,
         first.field,
         meter.node,
@@ -1853,7 +1902,7 @@ function openNewPassword() {
         again.label,
         again.field,
         mismatch,
-        h("span", { class: "help", id: "new-limit", text: "Set it before Astra locks, and within 5 minutes. If you cancel, your old master password stays, and changing it takes your Recovery Key again." }),
+        replacing ? null : h("span", { class: "help", id: "new-limit", text: "Set it before Astra locks, and within 5 minutes. If you cancel, your old master password stays, and changing it takes your Recovery Key again." }),
         error,
       ),
       h("div", { class: "pfoot" }, h("button", { type: "button", onclick: save }, kbd("Enter"), "Set master password"), h("span", { class: "grow" }), h("button", { type: "button", onclick: cancel }, "Cancel", kbd("Esc"))),
@@ -1871,6 +1920,7 @@ function openNewPassword() {
       cleanup: () => {
         first.input.value = "";
         again.input.value = "";
+        recoveryKey = null;
       },
     };
   });
@@ -2208,7 +2258,7 @@ function paintSyncNotice() {
   if (!container) return;
   const stopped = state.sync?.stopped;
   if (!stopped && state.sync?.revoked) return replace(container, revokedBanner(button("Open Sync", () => openSettings("sync"), "txt")));
-  if (!stopped && state.sync?.rotation?.kind === "pending") return replace(container, rotationBanner());
+  if (!stopped && ["pending", "replacingPassword"].includes(state.sync?.rotation?.kind)) return replace(container, rotationBanner());
   if (!stopped && state.sync?.keysUpdated) return replace(container, keysUpdatedNotice());
   const error = state.syncError && state.syncError !== "syncOffline" && state.syncError !== "deviceRevoked";
   const recreated = state.status?.anchorRecreated && !state.sync?.server && !state.anchorDismissed;
@@ -2275,7 +2325,9 @@ function keysUpdatedNotice() {
 
 function rotationBanner() {
   const revoking = state.sync.rotation.revoking;
-  const resume = button("Resume", (event) => openKeyDialog(event.currentTarget, { name: revoking ? deviceName(revoking) : null }, "progress"));
+  const resume = button("Resume", (event) => state.sync?.rotation?.kind === "replacingPassword"
+    ? openNewPassword({ resume: true })
+    : openKeyDialog(event.currentTarget, { name: revoking ? deviceName(revoking) : null }, "progress"));
   const node = h("div", { class: "warnbox", id: "rotation-banner", role: state.rotationAnnounced ? null : "status" }, icon("i-alert", false),
     h("span", {}, h("b", { text: "Key update not finished" }),
       `Astra started replacing your encryption keys but didn't finish. Your codes still work. ${revoking ? `Resume to finish revoking ${deviceName(revoking)}.` : "Resume to finish."}`,
@@ -2330,7 +2382,7 @@ function paintDevices(container = document.getElementById("devices")) {
   if (!Array.isArray(devices)) {
     return replace(container, toast, h("div", { class: "facts" }, h("div", { role: "status" }, "Loading devices…", h("button", { class: "btn txt d busy", type: "button", disabled: true, tabindex: "-1", "aria-hidden": "true" }))));
   }
-  const pending = state.sync.rotation?.kind === "pending";
+  const pending = ["pending", "replacingPassword"].includes(state.sync.rotation?.kind);
   const credential = state.status.password || state.status.recoveryKeySaved;
   const rows = devices.map((device) => {
     const name = deviceName(device.id, device.name);
@@ -2367,7 +2419,7 @@ function openRevoke(device, opener) {
 }
 
 function openKeyDialog(opener, target, mode) {
-  const { name, device } = target;
+  const { name, device, replacement } = target;
   openDialog(opener, (close) => {
     const useKey = mode === "key";
     const field = useKey ? recoveryKeyField("verify-key", "verify-error") : passwordField("Master password", "verify-password");
@@ -2389,7 +2441,9 @@ function openKeyDialog(opener, target, mode) {
     const showForm = (message) => {
       node.cancel = undefined;
       heading.textContent = useKey ? "Enter your Recovery Key" : "Enter your master password";
-      lead.textContent = !device ? "Finishing the key update needs your master password on this computer."
+      lead.textContent = replacement === "recovery" ? "Your current key stays active until you confirm you saved the replacement."
+        : replacement === "password" ? "Enter your Recovery Key to replace the leaked password."
+        : !device ? "Finishing the key update needs your master password on this computer."
         : useKey ? "Revoking a device needs your Recovery Key on this computer. Astra doesn't save the key you type."
         : "Revoking a device needs your master password on this computer.";
       form.hidden = false;
@@ -2418,10 +2472,19 @@ function openKeyDialog(opener, target, mode) {
       if (running) return;
       const secret = withSecret ? field.input.value : null;
       if (withSecret && !secret.trim()) return field.input.focus();
+      if (replacement === "password") {
+        close(false);
+        return openNewPassword({ recoveryKey: secret });
+      }
       running = true;
       showProgress();
       let failure = null;
       try {
+        if (replacement === "recovery") {
+          await invoke("begin_recovery_replacement", { recoveryKey: secret });
+          close(false);
+          return route();
+        }
         await (device
           ? invoke("revoke_device", { device, password: useKey ? null : secret, recoveryKey: useKey ? secret : null })
           : invoke("continue_rotation", { password: secret }));
@@ -2437,6 +2500,7 @@ function openKeyDialog(opener, target, mode) {
       if (failure === "wrongPassword" || failure === "passwordRequired") return showForm("That password isn't right.");
       if (failure === "recoveryKeyWrong" || failure === "recoveryKeyMistyped") return showForm("That Recovery Key isn't right. Check each group against your copy.");
       if (failure === "credentialTooWeak" && !device && mode === "progress") return showForm(null);
+      if (replacement) return showForm("The Recovery Key hasn't changed. Try again.");
       close(false);
       state.resumeFailed = Boolean(failure) && !device;
       if ((await refreshStatus()).recoveryPending) return recoveryStep();
@@ -2451,7 +2515,7 @@ function openKeyDialog(opener, target, mode) {
         return;
       }
       await repaintSync();
-      if (state.sync?.rotation?.kind === "pending" || failure === "deviceRevoked" || !device) {
+      if (["pending", "replacingPassword"].includes(state.sync?.rotation?.kind) || failure === "deviceRevoked" || !device) {
         return (document.querySelector("#rotation-banner button") ?? opener)?.focus();
       }
       const retry = failure === "syncRateLimited" ? "Too many changes right now. Try again in a few minutes." : "Check your connection and try again.";
@@ -2635,7 +2699,7 @@ function syncPane() {
     }, "danger");
     deleteAccount.classList.add("sync-action");
     wrap.append(
-      ...(!sync.stopped && sync.rotation?.kind === "pending" ? [rotationBanner()] : []),
+      ...(!sync.stopped && ["pending", "replacingPassword"].includes(sync.rotation?.kind) ? [rotationBanner()] : []),
       sync.revoked && !sync.stopped ? revokedBanner(null) : h("div", { class: sync.stopped ? "warnbox bad" : "sync-state", role: sync.stopped ? "alert" : "status" },
         icon(sync.stopped || state.syncError ? "i-alert" : "i-check", false),
         h("strong", { text: sync.stopped ? "Sync stopped" : state.syncError ? "Couldn't sync" : "Sync is on" }),
@@ -2748,6 +2812,9 @@ function securityPane() {
   const canSet = keyringOnly && status.recoveryKeySaved;
   const setOne = canSet ? h("button", { class: "btn sec d", type: "button" }, "Set one") : null;
   setOne?.addEventListener("click", () => openSetPassword(setOne));
+  const canReplace = state.sync?.registered && state.sync.rotation.kind === "idle" && status.recoveryKeySaved;
+  const leaked = canReplace && status.password ? button("Replace leaked password", (event) => openKeyDialog(event.currentTarget, { replacement: "password" }, "key"), "sec") : null;
+  const recovery = canReplace ? button("Replace Recovery Key", (event) => openKeyDialog(event.currentTarget, { replacement: "recovery" }, "key"), "sec") : null;
   return [
     h("h2", { class: "t2", text: "Security" }),
     keyringOnly
@@ -2769,7 +2836,8 @@ function securityPane() {
     h(
       "dl",
       { class: "meta w" },
-      h("div", {}, h("dt", { text: "Master password" }), h("dd", {}, status.password ? "Set" : "Not set", setOne)),
+      h("div", {}, h("dt", { text: "Master password" }), h("dd", {}, status.password ? "Set" : "Not set", setOne, leaked)),
+      recovery ? h("div", {}, h("dt", { text: "Recovery Key" }), h("dd", {}, recovery)) : null,
       h("div", {}, h("dt", { text: "Lock after" }), h("dd", {}, lockAfterLabel(state.settings.lockAfter), change)),
       h("div", {}, h("dt", { text: "Lock when the screen locks" }), h("dd", { text: "Always" })),
     ),

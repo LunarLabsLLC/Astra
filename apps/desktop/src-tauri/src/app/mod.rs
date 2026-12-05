@@ -51,6 +51,7 @@ struct Session {
     protection: Protection,
     shown: BTreeMap<(VaultId, ItemId), Zeroizing<String>>,
     recovered: Option<Instant>,
+    replacement_recovery: Option<Arc<RecoveryKey>>,
 }
 
 struct SyncSnapshot {
@@ -153,7 +154,11 @@ impl Desktop {
             (
                 active.is_some(),
                 active.map(|(_, protection)| protection),
-                active.is_some_and(|(store, _)| store.has_pending_recovery_key()),
+                active.is_some_and(|(store, _)| store.has_pending_recovery_key())
+                    || guard
+                        .open
+                        .as_ref()
+                        .is_some_and(|session| session.replacement_recovery.is_some()),
                 active.map(|(store, _)| store.recovery_key_displayed()),
                 active.is_some_and(|(store, _)| store.master_password_needs_reentry()),
                 active.is_some_and(|(store, _)| store.anchor_warning().is_some()),
@@ -289,22 +294,29 @@ impl Desktop {
 
     pub fn take_recovery_key(&self) -> Outcome<Option<Vec<String>>> {
         self.with(|session| {
-            Ok(session.store.pending_recovery_key()?.map(|recovery_key| {
-                recovery_key
-                    .encode()
-                    .split('-')
-                    .map(str::to_owned)
-                    .collect()
-            }))
+            let pending = session.store.pending_recovery_key()?;
+            Ok(session
+                .replacement_recovery
+                .as_deref()
+                .or(pending.as_ref())
+                .map(|recovery_key| {
+                    recovery_key
+                        .encode()
+                        .split('-')
+                        .map(str::to_owned)
+                        .collect()
+                }))
         })
     }
 
     pub fn copy_recovery_key(&self) -> Outcome<u32> {
         let clear_after = self.settings().clear_after;
         self.with(|session| {
+            let pending = session.store.pending_recovery_key()?;
             let recovery_key = session
-                .store
-                .pending_recovery_key()?
+                .replacement_recovery
+                .as_deref()
+                .or(pending.as_ref())
                 .ok_or(UiError::NotFound)?;
             self.clipboard
                 .copy_secret(recovery_key.encode(), clear_after);
@@ -475,6 +487,7 @@ impl Desktop {
             protection,
             shown: BTreeMap::new(),
             recovered: recovered.then(|| self.now()),
+            replacement_recovery: None,
         });
         drop(guard);
         self.touch();
