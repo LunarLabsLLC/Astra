@@ -29,11 +29,22 @@ public struct RootView: View {
             case .unsupportedVault: UnsupportedVaultView()
             case .open:
                 MainTabs().sheet(isPresented: reentry) {
-                    PasswordSheet(
-                        intro: ("Enter your master password", model.devices.reentry ?? ""),
-                        button: "Continue",
-                        confirm: true
-                    ) { await model.devices.reenter($0) }
+                    if model.devices.asksForReentryRecoveryKey {
+                        RecoveryKeySheet(
+                            intro: ("Enter your Recovery Key", "Your encryption keys were updated. Use your Recovery Key to save your master password again."),
+                            error: model.devices.reentryRecoveryError,
+                            dismissOnSuccess: false
+                        ) { key in
+                            model.devices.stageReentryRecoveryKey(key)
+                            return nil
+                        }
+                    } else {
+                        PasswordSheet(
+                            intro: ("Enter your master password", model.devices.reentry ?? ""),
+                            button: "Continue",
+                            confirm: true
+                        ) { await model.devices.reenter($0) }
+                    }
                 }
             }
             if scenePhase != .active {
@@ -57,6 +68,7 @@ public struct RootView: View {
             PrivacyShield.shared.set(covered: phase != .active)
             model.sceneChanged(to: phase)
         }
+        .onChange(of: model.scrub) { model.devices.clearReentryRecoveryKey() }
         .onReceive(clock) { model.tick(now: $0) }
         .sheet(isPresented: $model.setNewPasswordAfterRecovery) { NewPasswordSheet() }
         .fullScreenCover(isPresented: .constant(model.devices.progress != nil)) {

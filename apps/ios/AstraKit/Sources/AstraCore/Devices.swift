@@ -127,7 +127,8 @@ package protocol DeviceService: AnyObject {
     func continueRotation(key: DeviceKey?, password: Data?) async throws
     func syncForKeyUpdate() async throws
     func passwordNeedsReentry() -> Bool
-    func reenterPassword(_ password: Data) async throws
+    var hardwareProtected: Bool { get }
+    func reenterPassword(_ password: Data, recoveryKey: Data?) async throws
     func show(_ text: String, failure: Bool)
 }
 
@@ -147,6 +148,13 @@ package final class DevicesModel: ObservableObject {
     @Published package private(set) var thisDeviceRevoked = false
     @Published package var keysReplaced = false
     @Published package private(set) var reentry: String?
+
+    @Published private var reentryRecoveryKey: Data?
+    @Published package private(set) var reentryRecoveryError: String?
+
+    package var asksForReentryRecoveryKey: Bool {
+        service?.hardwareProtected == false && reentryRecoveryKey == nil
+    }
 
     package weak var service: DeviceService?
     private let thisPlatform: String
@@ -177,7 +185,7 @@ package final class DevicesModel: ObservableObject {
         resumeFailed = false
         thisDeviceRevoked = false
         keysReplaced = false
-        reentry = nil
+        postponeReentry()
     }
 
     package static let noRevokeCredential = "Revoking a device from this iPhone needs a master password or a Recovery Key, and this vault has neither. Revoke it from another device."
@@ -191,7 +199,7 @@ package final class DevicesModel: ObservableObject {
 
     package func refreshReentry(received: Bool = false) {
         guard service?.passwordNeedsReentry() == true else {
-            reentry = nil
+            postponeReentry()
             return
         }
         reentry = received
@@ -199,27 +207,50 @@ package final class DevicesModel: ObservableObject {
             : "Your encryption keys were updated. Enter your master password to continue."
     }
 
+    package func stageReentryRecoveryKey(_ key: Data) {
+        guard reentry != nil, asksForReentryRecoveryKey else { return }
+        reentryRecoveryError = nil
+        reentryRecoveryKey = key
+    }
+
+    package func clearReentryRecoveryKey() {
+        reentryRecoveryKey = nil
+        reentryRecoveryError = nil
+    }
+
     package func postponeReentry() {
+        clearReentryRecoveryKey()
         reentry = nil
     }
 
     package func reenter(_ password: Data) async -> String? {
         guard let service, reentry != nil else { return nil }
+        let recoveryKey = reentryRecoveryKey
+        guard service.hardwareProtected || recoveryKey != nil else { return nil }
         do {
-            try await service.reenterPassword(password)
+            try await service.reenterPassword(password, recoveryKey: recoveryKey)
         } catch AstraError.PasswordTooWeak {
             return PasswordText.tooWeak
         } catch AstraError.Locked {
-            reentry = nil
+            postponeReentry()
             return nil
         } catch {
+            switch error as? AstraError {
+            case .WrongCredential?, .RecoveryKeyMistyped?, .InvalidInput?:
+                guard recoveryKey != nil else { break }
+                reentryRecoveryError = "That Recovery Key isn’t right. Check each group against your copy."
+                reentryRecoveryKey = nil
+                return reentryRecoveryError
+            default:
+                break
+            }
             if Self.cancelled(error) {
-                reentry = nil
+                postponeReentry()
                 return nil
             }
             return "Astra couldn’t save your master password. Try again."
         }
-        reentry = nil
+        postponeReentry()
         return nil
     }
 

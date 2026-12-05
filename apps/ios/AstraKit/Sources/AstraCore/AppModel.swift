@@ -920,20 +920,33 @@ extension AppModel: DeviceService {
         #if DEBUG
         if let demo = DemoDevices.active { return demo.reentry }
         #endif
-        return hardwareProtected && ((try? store.masterPasswordNeedsReentry()) ?? false)
+        return (try? store.masterPasswordNeedsReentry()) == true
     }
 
-    package func reenterPassword(_ password: Data) async throws {
+    package func reenterPassword(_ password: Data, recoveryKey: Data?) async throws {
         #if DEBUG
         if let demo = DemoDevices.active { return try await demo.reenter() }
         #endif
         try await whenSyncIdle()
-        guard phase == .open, let key = try await deviceKey(reason: "Save your master password") else { throw AstraError.Locked }
+        guard phase == .open else { throw AstraError.Locked }
         let session = sessionGeneration
+        let credential: Credential
+        let key: DeviceKey?
+        if let recoveryKey {
+            credential = .recoveryKey(recoveryKey: recoveryKey)
+            key = nil
+        } else {
+            guard hardwareProtected, let device = try await deviceKey(reason: "Save your master password") else {
+                throw AstraError.CredentialTooWeak
+            }
+            credential = .device(key: device)
+            key = device
+        }
+        guard phase == .open, session == sessionGeneration else { throw AstraError.Locked }
         let store = store
         try await Task.detached {
             try store.setMasterPassword(
-                credential: .device(key: key), password: password, profile: .standard,
+                credential: credential, password: password, profile: .standard,
                 mayHaveLeaked: false, recoveryKey: nil, key: key
             )
         }.value
