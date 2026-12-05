@@ -13,13 +13,24 @@ impl Client {
         signer: &SyncSigner<'_>,
         stamp: RequestStamp,
     ) -> Result<ClientRequest, SyncError> {
-        self.request(
-            Some(signer),
-            Operation::Devices,
-            "/devices?labels",
-            stamp,
-            Vec::new(),
-        )
+        self.list_devices(signer, stamp, "/devices?labels")
+    }
+
+    pub fn devices_without_labels(
+        &self,
+        signer: &SyncSigner<'_>,
+        stamp: RequestStamp,
+    ) -> Result<ClientRequest, SyncError> {
+        self.list_devices(signer, stamp, "/devices")
+    }
+
+    fn list_devices(
+        &self,
+        signer: &SyncSigner<'_>,
+        stamp: RequestStamp,
+        path: &str,
+    ) -> Result<ClientRequest, SyncError> {
+        self.request(Some(signer), Operation::Devices, path, stamp, Vec::new())
     }
 
     pub fn accept_devices(
