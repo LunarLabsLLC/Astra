@@ -197,6 +197,8 @@ package struct RevokeProgressView: View {
 package struct KeyUpdateBanner: View {
     @EnvironmentObject private var model: AppModel
 
+    @State private var enteringPassword = false
+
     package init() {}
 
     package var body: some View {
@@ -212,10 +214,25 @@ package struct KeyUpdateBanner: View {
             if devices.resumeFailed {
                 InlineError(text: "Couldn’t finish the key update. Check your connection and try again.")
             }
-            Button("Resume") { Task { await devices.resume() } }
+            Button("Resume") {
+                if devices.needsNewPassword || model.methods.password { enteringPassword = true }
+                else { Task { await devices.resume() } }
+            }
                 .astraButton(.secondary, busy: devices.resuming)
                 .disabled(devices.resuming || model.syncOffline)
                 .accessibilityIdentifier("resume-key-update")
+        }
+        .sheet(isPresented: $enteringPassword) {
+            PasswordSheet(
+                intro: (devices.needsNewPassword ? "Enter your new master password" : "Enter your master password",
+                        "Astra needs your password to finish the key update."),
+                button: "Finish the key update",
+                confirm: devices.needsNewPassword
+            ) { password in
+                if devices.needsNewPassword { return await model.resumePasswordReplacement(password) }
+                await devices.resume(password: password)
+                return devices.resumeFailed ? "Astra couldn’t finish the key update. Check your password and try again." : nil
+            }
         }
     }
 }

@@ -36,6 +36,7 @@ import gg.scala.astra.ffi.SyncTransport
 import gg.scala.astra.ffi.SyncedDevice
 import gg.scala.astra.ffi.UnlockMethods
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -655,29 +656,81 @@ class AppModel(
         return null
     }
 
+    fun beginRecoveryReplacement(recovery: ByteArray): String {
+        if (phase != Phase.OPEN || syncBusy || syncStatus?.registered != true) throw AstraException.NotAllowed()
+        return store.replaceRecoveryKey(Credential.RecoveryKey(recovery)).let { display ->
+            try { display.grouped() } finally { display.destroy() }
+        }
+    }
+
+    fun cancelRecoveryReplacement() {
+        runCatching { store.cancelRecoveryKeyReplacement() }
+    }
+
+    suspend fun confirmRecoveryReplacement(password: ByteArray?): String? =
+        changeSyncedCredential("Replace your Recovery Key") { key, transport ->
+            store.confirmRecoveryKeySynced(key, password, transport)
+        }
+
+    suspend fun replaceLeakedPassword(recovery: ByteArray, password: ByteArray): String? =
+        changeSyncedCredential("Replace your master password") { key, transport ->
+            store.setMasterPasswordSynced(
+                Credential.RecoveryKey(recovery), password, PasswordProfile.STANDARD, true, null, key, transport,
+            )
+        }
+
     suspend fun continueRotation(password: ByteArray?): String? {
-        val server = syncedServer()
-        val method = keys.method
+        val profile = (rotationStatus() as? RotationStatus.ReplacingPassword)?.profile
+        return changeSyncedCredential("Finish the key update", resuming = true) { key, transport ->
+            store.continueRotation(key, password, profile, transport)
+        }
+    }
+
+    private suspend fun changeSyncedCredential(
+        reason: String,
+        resuming: Boolean = false,
+        operation: (DeviceKey?, SyncTransport) -> Unit,
+    ): String? {
+        val started = session
         return try {
-            var key: DeviceKey? = null
-            if (method != null) {
+            val method = keys.method
+            val key = if (method == null) null else {
                 promptOpen = true
                 try {
-                    keys.authenticate("Finish the key update", method)
+                    keys.authenticate(reason, method)
+                    keys.load()
                 } finally {
                     promptOpen = false
                 }
-                key = keys.load()
             }
-            performSync(server, reportStatus = false) { store, transport ->
-                store.continueRotation(key, password, null, transport)
-            }
+            if (started != session) throw AstraException.Locked()
+            performSync(syncedServer(), reportStatus = false) { _, transport -> operation(key, transport) }
+            refreshMethods()
             show("Encryption keys updated.")
             null
+        } catch (error: CancellationException) {
+            throw error
         } catch (_: DeviceKeyException.Cancelled) {
-            null
-        } catch (_: Exception) {
-            "Astra couldn't finish the key update. Check your connection and try again."
+            "Confirmation was canceled."
+        } catch (error: Exception) {
+            if (started != session || phase != Phase.OPEN) return null
+            if (error is AstraException.NewPasswordRequired) {
+                return "Enter a different password. The old password can't be used."
+            }
+            when (rotationStatus()) {
+                is RotationStatus.ReplacingPassword, is RotationStatus.Unconfirmed, is RotationStatus.Delivering -> {
+                    if (resuming) return "Astra couldn't finish the key update. Try again."
+                    show("Key update started. Resume it from Sync.", failure = true)
+                    return null
+                }
+                else -> Unit
+            }
+            when (error) {
+                is AstraException.WrongCredential, is AstraException.RecoveryKeyMistyped, is AstraException.InvalidInput ->
+                    "Check the credential you entered and try again."
+                is AstraException.PasswordTooWeak -> PasswordText.TOO_WEAK
+                else -> "The credential hasn't changed. Try again."
+            }
         }
     }
 
@@ -746,7 +799,9 @@ class AppModel(
         if (phase != Phase.OPEN || syncStatus?.registered != true || server == null) return
         viewModelScope.launch {
             try {
-                if (rotationStatus() !is RotationStatus.Idle) {
+                val rotation = rotationStatus()
+                if (rotation is RotationStatus.ReplacingPassword) return@launch
+                if (rotation !is RotationStatus.Idle) {
                     performSync(server, reportStatus = false) { store, transport ->
                         store.continueRotation(key, password, null, transport)
                     }

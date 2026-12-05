@@ -11,6 +11,7 @@ pub enum UiError {
     NoVault,
     WrongPassword,
     WeakPassword,
+    NewPasswordRequired,
     PasswordRequired,
     KeyMissing,
     Keyring,
@@ -65,6 +66,7 @@ impl From<VaultError> for UiError {
     fn from(error: VaultError) -> Self {
         match error {
             VaultError::Crypto(CryptoError::Decrypt) => Self::WrongPassword,
+            VaultError::PasswordChangeRequired => Self::NewPasswordRequired,
             VaultError::WeakPassword => Self::WeakPassword,
             VaultError::AlreadyExists => Self::Exists,
             VaultError::Stale => Self::Stale,

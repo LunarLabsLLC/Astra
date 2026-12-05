@@ -26,6 +26,7 @@ pub enum RotationStatus {
     Local,
     Unconfirmed { revoking_device_id: Option<String> },
     Delivering,
+    ReplacingPassword { profile: PasswordProfile },
 }
 
 #[uniffi::export]
@@ -118,6 +119,13 @@ impl AstraStore {
         })
     }
 
+    pub fn cancel_recovery_key_replacement(&self) -> Result<(), AstraError> {
+        self.with(|session| {
+            session.pending_recovery_key = None;
+            Ok(())
+        })
+    }
+
     pub fn confirm_recovery_key_synced(
         &self,
         key: Option<DeviceKey>,
@@ -128,6 +136,9 @@ impl AstraStore {
             let epoch = session.epoch;
             if !session.store.is_synced() {
                 return Err(AstraError::NotAllowed);
+            }
+            if session.store.has_master_password()? && password.is_none() {
+                return Err(AstraError::CredentialTooWeak);
             }
             let recovery_key = session
                 .pending_recovery_key
@@ -143,16 +154,14 @@ impl AstraStore {
             let store = &mut session.store;
             let locked = || self.is_cancelled(epoch);
             let link = SyncLink::new(transport.as_ref(), &locked);
-            let prepared = Client::open(store)
-                .map_err(AstraError::from)
-                .and_then(|mut client| link.run_sync(store, &mut client, None))
-                .and_then(|()| {
-                    Ok(store.rotate_keys_synced(Rotation {
-                        recovery: RotationRecovery::Replace(&recovery_key),
-                        device_key,
-                        password,
-                    })?)
-                });
+            let prepared = link.stage_credential_rotation(
+                store,
+                Rotation {
+                    recovery: RotationRecovery::Replace(&recovery_key),
+                    device_key,
+                    password,
+                },
+            );
             if let Err(error) = prepared {
                 session.pending_recovery_key = Some(recovery_key);
                 return Err(device_failure(platform.as_ref(), error));
@@ -242,6 +251,11 @@ impl AstraStore {
             if !session.store.is_synced() {
                 return Err(AstraError::NotAllowed);
             }
+            if new_password_profile.is_some()
+                && session.store.rotation_password_profile()?.is_none()
+            {
+                return Err(AstraError::NotAllowed);
+            }
             let platform = key.as_ref().map(PlatformKey::new);
             let device_key = platform
                 .as_ref()
@@ -267,6 +281,14 @@ impl AstraStore {
 
 pub fn rotation_status(store: &VaultStore) -> Result<RotationStatus, AstraError> {
     if let Some(outgoing) = store.outgoing_rotation()? {
+        if let Some(profile) = store.rotation_password_profile()? {
+            return Ok(RotationStatus::ReplacingPassword {
+                profile: match profile {
+                    Argon2Profile::Standard => PasswordProfile::Standard,
+                    Argon2Profile::Constrained => PasswordProfile::Constrained,
+                },
+            });
+        }
         return Ok(RotationStatus::Unconfirmed {
             revoking_device_id: outgoing.revoking.map(|device| hex(&device.0)),
         });
@@ -338,6 +360,17 @@ impl SyncLink<'_> {
         self.upload_label(store, store.device_id(), label)
     }
 
+    pub fn stage_credential_rotation(
+        &self,
+        store: &mut VaultStore,
+        rotation: Rotation<'_>,
+    ) -> Result<(), AstraError> {
+        let mut client = Client::open(store)?;
+        self.run_sync(store, &mut client, None)?;
+        store.rotate_keys_synced(rotation)?;
+        Ok(())
+    }
+
     pub fn complete_rotation(
         &self,
         store: &mut VaultStore,
@@ -360,6 +393,20 @@ impl SyncLink<'_> {
         password: Option<RotationPassword<'_>>,
     ) -> Result<bool, AstraError> {
         if store.outgoing_rotation()?.is_some() {
+            if let Some(expected) = store.rotation_password_profile()? {
+                let Some(RotationPassword::New(bytes, profile)) = password else {
+                    return Err(AstraError::NewPasswordRequired);
+                };
+                if profile != expected {
+                    return Err(AstraError::NotAllowed);
+                }
+                store.validate_new_rotation_password(bytes)?;
+            }
+            if store.recovery_rotation_needs_password()?
+                && !matches!(password, Some(RotationPassword::Current(_)))
+            {
+                return Err(AstraError::CredentialTooWeak);
+            }
             self.install_outgoing(store, device_key, password)?;
         }
         self.deliver_rotation(store)?;

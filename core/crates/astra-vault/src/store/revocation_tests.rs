@@ -245,24 +245,47 @@ fn a_synced_leaked_password_rotation_installs_only_with_a_new_password() {
         .rotate_keys_synced(Rotation {
             recovery: RotationRecovery::None,
             device_key: None,
-            password: Some(RotationPassword::New(
-                replacement,
-                Argon2Profile::Constrained,
-            )),
+            password: Some(RotationPassword::New(replacement, Argon2Profile::Standard)),
         })
         .unwrap();
     let receipt = receipt(&first, &receipt_key, outgoing.head);
+    drop(first);
+    let mut first = VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
+    assert_eq!(
+        first.rotation_password_profile().unwrap(),
+        Some(Argon2Profile::Standard)
+    );
+    assert_eq!(
+        first.install_outgoing(None, None, &receipt),
+        Err(VaultError::PasswordChangeRequired)
+    );
     assert_eq!(
         first.install_outgoing(None, Some(RotationPassword::Current(PASSWORD)), &receipt),
+        Err(VaultError::PasswordChangeRequired)
+    );
+    assert_eq!(
+        first.install_outgoing(
+            None,
+            Some(RotationPassword::New(
+                replacement,
+                Argon2Profile::Constrained
+            )),
+            &receipt,
+        ),
+        Err(VaultError::Downgrade)
+    );
+    assert_eq!(
+        first.install_outgoing(
+            None,
+            Some(RotationPassword::New(PASSWORD, Argon2Profile::Standard)),
+            &receipt,
+        ),
         Err(VaultError::PasswordChangeRequired)
     );
     first
         .install_outgoing(
             None,
-            Some(RotationPassword::New(
-                replacement,
-                Argon2Profile::Constrained,
-            )),
+            Some(RotationPassword::New(replacement, Argon2Profile::Standard)),
             &receipt,
         )
         .unwrap();
@@ -287,7 +310,7 @@ fn an_unsent_synced_rotation_is_dropped_and_a_sent_one_waits_for_the_server() {
     );
 
     first
-        .prepare_rotation(&RotationRecovery::None, Some(revoked), false, false)
+        .prepare_rotation(&RotationRecovery::None, Some(revoked), false, None)
         .unwrap();
     assert!(first.rotation_pending().unwrap());
     drop(first);

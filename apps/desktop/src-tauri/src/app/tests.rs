@@ -1831,9 +1831,22 @@ fn a_revoke_checks_the_credential_on_this_computer_before_any_request() {
 fn an_unsynced_vault_has_no_devices_and_no_key_update_to_finish() {
     let fixture = fixture(true);
     fixture.desktop.create_vault(None).unwrap();
-    saved_recovery_key(&fixture.desktop);
+    let recovery = saved_recovery_key(&fixture.desktop);
     assert_eq!(fixture.desktop.devices(), Err(UiError::SyncNotReady));
-    assert_eq!(fixture.desktop.continue_rotation(None), Ok(()));
+    assert_eq!(fixture.desktop.continue_rotation(None, false), Ok(()));
+    assert_eq!(
+        fixture.desktop.continue_rotation(None, true),
+        Err(UiError::SyncNotReady)
+    );
+    assert_eq!(
+        fixture.desktop.begin_recovery_replacement(&recovery),
+        Err(UiError::SyncNotReady)
+    );
+    assert_eq!(fixture.desktop.take_recovery_key(), Ok(None));
+    assert_eq!(
+        fixture.desktop.finish_recovery_replacement(true, None),
+        Err(UiError::NotFound)
+    );
     let view = serde_json::to_value(fixture.desktop.sync_status().unwrap()).unwrap();
     assert_eq!(view["rotation"], serde_json::json!({ "kind": "idle" }));
     assert_eq!(view["revoked"], false);
@@ -1848,13 +1861,13 @@ fn finishing_a_key_update_checks_the_password_before_any_request() {
     assert_eq!(
         fixture
             .desktop
-            .continue_rotation(Some(Zeroizing::new("wrong password".to_owned()))),
+            .continue_rotation(Some(Zeroizing::new("wrong password".to_owned())), false),
         Err(UiError::WrongPassword)
     );
     assert_eq!(
         fixture
             .desktop
-            .continue_rotation(Some(Zeroizing::new(PASSWORD.to_owned()))),
+            .continue_rotation(Some(Zeroizing::new(PASSWORD.to_owned())), false),
         Ok(())
     );
 }

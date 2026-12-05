@@ -35,6 +35,7 @@ import gg.scala.astra.ui.components.InlineError
 import gg.scala.astra.ui.components.Screen
 import gg.scala.astra.ui.components.SectionLabel
 import gg.scala.astra.ui.components.TextInput
+import gg.scala.astra.ui.onboarding.RecoveryKeyStep
 import gg.scala.astra.ui.theme.Palette
 import gg.scala.astra.ui.theme.Space
 import gg.scala.astra.ui.theme.Type
@@ -102,10 +103,21 @@ private fun SyncOnScreen(model: AppModel, back: () -> Unit, pair: () -> Unit) {
     val server = status.serverUrl ?: return
     var error by remember { mutableStateOf<String?>(null) }
     var revoking by remember { mutableStateOf<SyncedDevice?>(null) }
+    var credentialAction by remember { mutableStateOf<CredentialAction?>(null) }
+    var replacementKey by remember { mutableStateOf<String?>(null) }
     var confirmingDelete by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var rotation by remember { mutableStateOf(model.rotationStatus()) }
     LaunchedEffect(Unit) { runCatching { model.loadDevices() } }
+    val closeRecovery = {
+        model.cancelRecoveryReplacement()
+        replacementKey = null
+        rotation = model.rotationStatus()
+    }
+    replacementKey?.let { recovery ->
+        RecoveryKeyStep(model, null, replacementKey = recovery, cancel = closeRecovery, done = closeRecovery)
+        return
+    }
     val last = status.vaults.mapNotNull { it.lastSyncedMs }.maxOrNull()
     Screen("Sync", back, bottom = {
         AstraButton("Sync now", {
@@ -122,11 +134,22 @@ private fun SyncOnScreen(model: AppModel, back: () -> Unit, pair: () -> Unit) {
         if (rotation != null && rotation !is RotationStatus.Idle) {
             Banner("Encryption keys are being updated", "Finish the update so your other devices keep syncing.", warning = true)
             AstraButton("Finish the key update", {
-                scope.launch {
+                if (rotation is RotationStatus.ReplacingPassword || model.methods.password) {
+                    credentialAction = CredentialAction.RESUME
+                }
+                else scope.launch {
                     error = model.continueRotation(null)
                     rotation = model.rotationStatus()
                 }
             }, kind = ButtonKind.SECONDARY)
+        }
+        if (rotation is RotationStatus.Idle && !model.syncStopped && model.methods.recoveryKey) {
+            if (model.methods.password) {
+                AstraButton("Replace leaked password", { credentialAction = CredentialAction.PASSWORD },
+                    kind = ButtonKind.SECONDARY, enabled = !model.syncBusy)
+            }
+            AstraButton("Replace Recovery Key", { credentialAction = CredentialAction.RECOVERY },
+                kind = ButtonKind.SECONDARY, enabled = !model.syncBusy)
         }
         SectionLabel("Devices")
         val devices = model.devices
@@ -166,6 +189,17 @@ private fun SyncOnScreen(model: AppModel, back: () -> Unit, pair: () -> Unit) {
             busy = deleting,
         )
         error?.let { InlineError(it) }
+    }
+    credentialAction?.let { action ->
+        CredentialDialog(
+            model, action,
+            dismiss = { credentialAction = null },
+            finished = { key ->
+                credentialAction = null
+                replacementKey = key
+                rotation = model.rotationStatus()
+            },
+        )
     }
     revoking?.let { device ->
         RevokeDialog(model, device, dismiss = { revoking = null }) { message ->
@@ -212,22 +246,57 @@ private fun deviceDetail(device: SyncedDevice): String {
 
 @Composable
 private fun RevokeDialog(model: AppModel, device: SyncedDevice, dismiss: () -> Unit, finished: (String?) -> Unit) {
+    CredentialDialog(model, CredentialAction.REVOKE, dismiss, finished, device)
+}
+
+private enum class CredentialAction { REVOKE, PASSWORD, RECOVERY, RESUME }
+
+@Composable
+private fun CredentialDialog(
+    model: AppModel,
+    action: CredentialAction,
+    dismiss: () -> Unit,
+    finished: (String?) -> Unit,
+    device: SyncedDevice? = null,
+) {
     val scope = rememberCoroutineScope()
     var secret by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var again by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    val usePassword = model.methods.password
-    val useRecovery = !usePassword && !model.hardwareProtected && model.methods.recoveryKey
-    val name = AppModel.deviceTitle(device)
+    var error by remember { mutableStateOf<String?>(null) }
+    val revoke = action == CredentialAction.REVOKE
+    val resumeNew = action == CredentialAction.RESUME && model.rotationStatus() is RotationStatus.ReplacingPassword
+    val usePassword = (revoke || (action == CredentialAction.RESUME && !resumeNew)) && model.methods.password
+    val useRecovery = if (revoke) !usePassword && !model.hardwareProtected && model.methods.recoveryKey
+        else action != CredentialAction.RESUME
+    val newPassword = action == CredentialAction.PASSWORD || resumeNew
+    val name = device?.let { AppModel.deviceTitle(it) }
+    val title = when (action) {
+        CredentialAction.REVOKE -> "Revoke $name?"
+        CredentialAction.PASSWORD -> "Replace a leaked master password"
+        CredentialAction.RECOVERY -> "Replace your Recovery Key"
+        CredentialAction.RESUME -> "Finish the key update"
+    }
     AlertDialog(
         onDismissRequest = { if (!busy) dismiss() },
-        title = { Text("Revoke $name?") },
+        title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Space.s3)) {
-                Text("$name stops syncing and Astra updates the encryption keys on your other devices.")
-                when {
-                    usePassword -> TextInput("Master password", secret, { secret = it }, secure = true)
-                    useRecovery -> TextInput("Recovery Key", secret, { secret = it }, mono = true)
+                when (action) {
+                    CredentialAction.REVOKE -> Text("$name stops syncing and Astra updates the encryption keys on your other devices.")
+                    CredentialAction.PASSWORD -> Text("Astra will also replace the encryption keys for your synced vaults.")
+                    CredentialAction.RECOVERY -> Text("Your current key stays active until you confirm you saved the replacement.")
+                    CredentialAction.RESUME -> Text(if (resumeNew) "Enter the new password to finish the key update."
+                        else "Enter your master password to finish the key update.")
                 }
+                if (usePassword) TextInput("Master password", secret, { secret = it }, secure = true)
+                if (useRecovery) TextInput("Recovery Key", secret, { secret = it }, mono = true)
+                if (newPassword) {
+                    TextInput("New master password", password, { password = it }, secure = true)
+                    TextInput("Type it again", again, { again = it }, secure = true)
+                }
+                error?.let { InlineError(it) }
             }
         },
         confirmButton = {
@@ -235,18 +304,41 @@ private fun RevokeDialog(model: AppModel, device: SyncedDevice, dismiss: () -> U
                 {
                     busy = true
                     scope.launch {
-                        val message = model.revoke(
-                            device,
-                            password = if (usePassword) secret.toByteArray() else null,
-                            recoveryKey = if (useRecovery) secret.trim() else null,
-                        )
-                        busy = false
-                        dismiss()
-                        finished(message)
+                        val entered = (if (useRecovery) secret.trim() else secret).toByteArray()
+                        val replacement = password.toByteArray()
+                        password = ""
+                        again = ""
+                        try {
+                            when (action) {
+                                CredentialAction.REVOKE -> {
+                                    val message = model.revoke(checkNotNull(device),
+                                        password = if (usePassword) secret.toByteArray() else null,
+                                        recoveryKey = if (useRecovery) secret.trim() else null)
+                                    dismiss()
+                                    finished(message)
+                                }
+                                CredentialAction.PASSWORD -> {
+                                    error = model.replaceLeakedPassword(entered, replacement)
+                                    if (error == null) finished(null)
+                                }
+                                CredentialAction.RECOVERY -> finished(model.beginRecoveryReplacement(entered))
+                                CredentialAction.RESUME -> {
+                                    error = model.continueRotation(if (resumeNew) replacement else entered)
+                                    if (error == null) finished(null)
+                                }
+                            }
+                        } catch (_: AstraException) {
+                            error = "Astra couldn’t verify that credential. Try again."
+                        } finally {
+                            entered.fill(0)
+                            replacement.fill(0)
+                            busy = false
+                        }
                     }
                 },
-                enabled = !busy && (secret.isNotEmpty() || (!usePassword && !useRecovery)),
-            ) { Text("Revoke", color = Palette.danger) }
+                enabled = !busy && (!(usePassword || useRecovery) || secret.isNotBlank()) &&
+                    (!newPassword || (password.isNotEmpty() && password == again)),
+            ) { Text(if (revoke) "Revoke" else "Continue", color = if (revoke) Palette.danger else Palette.accent) }
         },
         dismissButton = { TextButton(dismiss, enabled = !busy) { Text("Cancel") } },
     )

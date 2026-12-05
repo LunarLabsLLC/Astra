@@ -1,6 +1,7 @@
 import AstraCore
 import AstraDesign
 import AstraFFI
+import AstraOnboarding
 import SwiftUI
 
 package struct SyncView: View {
@@ -20,6 +21,13 @@ package struct SyncView: View {
     @State private var confirmingDelete = false
     @State private var deleting = false
     @State private var deleteError: String?
+    @State private var authorizeCredential = false
+    @State private var replacingRecovery = false
+    @State private var enterNewPassword = false
+    @State private var reenterRecovery = false
+    @State private var saveReplacement = false
+    @State private var enteredRecovery: Data?
+    @State private var replacementRecovery = ""
 
     package init() {}
 
@@ -65,8 +73,56 @@ package struct SyncView: View {
         .navigationTitle("Sync")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $pairing) { PairingFlow(server: server) }
+        .sheet(isPresented: $authorizeCredential, onDismiss: {
+            if !replacementRecovery.isEmpty { saveReplacement = true }
+            else if enteredRecovery != nil { enterNewPassword = true }
+        }) {
+            RecoveryKeySheet(
+                intro: ("Enter your Recovery Key", replacingRecovery
+                    ? "Astra keeps your current key active until you confirm you saved the replacement."
+                    : "Replacing a leaked password also updates the encryption keys for your synced vaults.")
+            ) { key in
+                if replacingRecovery {
+                    do { replacementRecovery = try model.beginSyncedRecoveryReplacement(key) }
+                    catch { return "Astra couldn’t verify that Recovery Key. Try again." }
+                } else {
+                    enteredRecovery = key
+                }
+                return nil
+            }
+        }
+        .sheet(isPresented: $enterNewPassword, onDismiss: {
+            enteredRecovery = nil
+            if reenterRecovery {
+                reenterRecovery = false
+                authorizeCredential = true
+            }
+        }) {
+            PasswordSheet(
+                intro: ("Set a new master password", "Use a password you haven’t used before."),
+                button: "Replace master password",
+                alternative: ("Use a different Recovery Key", {
+                    reenterRecovery = true
+                    enterNewPassword = false
+                }),
+                confirm: true
+            ) { password in
+                guard let key = enteredRecovery else { return "Enter your Recovery Key again." }
+                return await model.replaceLeakedPassword(password, recoveryKey: key)
+            }
+        }
+        .sheet(isPresented: $saveReplacement, onDismiss: {
+            model.cancelSyncedRecoveryReplacement()
+            replacementRecovery = ""
+        }) {
+            RecoveryKeyStep(replacementKey: replacementRecovery, confirm: { await model.confirmSyncedRecoveryReplacement($0) },
+                            cancel: { saveReplacement = false }, done: { _ in saveReplacement = false })
+        }
         .onDisappear { invite = "" }
-        .onChange(of: model.scrub) { _, _ in invite = "" }
+        .onChange(of: model.scrub) { _, _ in
+            invite = ""
+            if !model.syncBusy && !enterNewPassword { enteredRecovery = nil }
+        }
         .task(id: registered) { await model.refreshScalaCloudLink() }
         .task(id: registered) {
             guard registered, !model.syncStopped, !model.devices.thisDeviceRevoked else { return }
@@ -222,6 +278,22 @@ package struct SyncView: View {
                     .disabled(model.syncBusy || model.syncOffline || model.syncStopped || !model.syncReady)
                     .padding(Space.s4)
                 }
+            }
+            if !revoked && !model.syncStopped && !model.devices.interrupted && model.methods.recoveryKey {
+                if model.methods.password {
+                    Button("Replace leaked password") {
+                        replacingRecovery = false
+                        authorizeCredential = true
+                    }
+                    .astraButton(.secondary)
+                    .disabled(model.syncBusy)
+                }
+                Button("Replace Recovery Key") {
+                    replacingRecovery = true
+                    authorizeCredential = true
+                }
+                .astraButton(.secondary)
+                .disabled(model.syncBusy)
             }
             SectionLabel(text: "Vaults")
             Card {

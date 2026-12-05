@@ -636,12 +636,17 @@ package struct Scaffold<Header: View, Content: View, Bottom: View>: View {
 
 package struct CloseButton: ToolbarContent {
     @Environment(\.dismiss) private var dismiss
+    private let disabled: Bool
 
-    package init() {}
+    package init(disabled: Bool = false) {
+        self.disabled = disabled
+    }
 
     package var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button { dismiss() } label: { Image(systemName: "xmark") }.accessibilityLabel("Close")
+            Button { dismiss() } label: { Image(systemName: "xmark") }
+                .accessibilityLabel("Close")
+                .disabled(disabled)
         }
     }
 }

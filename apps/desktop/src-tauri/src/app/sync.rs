@@ -164,7 +164,13 @@ pub struct SyncView {
 #[serde(rename_all = "camelCase", tag = "kind")]
 enum RotationView {
     Idle,
-    Pending { revoking: Option<String> },
+    Pending {
+        revoking: Option<String>,
+    },
+    ReplacingPassword {
+        #[serde(skip)]
+        profile: astra_crypto::Argon2Profile,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -560,21 +566,41 @@ impl Desktop {
     }
 
     pub fn sync(&self, setup: Option<(String, Option<Zeroizing<String>>)>) -> Outcome<()> {
-        self.finish_sync(setup, None)
+        self.finish_sync(setup, None, None)
     }
 
-    pub fn continue_rotation(&self, password: Option<Zeroizing<String>>) -> Outcome<()> {
-        self.finish_sync(None, password)
+    pub fn continue_rotation(
+        &self,
+        password: Option<Zeroizing<String>>,
+        new_password: bool,
+    ) -> Outcome<()> {
+        let profile = if new_password {
+            match self.sync_status()?.rotation {
+                RotationView::ReplacingPassword { profile } => Some(profile),
+                _ => return Err(UiError::SyncNotReady),
+            }
+        } else {
+            None
+        };
+        self.finish_sync(None, password, profile)
     }
 
     fn finish_sync(
         &self,
         setup: Option<(String, Option<Zeroizing<String>>)>,
         password: Option<Zeroizing<String>>,
+        new_password: Option<astra_crypto::Argon2Profile>,
     ) -> Outcome<()> {
         let setting_up = setup.is_some();
         let start = |session: &mut Session| {
-            if let Some(password) = &password {
+            if let Some(profile) = new_password
+                && session.store.rotation_password_profile()? != Some(profile)
+            {
+                return Err(UiError::SyncNotReady);
+            }
+            if let Some(password) = &password
+                && new_password.is_none()
+            {
                 session
                     .store
                     .reauthenticate(Unlock::Password(password.as_bytes()))?;
@@ -590,15 +616,137 @@ impl Desktop {
                 setup,
                 transport,
                 device_key.as_ref().map(|key| key as &dyn DeviceWrappingKey),
-                password
-                    .as_ref()
-                    .map(|password| RotationPassword::Current(password.as_bytes())),
+                password.as_ref().map(|password| {
+                    if let Some(profile) = new_password {
+                        RotationPassword::New(password.as_bytes(), profile)
+                    } else {
+                        RotationPassword::Current(password.as_bytes())
+                    }
+                }),
             )
         })?;
         if updated == Some(true) {
             self.keys_updated.store(true, Ordering::SeqCst);
         }
         Ok(())
+    }
+
+    pub fn replace_leaked_password(&self, recovery: &str, password: &str) -> Outcome<()> {
+        if Self::password_strength(password) == astra_vault::PasswordStrength::Weak {
+            return Err(UiError::WeakPassword);
+        }
+        let recovery = recovery_key(recovery)?;
+        let key = self.sealed_device_key()?;
+        let result = self.online(
+            |session| Ok(registered(&session.store)),
+            |store, transport| {
+                store
+                    .reauthenticate(Unlock::RecoveryKey(&recovery))
+                    .map_err(wrong_recovery_key)?;
+                let rotation = Rotation {
+                    recovery: RotationRecovery::Entered(&recovery),
+                    device_key: key.as_ref().map(|key| key as &dyn DeviceWrappingKey),
+                    password: Some(RotationPassword::New(password.as_bytes(), super::PROFILE)),
+                };
+                let (device_key, password) = (rotation.device_key, rotation.password);
+                transport
+                    .link(|link| link.stage_credential_rotation(store, rotation))
+                    .map_err(sync_error)?;
+                transport
+                    .link(|link| link.complete_rotation(store, device_key, password))
+                    .map_err(sync_error)?;
+                Ok(())
+            },
+        )?;
+        result.ok_or(UiError::SyncNotReady)
+    }
+
+    pub fn begin_recovery_replacement(&self, recovery: &str) -> Outcome<()> {
+        let recovery = recovery_key(recovery)?;
+        self.with(|session| {
+            if !registered(&session.store) || session.store.rotation_pending()? {
+                return Err(UiError::SyncNotReady);
+            }
+            session
+                .store
+                .reauthenticate(Unlock::RecoveryKey(&recovery))
+                .map_err(wrong_recovery_key)?;
+            session.replacement_recovery = Some(std::sync::Arc::new(
+                astra_crypto::RecoveryKey::generate().map_err(|_| UiError::Internal)?,
+            ));
+            Ok(())
+        })
+    }
+
+    pub fn finish_recovery_replacement(
+        &self,
+        saved: bool,
+        password: Option<Zeroizing<String>>,
+    ) -> Outcome<()> {
+        if !saved {
+            return self.with(|session| {
+                session.replacement_recovery = None;
+                Ok(())
+            });
+        }
+        let device_key = self.sealed_device_key()?;
+        let recovery = self.with(|session| {
+            session
+                .replacement_recovery
+                .clone()
+                .ok_or(UiError::NotFound)
+        })?;
+        let staged = std::cell::Cell::new(false);
+        let result = self.online(
+            |session| {
+                if !registered(&session.store)
+                    || !session
+                        .replacement_recovery
+                        .as_ref()
+                        .is_some_and(|pending| std::sync::Arc::ptr_eq(pending, &recovery))
+                {
+                    return Err(UiError::SyncNotReady);
+                }
+                if session.store.has_master_password()? {
+                    let password = password.as_ref().ok_or(UiError::PasswordRequired)?;
+                    session
+                        .store
+                        .reauthenticate(Unlock::Password(password.as_bytes()))?;
+                }
+                Ok(true)
+            },
+            |store, transport| {
+                let rotation = Rotation {
+                    recovery: RotationRecovery::Replace(&recovery),
+                    device_key: device_key.as_ref().map(|key| key as &dyn DeviceWrappingKey),
+                    password: password
+                        .as_ref()
+                        .map(|password| RotationPassword::Current(password.as_bytes())),
+                };
+                let (device_key, password) = (rotation.device_key, rotation.password);
+                transport
+                    .link(|link| link.stage_credential_rotation(store, rotation))
+                    .map_err(sync_error)?;
+                staged.set(true);
+                transport
+                    .link(|link| link.complete_rotation(store, device_key, password))
+                    .map_err(sync_error)?;
+                Ok(())
+            },
+        );
+        if staged.get() {
+            let _ = self.with(|session| {
+                if session
+                    .replacement_recovery
+                    .as_ref()
+                    .is_some_and(|pending| std::sync::Arc::ptr_eq(pending, &recovery))
+                {
+                    session.replacement_recovery = None;
+                }
+                Ok(())
+            });
+        }
+        result?.ok_or(UiError::NotFound)
     }
 
     pub fn dismiss_key_update(&self) {
@@ -921,6 +1069,12 @@ fn rotation(store: &VaultStore) -> Outcome<RotationView> {
         RotationStatus::Unconfirmed { revoking_device_id } => RotationView::Pending {
             revoking: revoking_device_id,
         },
+        RotationStatus::ReplacingPassword { profile } => RotationView::ReplacingPassword {
+            profile: match profile {
+                astra_ffi::PasswordProfile::Standard => astra_crypto::Argon2Profile::Standard,
+                astra_ffi::PasswordProfile::Constrained => astra_crypto::Argon2Profile::Constrained,
+            },
+        },
         RotationStatus::Delivering => RotationView::Pending { revoking: None },
         RotationStatus::Idle | RotationStatus::Local => RotationView::Idle,
     })
@@ -997,6 +1151,8 @@ fn sync_error(error: AstraError) -> UiError {
         AstraError::DeviceRevoked => UiError::DeviceRevoked,
         AstraError::KeyUpdateRequired => UiError::KeyUpdateRequired,
         AstraError::RekeyPending => UiError::RekeyPending,
+        AstraError::PasswordTooWeak => UiError::WeakPassword,
+        AstraError::NewPasswordRequired => UiError::NewPasswordRequired,
         AstraError::CredentialTooWeak => UiError::CredentialTooWeak,
         AstraError::Storage => UiError::Storage,
         _ => UiError::SyncFailed,

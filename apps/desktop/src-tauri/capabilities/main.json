@@ -60,6 +60,8 @@
     "allow-cloud-cancel",
     "allow-sync-devices",
     "allow-revoke-device",
+    "allow-begin-recovery-replacement",
+    "allow-finish-recovery-replacement",
     "allow-continue-rotation",
     "allow-dismiss-key-update"
   ]

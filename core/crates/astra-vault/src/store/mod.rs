@@ -1334,7 +1334,7 @@ impl VaultStore {
         self.keyring.backup_auth()
     }
 
-    pub(crate) fn has_master_password(&self) -> Result<bool, VaultError> {
+    pub fn has_master_password(&self) -> Result<bool, VaultError> {
         Ok(db::slot(&self.connection, PASSWORD_SLOT)?.is_some())
     }
 

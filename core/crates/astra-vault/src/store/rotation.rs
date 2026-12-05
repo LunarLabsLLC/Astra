@@ -81,6 +81,7 @@ pub(crate) struct Plan {
     pub(crate) epoch: u64,
     pub(crate) reason: Reason,
     pub(crate) new_password: bool,
+    pub(super) password_profile: Option<Argon2Profile>,
 }
 
 impl Plan {
@@ -90,6 +91,9 @@ impl Plan {
             epoch: self.epoch,
             reason: self.reason.name().to_owned(),
             new_password: self.new_password,
+            password_profile: self
+                .password_profile
+                .map(|profile| profile.name().to_owned()),
         })
     }
 
@@ -102,6 +106,11 @@ impl Plan {
             epoch: wire.epoch,
             reason: Reason::from_name(&wire.reason).ok_or(VaultError::InvalidField)?,
             new_password: wire.new_password,
+            password_profile: wire
+                .password_profile
+                .as_deref()
+                .map(|profile| Argon2Profile::from_name(profile).ok_or(VaultError::InvalidField))
+                .transpose()?,
         })
     }
 }
@@ -112,6 +121,8 @@ struct WirePlan {
     epoch: u64,
     reason: String,
     new_password: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    password_profile: Option<String>,
 }
 
 pub(crate) fn seal_rotation_blob(
@@ -252,8 +263,8 @@ impl RotationSeals<'_> {
         self.password.is_none()
     }
 
-    pub(super) const fn new_password_requested(&self) -> bool {
-        self.new_password
+    pub(super) fn new_password_profile(&self) -> Option<Argon2Profile> {
+        self.new_password.then_some(self.argon2)
     }
 }
 
@@ -379,6 +390,16 @@ impl VaultStore {
         self.account.password_reentry
     }
 
+    pub fn rotation_password_profile(&self) -> Result<Option<Argon2Profile>, VaultError> {
+        let Some(bytes) = db::slot(&self.connection, PENDING_EPOCH_SLOT)? else {
+            return Ok(None);
+        };
+        let plan = Plan::from_cbor(&bytes)?;
+        Ok(plan
+            .new_password
+            .then(|| plan.password_profile.unwrap_or(self.argon2)))
+    }
+
     pub fn rotation_pending(&self) -> Result<bool, VaultError> {
         Ok(db::slot(&self.connection, PENDING_EPOCH_SLOT)?.is_some())
     }
@@ -402,7 +423,7 @@ impl VaultStore {
             &rotation.recovery,
             revoke,
             recovery_signer.is_some(),
-            seals.new_password,
+            seals.new_password_profile(),
         )?;
         interrupt(Stage::Prepared)?;
         let replacement = match rotation.recovery {
@@ -496,7 +517,7 @@ impl VaultStore {
                 (Some(password), false, self.argon2)
             }
             Some(RotationPassword::New(password, profile)) => {
-                crate::keys::require_strength(password)?;
+                self.validate_new_rotation_password(password)?;
                 if self
                     .vaults
                     .values()
@@ -541,6 +562,18 @@ impl VaultStore {
         }
     }
 
+    pub fn validate_new_rotation_password(&self, password: &[u8]) -> Result<(), VaultError> {
+        crate::keys::require_strength(password)?;
+        if !self.has_master_password()? {
+            return Ok(());
+        }
+        match self.check_password(password) {
+            Ok(()) => Err(VaultError::PasswordChangeRequired),
+            Err(VaultError::Crypto(CryptoError::Decrypt)) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     fn check_password(&self, password: &[u8]) -> Result<(), VaultError> {
         let slot = db::slot(&self.connection, PASSWORD_SLOT)?
             .ok_or(VaultError::Crypto(CryptoError::Decrypt))?;
@@ -558,7 +591,7 @@ impl VaultStore {
         recovery: &RotationRecovery<'_>,
         revoke: Option<DeviceId>,
         recovery_signed: bool,
-        new_password: bool,
+        password_profile: Option<Argon2Profile>,
     ) -> Result<(), VaultError> {
         let mut changes = Vec::new();
         if let Some(device) = revoke {
@@ -584,7 +617,8 @@ impl VaultStore {
                 (None, RotationRecovery::Replace(_)) => Reason::ReplaceRecoveryKey,
                 (None, _) => Reason::Rotate,
             },
-            new_password,
+            new_password: password_profile.is_some(),
+            password_profile,
         };
         changes.push(Change::Slot(PENDING_EPOCH_SLOT, plan.to_cbor()));
         self.apply(changes)
@@ -716,8 +750,16 @@ impl VaultStore {
         if plan.epoch != epoch {
             return Err(VaultError::Tampered);
         }
-        if plan.new_password && seals.password.is_some() && !seals.new_password {
-            return Err(VaultError::PasswordChangeRequired);
+        if plan.new_password && seals.password.is_some() {
+            if !seals.new_password {
+                return Err(VaultError::PasswordChangeRequired);
+            }
+            if plan
+                .password_profile
+                .is_some_and(|profile| profile != seals.argon2)
+            {
+                return Err(VaultError::Downgrade);
+            }
         }
         if replacement.is_none() {
             self.require_confirmed_recovery_key()?;
@@ -1975,6 +2017,7 @@ mod tests {
                 epoch: 1,
                 reason: Reason::RevokeDevice,
                 new_password: false,
+                password_profile: None,
             }
         );
         let replacement = RecoveryKey::generate().unwrap();
@@ -2169,6 +2212,7 @@ mod tests {
                 epoch: case["epoch"].as_u64().unwrap(),
                 reason: Reason::from_name(case["reason"].as_str().unwrap()).unwrap(),
                 new_password: case["new_password"].as_bool().unwrap(),
+                password_profile: None,
             };
             let bytes = hex::decode(case["plan_hex"].as_str().unwrap()).unwrap();
             assert_eq!(plan.to_cbor(), bytes);
