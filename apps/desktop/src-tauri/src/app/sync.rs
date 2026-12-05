@@ -89,6 +89,7 @@ impl SyncTransport for Transport<'_> {
                 .post(url)
                 .header("Content-Type", "application/cbor")
                 .body(request.body),
+            SyncMethod::Delete => self.client.delete(url),
         };
         builder = builder.header("Accept", "application/cbor");
         if let Some(proof) = request.proof {
@@ -147,6 +148,7 @@ pub struct PairingView {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncView {
+    pub account_id: Option<String>,
     server: Option<String>,
     pub registered: bool,
     ready: bool,
@@ -498,6 +500,7 @@ impl Desktop {
             Ok(state) => state,
             Err(error @ (VaultError::RotationRequired | VaultError::RecoveryKeyUnconfirmed)) => {
                 return Ok(SyncView {
+                    account_id: None,
                     server: None,
                     registered: false,
                     ready: false,
@@ -516,6 +519,7 @@ impl Desktop {
             Err(error) => return Err(error.into()),
         };
         Ok(SyncView {
+            account_id: Some(HEXLOWER.encode(&state.account().0)),
             server: state.server_pin().map(|(server, _)| server.to_owned()),
             registered: state.registry_receipt().is_some(),
             ready: true,
@@ -532,6 +536,27 @@ impl Desktop {
             revoked: self.revoked.load(Ordering::SeqCst),
             keys_updated: self.keys_updated.load(Ordering::SeqCst),
         })
+    }
+
+    pub fn copy_sync_account_id(&self) -> Outcome<()> {
+        let status = self.sync_status()?;
+        let account_id = status.account_id.ok_or(UiError::SyncNotReady)?;
+        self.clipboard.copy_text(&account_id);
+        Ok(())
+    }
+
+    pub fn delete_sync_account(&self) -> Outcome<()> {
+        let registered = |session: &mut Session| Ok(registered(&session.store));
+        let deleted = self.online(registered, |store, transport| {
+            transport
+                .link(|link| link.delete_account(store))
+                .map_err(sync_error)
+        })?;
+        deleted.ok_or(UiError::SyncNotReady)?;
+        self.sync_stopped.store(false, Ordering::SeqCst);
+        self.revoked.store(false, Ordering::SeqCst);
+        self.keys_updated.store(false, Ordering::SeqCst);
+        Ok(())
     }
 
     pub fn sync(&self, setup: Option<(String, Option<Zeroizing<String>>)>) -> Outcome<()> {

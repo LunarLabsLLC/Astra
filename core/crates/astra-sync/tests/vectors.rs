@@ -1418,6 +1418,7 @@ fn render_api() -> Value {
     });
 
     let server_info = ServerInfo {
+        account_delete: false,
         pairing_commit_reveal: false,
         versions: vec![1],
         signup_mode: SignupMode::Invite,
@@ -1426,6 +1427,7 @@ fn render_api() -> Value {
         limits,
     };
     let server_info_open = ServerInfo {
+        account_delete: false,
         pairing_commit_reveal: false,
         versions: vec![1, 2],
         signup_mode: SignupMode::Open,

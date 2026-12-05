@@ -126,6 +126,7 @@ impl ServerLimits {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerInfo {
     pub versions: Vec<u64>,
+    pub account_delete: bool,
     pub pairing_commit_reveal: bool,
     pub signup_mode: SignupMode,
     pub connect_url: Option<String>,
@@ -143,6 +144,7 @@ impl ServerInfo {
             connect_url: self.connect_url.clone(),
             receipt_key: ByteArray::new(self.receipt_key.to_bytes()),
             signup_mode: self.signup_mode.as_str().to_owned(),
+            account_delete: self.account_delete.then_some(true),
             pairing_commit_reveal: self.pairing_commit_reveal.then_some(true),
         });
         if bytes.len() > MAX_SERVER_INFO_LEN {
@@ -158,6 +160,7 @@ impl ServerInfo {
         }
         let info = Self {
             versions: wire.versions,
+            account_delete: wire.account_delete.unwrap_or(false),
             pairing_commit_reveal: wire.pairing_commit_reveal.unwrap_or(false),
             signup_mode: SignupMode::parse(&wire.signup_mode)?,
             connect_url: wire.connect_url,
@@ -1234,6 +1237,7 @@ pub enum SyncErrorCode {
     Unsupported,
     DeviceRevoked,
     RekeyPending,
+    Internal,
     Other(String),
 }
 
@@ -1257,6 +1261,7 @@ impl SyncErrorCode {
             Self::Unsupported => "unsupported",
             Self::DeviceRevoked => "device-revoked",
             Self::RekeyPending => "rekey-pending",
+            Self::Internal => "internal",
             Self::Other(code) => code.as_str(),
         }
     }
@@ -1290,6 +1295,7 @@ impl SyncErrorCode {
             "unsupported" => Self::Unsupported,
             "device-revoked" => Self::DeviceRevoked,
             "rekey-pending" => Self::RekeyPending,
+            "internal" => Self::Internal,
             other => Self::Other(other.to_owned()),
         })
     }
@@ -1519,6 +1525,8 @@ struct WireServerInfo {
     connect_url: Option<String>,
     receipt_key: ByteArray<PUBLIC_KEY_LEN>,
     signup_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account_delete: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pairing_commit_reveal: Option<bool>,
 }

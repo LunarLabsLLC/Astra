@@ -1899,3 +1899,24 @@ fn reads_and_reunlock_do_not_block_while_sync_is_in_flight() {
     fixture.desktop.unlock(password()).unwrap();
     assert_eq!(fixture.desktop.library().unwrap().vaults[0].name, "Synced");
 }
+
+#[test]
+fn sync_account_id_can_be_copied_and_delete_requires_synced_store() {
+    let fixture = fixture(false);
+    assert_eq!(fixture.desktop.copy_sync_account_id(), Err(UiError::Locked));
+    assert_eq!(fixture.desktop.delete_sync_account(), Err(UiError::Locked));
+    fixture.desktop.create_vault(password()).unwrap();
+    saved_recovery_key(&fixture.desktop);
+    let status = fixture.desktop.sync_status().unwrap();
+    let account_id = status.account_id.expect("expected sync account id");
+    assert_eq!(account_id.len(), 32);
+    assert!(account_id.bytes().all(|b| b.is_ascii_hexdigit()));
+    fixture.desktop.copy_sync_account_id().unwrap();
+    let copied = fixture.clipboard.text.lock().unwrap();
+    assert_eq!(copied.last().map(String::as_str), Some(account_id.as_str()));
+    drop(copied);
+    assert_eq!(
+        fixture.desktop.delete_sync_account(),
+        Err(UiError::SyncNotReady)
+    );
+}

@@ -17,6 +17,9 @@ package struct SyncView: View {
     @State private var pairing = false
     @State private var connecting = false
     @State private var cloudError: String?
+    @State private var confirmingDelete = false
+    @State private var deleting = false
+    @State private var deleteError: String?
 
     package init() {}
 
@@ -73,6 +76,12 @@ package struct SyncView: View {
         .onChange(of: address) { _, _ in
             inviteRequired = false
             setupError = nil
+        }
+        .alert("Delete sync account?", isPresented: $confirmingDelete) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete sync account", role: .destructive) { deleteAccount() }
+        } message: {
+            Text("This deletes your synced data from \(SyncMessages.host(server)) and stops syncing on all devices. Your vault stays on this iPhone. Your current Recovery Key stops working, and Astra creates a new one for you to save.")
         }
     }
 
@@ -292,6 +301,34 @@ package struct SyncView: View {
                             chevron: false, verticalPadding: Space.s3)
                 }
             }
+            if let accountId = model.syncStatus?.accountId {
+                SectionLabel(text: "Account")
+                Card {
+                    HStack(spacing: Space.s3) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Account ID").textStyle(.body).foregroundStyle(Palette.textPrimary)
+                            Text(accountId)
+                                .textStyle(.codeKey)
+                                .foregroundStyle(Palette.textSecondary)
+                                .textSelection(.enabled)
+                        }
+                        Spacer(minLength: Space.s2)
+                        Button("Copy") { model.copy(accountId, message: "Account ID copied.") }
+                            .astraButton(.text, compact: true)
+                            .accessibilityIdentifier("copy-sync-account-id")
+                    }
+                    .padding(.horizontal, Space.s4)
+                    .padding(.vertical, Space.s3)
+                    .frame(minHeight: Size.setting)
+                }
+            }
+            if !revoked {
+                if let deleteError { InlineError(text: deleteError) }
+                Button(deleting ? "Deleting sync account…" : "Delete sync account") { confirmingDelete = true }
+                    .astraButton(.textDanger, busy: deleting)
+                    .disabled(deleting || model.syncBusy || model.syncOffline)
+                    .accessibilityIdentifier("delete-sync-account")
+            }
         }
     }
 
@@ -357,6 +394,23 @@ package struct SyncView: View {
                 return
             } catch {
                 cloudError = SyncMessages.scalaCloudFailure(error, server: server)
+            }
+        }
+    }
+
+    private func deleteAccount() {
+        guard !deleting else { return }
+        let server = server
+        deleteError = nil
+        deleting = true
+        Task {
+            defer { deleting = false }
+            do {
+                try await model.deleteSyncAccount(server: server)
+            } catch let error as AstraError {
+                deleteError = SyncMessages.deleteFailure(error, server: server)
+            } catch {
+                deleteError = "Astra couldn’t delete the sync account."
             }
         }
     }

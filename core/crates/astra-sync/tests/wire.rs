@@ -393,6 +393,7 @@ fn api_messages_round_trip_and_enforce_caps() {
     let receipt_bytes = sample_receipt(&receipt_key).to_cbor();
 
     let info = ServerInfo {
+        account_delete: false,
         pairing_commit_reveal: false,
         versions: vec![1],
         signup_mode: SignupMode::Invite,
@@ -400,9 +401,35 @@ fn api_messages_round_trip_and_enforce_caps() {
         receipt_key: receipt_key.verifying_key(),
         limits: ServerLimits::default(),
     };
+    let encoded_without_delete = info.to_cbor().unwrap();
     assert_eq!(
-        ServerInfo::from_cbor(&info.to_cbor().unwrap()).unwrap(),
+        ServerInfo::from_cbor(&encoded_without_delete).unwrap(),
         info
+    );
+    assert!(
+        !encoded_without_delete
+            .windows("account_delete".len())
+            .any(|window| window == b"account_delete")
+    );
+
+    let info_with_delete = ServerInfo {
+        account_delete: true,
+        pairing_commit_reveal: true,
+        ..info.clone()
+    };
+    let encoded_with_delete = info_with_delete.to_cbor().unwrap();
+    assert_eq!(
+        ServerInfo::from_cbor(&encoded_with_delete).unwrap(),
+        info_with_delete
+    );
+    let internal_err = SyncErrorBody {
+        error: SyncErrorCode::Internal,
+        head: None,
+        retry_after: None,
+    };
+    assert_eq!(
+        SyncErrorBody::from_cbor(&internal_err.to_cbor().unwrap()).unwrap(),
+        internal_err
     );
 
     let create = AccountCreateRequest {

@@ -138,6 +138,7 @@ class MockSyncServer:
         self.challenge_auth = {}
         self.challenges = {}
         self.reveals = {}
+        self.account_deleted = False
         self.info_cbor = cbor_encode(
             {
                 "v": 1,
@@ -153,6 +154,7 @@ class MockSyncServer:
                 "versions": [1],
                 "receipt_key": RECEIPT_KEY,
                 "signup_mode": "open",
+                "account_delete": True,
                 "pairing_commit_reveal": True,
             }
         )
@@ -265,6 +267,20 @@ class MockSyncServer:
                         if reveal_id in mock.reveals:
                             return self.reply(409)
                         mock.reveals[reveal_id] = raw
+                    return self.reply(204)
+                return self.reply(404)
+
+            def do_DELETE(self):
+                raw = self.read_body()
+                if self.path == "/astra/v1/account":
+                    if raw:
+                        return self.reply(400, cbor_encode({"v": 1, "error": "invalid-request"}), "application/cbor")
+                    if not self.headers.get("Astra-Proof"):
+                        return self.reply(401, cbor_encode({"v": 1, "error": "proof"}), "application/cbor")
+                    with mock.lock:
+                        if mock.account_deleted:
+                            return self.reply(404, cbor_encode({"v": 1, "error": "account-gone"}), "application/cbor")
+                        mock.account_deleted = True
                     return self.reply(204)
                 return self.reply(404)
 

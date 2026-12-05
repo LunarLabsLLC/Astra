@@ -490,6 +490,7 @@ fn pairing_detects_a_conflicting_signed_registry_branch() {
 fn pairing_info() -> astra_sync::ServerInfo {
     astra_sync::ServerInfo {
         versions: vec![1],
+        account_delete: false,
         pairing_commit_reveal: true,
         signup_mode: astra_sync::SignupMode::Invite,
         connect_url: None,
@@ -1438,4 +1439,153 @@ fn a_paged_pull_of_a_rekey_without_tombstones_is_accepted() {
 #[test]
 fn a_paged_pull_of_a_rekey_with_a_tombstone_is_accepted() {
     assert_eq!(pull_rekey(true, true), Ok(()));
+}
+
+#[test]
+fn delete_account_requires_server_advertisement_and_binds_empty_delete_proof() {
+    let (_fixture, store, client, mut server, _) = fixture();
+    let mut info = pairing_info();
+    info.receipt_key = server.key.verifying_key();
+    let signer = store.sync_signer().unwrap();
+
+    assert_eq!(
+        client.delete_account(&signer, &info, server.stamp()).err(),
+        Some(SyncError::UnsupportedVersion)
+    );
+
+    info.account_delete = true;
+    let stamp = server.stamp();
+    let request = client.delete_account(&signer, &info, stamp).unwrap();
+    assert_eq!(request.method(), HttpMethod::Delete);
+    assert_eq!(request.url(), format!("{SERVER}/v1/account"));
+    assert!(request.body().is_empty());
+
+    let proof = RequestProof::from_header(request.proof().unwrap()).unwrap();
+    assert_eq!(proof.htm(), HttpMethod::Delete);
+    assert_eq!(proof.htu(), format!("{SERVER}/v1/account"));
+    assert_eq!(proof.account(), client.state().account());
+    assert_eq!(proof.device(), client.state().device());
+    assert_eq!(proof.iat(), stamp.now_secs);
+    assert_eq!(*proof.jti(), stamp.jti);
+    assert_eq!(*proof.ath(), astra_crypto::sha256(b""));
+    let device_key = signer.verifying_key();
+    proof
+        .verify(
+            &device_key,
+            HttpMethod::Delete,
+            request.url(),
+            b"",
+            client.state().account(),
+            client.state().device(),
+            stamp.now_secs,
+        )
+        .unwrap();
+    assert!(
+        proof
+            .verify(
+                &device_key,
+                HttpMethod::Post,
+                request.url(),
+                b"",
+                client.state().account(),
+                client.state().device(),
+                stamp.now_secs,
+            )
+            .is_err()
+    );
+    assert!(
+        proof
+            .verify(
+                &device_key,
+                HttpMethod::Delete,
+                request.url(),
+                b"x",
+                client.state().account(),
+                client.state().device(),
+                stamp.now_secs,
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn delete_account_maps_all_status_codes_and_error_bodies() {
+    use astra_sync::{DeleteAccountError, DeleteAccountOutcome, SyncErrorCode};
+
+    let (_fixture, store, client, mut server, _) = fixture();
+    let mut info = pairing_info();
+    info.receipt_key = server.key.verifying_key();
+    info.account_delete = true;
+    let signer = store.sync_signer().unwrap();
+    let request = client
+        .delete_account(&signer, &info, server.stamp())
+        .unwrap();
+
+    let cbor = |code: SyncErrorCode| {
+        SyncErrorBody {
+            error: code,
+            head: None,
+            retry_after: None,
+        }
+        .to_cbor()
+        .unwrap()
+    };
+
+    assert_eq!(
+        client.accept_delete_account(&request, 204, b""),
+        Ok(DeleteAccountOutcome::Deleted)
+    );
+    assert_eq!(
+        client.accept_delete_account(&request, 204, b"extra"),
+        Err(DeleteAccountError::MalformedResponse)
+    );
+    assert_eq!(
+        client.accept_delete_account(&request, 404, &cbor(SyncErrorCode::AccountGone)),
+        Ok(DeleteAccountOutcome::AlreadyDeleted)
+    );
+    assert_eq!(
+        client.accept_delete_account(&request, 404, &cbor(SyncErrorCode::NotFound)),
+        Err(DeleteAccountError::UnexpectedStatus {
+            status: 404,
+            code: Some(SyncErrorCode::NotFound),
+        })
+    );
+    assert_eq!(
+        client.accept_delete_account(&request, 404, b""),
+        Err(DeleteAccountError::UnexpectedStatus {
+            status: 404,
+            code: None,
+        })
+    );
+    assert_eq!(
+        client.accept_delete_account(&request, 400, &cbor(SyncErrorCode::InvalidRequest)),
+        Err(DeleteAccountError::InvalidRequest)
+    );
+    assert_eq!(
+        client.accept_delete_account(&request, 413, &cbor(SyncErrorCode::TooLarge)),
+        Err(DeleteAccountError::TooLarge)
+    );
+    assert_eq!(
+        client.accept_delete_account(&request, 401, &cbor(SyncErrorCode::Proof)),
+        Err(DeleteAccountError::Proof)
+    );
+    assert_eq!(
+        client.accept_delete_account(&request, 401, &cbor(SyncErrorCode::DeviceRevoked)),
+        Err(DeleteAccountError::DeviceRevoked)
+    );
+    assert_eq!(
+        client.accept_delete_account(&request, 409, &cbor(SyncErrorCode::Conflict)),
+        Err(DeleteAccountError::Conflict)
+    );
+    assert_eq!(
+        client.accept_delete_account(&request, 500, &cbor(SyncErrorCode::Internal)),
+        Err(DeleteAccountError::Internal)
+    );
+    assert_eq!(
+        client.accept_delete_account(&request, 503, b"unavailable"),
+        Err(DeleteAccountError::UnexpectedStatus {
+            status: 503,
+            code: None,
+        })
+    );
 }

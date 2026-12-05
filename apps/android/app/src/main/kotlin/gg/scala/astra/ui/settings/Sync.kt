@@ -102,14 +102,16 @@ private fun SyncOnScreen(model: AppModel, back: () -> Unit, pair: () -> Unit) {
     val server = status.serverUrl ?: return
     var error by remember { mutableStateOf<String?>(null) }
     var revoking by remember { mutableStateOf<SyncedDevice?>(null) }
+    var confirmingDelete by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
     var rotation by remember { mutableStateOf(model.rotationStatus()) }
     LaunchedEffect(Unit) { runCatching { model.loadDevices() } }
     val last = status.vaults.mapNotNull { it.lastSyncedMs }.maxOrNull()
     Screen("Sync", back, bottom = {
         AstraButton("Sync now", {
             scope.launch { runCatching { model.syncNow(server) } }
-        }, busy = model.syncBusy, enabled = !model.syncStopped)
-        AstraButton("Pair a new device", pair, kind = ButtonKind.SECONDARY, enabled = model.methods.deviceKey && !model.syncBusy)
+        }, busy = model.syncBusy, enabled = !model.syncStopped && !deleting)
+        AstraButton("Pair a new device", pair, kind = ButtonKind.SECONDARY, enabled = model.methods.deviceKey && !model.syncBusy && !deleting)
     }) {
         Heading(model.syncSummary)
         Body("${SyncText.host(server)} · ${SyncText.receipt(last)}")
@@ -145,6 +147,24 @@ private fun SyncOnScreen(model: AppModel, back: () -> Unit, pair: () -> Unit) {
                 HorizontalDivider(color = Palette.borderSubtle)
             }
         }
+        SectionLabel("Account")
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.s1)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Account ID", style = Type.headline, color = Palette.text)
+                    Text(status.accountId, style = Type.codeKey, color = Palette.textSecondary)
+                }
+                AstraButton("Copy", { model.copySyncAccountId() }, kind = ButtonKind.TEXT)
+            }
+            HorizontalDivider(color = Palette.borderSubtle)
+        }
+        AstraButton(
+            if (deleting) "Deleting sync account…" else "Delete sync account",
+            { confirmingDelete = true },
+            kind = ButtonKind.TEXT_DANGER,
+            enabled = !deleting && !model.syncBusy,
+            busy = deleting,
+        )
         error?.let { InlineError(it) }
     }
     revoking?.let { device ->
@@ -152,6 +172,32 @@ private fun SyncOnScreen(model: AppModel, back: () -> Unit, pair: () -> Unit) {
             error = message
             rotation = model.rotationStatus()
         }
+    }
+    if (confirmingDelete) {
+        AlertDialog(
+            onDismissRequest = { if (!deleting) confirmingDelete = false },
+            title = { Text("Delete sync account?") },
+            text = {
+                Text("This deletes your synced data from ${SyncText.host(server)} and stops syncing on all devices. Your vault stays on this phone. Your current Recovery Key stops working, and Astra creates a new one for you to save.")
+            },
+            confirmButton = {
+                TextButton(
+                    {
+                        confirmingDelete = false
+                        deleting = true
+                        error = null
+                        scope.launch {
+                            error = model.deleteSyncAccount()
+                            deleting = false
+                        }
+                    },
+                    enabled = !deleting,
+                ) { Text("Delete sync account", color = Palette.danger) }
+            },
+            dismissButton = {
+                TextButton({ confirmingDelete = false }, enabled = !deleting) { Text("Cancel") }
+            },
+        )
     }
 }
 

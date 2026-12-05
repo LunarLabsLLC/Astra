@@ -1971,6 +1971,7 @@ function syncErrorText(error, server) {
     case "syncNotReady": return "This vault has an unfinished device update and can't start syncing yet.";
     case "syncTooLarge": return "Sync reached the server's size limit. Your codes still work on this device. Check for an Astra update, or ask your sync server's operator to update it.";
     case "syncUnsupported": return "This server isn't compatible with this version of Astra.";
+    case "syncDeleteUnsupported": return "This server doesn't support deleting sync accounts.";
     case "syncMoved": return "The server's vault history changed during the request. Try again.";
     case "syncIntegrity": return `Astra couldn't verify the sync data from ${server}.`;
     case "deviceRevoked": return "This device was removed from sync. Codes already on this computer still work, but it won't get new changes.";
@@ -2573,6 +2574,58 @@ function syncPane() {
     const showDevices = !sync.stopped && !sync.revoked;
     if (showDevices) paintDevices(devices);
     if (sync.revoked) error.hidden = true;
+    const copyAccountId = button("Copy", async () => {
+      try {
+        await invoke("copy_sync_account_id");
+        announce("Account ID copied.");
+      } catch (failure) {
+        if (failure === "locked" || failure === "stale") return route();
+      }
+    }, "txt");
+    const runDeleteAccount = async (control) => {
+      const done = busy(control);
+      control.disabled = true;
+      for (const other of wrap.querySelectorAll(".sync-action")) other.disabled = true;
+      status.textContent = `Deleting sync account on ${host}…`;
+      say(error, "");
+      try {
+        await invoke("delete_sync_account");
+        state.syncError = null;
+        state.cloudLinked = null;
+        state.cloudError = null;
+        state.devices = null;
+        state.devicesError = null;
+      } catch (failure) {
+        if (failure === "locked" || failure === "stale") return route();
+        state.syncError = failure === "syncUnsupported" ? "syncDeleteUnsupported" : failure;
+      } finally {
+        done();
+      }
+      if ((await refreshStatus()).recoveryPending) return recoveryStep();
+      await repaint(".sync-action");
+      if (!state.syncError) announce("Sync account deleted. Your vault stays on this device.");
+    };
+    const deleteAccount = button("Delete sync account", (event) => {
+      confirmDialog(event.currentTarget, {
+        id: "delete-sync-account-title",
+        title: "Delete sync account?",
+        sentences: [
+          `This deletes your sync account on ${host} and stops syncing across your devices.`,
+          "Your vault, codes, and folders stay on this device.",
+          "Your current Recovery Key stops working, and Astra creates a new one for you to save.",
+        ],
+        cancel: "Cancel",
+        confirm: {
+          label: "Delete sync account",
+          danger: true,
+          run: (close) => {
+            close();
+            runDeleteAccount(deleteAccount);
+          },
+        },
+      });
+    }, "danger");
+    deleteAccount.classList.add("sync-action");
     wrap.append(
       ...(!sync.stopped && sync.rotation?.kind === "pending" ? [rotationBanner()] : []),
       sync.revoked && !sync.stopped ? revokedBanner(null) : h("div", { class: sync.stopped ? "warnbox bad" : "sync-state", role: sync.stopped ? "alert" : "status" },
@@ -2587,7 +2640,15 @@ function syncPane() {
       ...(showDevices ? [h("h3", { class: "slabel", id: "devices-title", tabindex: "-1", text: "Devices" }), devices] : []),
       cloud,
       h("h3", { class: "slabel", text: "Connection" }),
-      h("dl", { class: "meta w" }, syncFact("Sync server", h("code", { text: server }))),
+      h("dl", { class: "meta w" },
+        syncFact("Sync server", h("code", { text: server })),
+        sync.accountId ? h("div", {}, h("dt", { text: "Account ID" }), h("dd", {}, h("code", { text: sync.accountId }), copyAccountId)) : null),
+      ...(sync.registered ? [
+        h("h3", { class: "slabel", text: "Sync account" }),
+        h("div", { class: "sync-fields" },
+          h("p", { class: "help", text: "Delete your sync account on the server. Your vault stays on this device." }),
+          deleteAccount),
+      ] : []),
     );
     return wrap;
   }

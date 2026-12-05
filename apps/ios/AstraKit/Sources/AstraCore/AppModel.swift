@@ -751,12 +751,26 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    package func deleteSyncAccount(server: String) async throws {
+        try await whenSyncIdle()
+        try await performSync(server: server, reportStatus: false, allowWhenStopped: true) { store, transport in
+            try store.deleteSyncAccount(transport: transport)
+        }
+        syncFailure = nil
+        syncStopped = false
+        scalaCloudLinked = nil
+        devices.reset()
+        refreshMethods()
+        refreshSyncStatus()
+        show("Sync account deleted.")
+    }
+
     @discardableResult
-    private func performSync<T>(server: String, reportStatus: Bool = true,
+    private func performSync<T>(server: String, reportStatus: Bool = true, allowWhenStopped: Bool = false,
                                 operation: @escaping @Sendable (AstraStore, SyncSessionTransport) throws -> T) async throws -> T {
         guard phase == .open else { throw AstraError.Locked }
         guard !syncBusy else { throw AstraError.Busy }
-        guard !syncStopped, !syncOffline else { throw AstraError.NotAllowed }
+        guard (allowWhenStopped || !syncStopped), !syncOffline else { throw AstraError.NotAllowed }
         let session = sessionGeneration
         let store = store
         syncBusy = true
@@ -823,12 +837,12 @@ public final class AppModel: ObservableObject {
         copy(code.code)
     }
 
-    package func copy(_ text: String) {
+    package func copy(_ text: String, message: String = Messages.copied) {
         UIPasteboard.general.setItems(
             [[UTType.utf8PlainText.identifier: text]],
             options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(TimeInterval(Messages.clipboardSeconds))]
         )
-        show(Messages.copied)
+        show(message)
     }
 }
 

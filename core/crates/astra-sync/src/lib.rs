@@ -27,7 +27,10 @@ pub use astra_vault::{
     CounterDrift, Hash, JTI_LEN, MAX_RECEIPT_LEN, RECEIPT_LABEL, Receipt, ReceiptVault,
     ServerReceipt, counter_drift,
 };
-pub use client::{Client, ClientRequest, Pull, PushOutcome, RequestStamp, VaultPush};
+pub use client::{
+    Client, ClientRequest, DeleteAccountError, DeleteAccountOutcome, Pull, PushOutcome,
+    RequestStamp, VaultPush, parse_delete_account_response,
+};
 pub use connect::{
     ConnectError, ConnectFlow, ConnectSession, MAX_CONNECT_TOKEN_LEN, MAX_GATEWAY_RESPONSE_LEN,
     SCALA_CLOUD_CONNECT_URL, SCALA_CLOUD_ENROL_TOKEN_URL, SCALA_CLOUD_LINK_TOKEN_URL,

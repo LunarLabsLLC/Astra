@@ -396,6 +396,18 @@ pub async fn turn_on_sync(
 }
 
 #[tauri::command]
+pub async fn copy_sync_account_id(desktop: Shared<'_>) -> Reply<()> {
+    run(&desktop, Desktop::copy_sync_account_id).await
+}
+
+#[tauri::command]
+pub async fn delete_sync_account(app: AppHandle, desktop: Shared<'_>) -> Reply<()> {
+    let result = run(&desktop, Desktop::delete_sync_account).await;
+    super::state_changed(&app);
+    result
+}
+
+#[tauri::command]
 pub async fn cloud_status(desktop: Shared<'_>) -> Reply<Option<bool>> {
     run(&desktop, |desktop| desktop.cloud_status()).await
 }

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use astra_sync::{
-    AccountLinkOutcome, Client, ClientRequest, CommitsReadResponse, HttpMethod,
+    AccountLinkOutcome, Client, ClientRequest, CommitsReadResponse, DeleteAccountError, HttpMethod,
     MAX_COMMIT_REQUEST_LEN, MAX_INVITE_LEN, MAX_RECORDS_PER_VAULT, PairingBootstrap,
     PendingPairing, PushOutcome, RegistryResponse, RequestProof, RequestStamp, ServerInfo,
     SignupMode, SnapshotPageResponse, SyncErrorBody, SyncErrorCode, VerifiedPairing, WIRE_VERSION,
@@ -13,6 +13,7 @@ use astra_sync::{
 pub enum SyncMethod {
     Get,
     Post,
+    Delete,
 }
 
 #[derive(uniffi::Record)]
@@ -27,10 +28,10 @@ pub struct SyncRequest {
 impl From<&ClientRequest> for SyncRequest {
     fn from(request: &ClientRequest) -> Self {
         Self {
-            method: if request.method() == HttpMethod::Post {
-                SyncMethod::Post
-            } else {
-                SyncMethod::Get
+            method: match request.method() {
+                HttpMethod::Post => SyncMethod::Post,
+                HttpMethod::Delete => SyncMethod::Delete,
+                HttpMethod::Get | HttpMethod::Put => SyncMethod::Get,
             },
             url: request.url().to_owned(),
             body: request.body().to_vec(),
@@ -117,6 +118,7 @@ pub enum SyncSignupMode {
 pub struct SyncServerInfo {
     pub signup_mode: SyncSignupMode,
     pub connect_url: Option<String>,
+    pub account_delete: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -253,6 +255,7 @@ pub fn sync_server_info(
             SignupMode::Closed => SyncSignupMode::Closed,
         },
         connect_url: info.connect_url,
+        account_delete: info.account_delete,
     })
 }
 
@@ -608,6 +611,14 @@ impl AstraStore {
         })
     }
 
+    pub fn delete_sync_account(&self, transport: Arc<dyn SyncTransport>) -> Result<(), AstraError> {
+        self.with_sync_write(|session| {
+            let epoch = session.epoch;
+            SyncLink::new(transport.as_ref(), &|| self.is_cancelled(epoch))
+                .delete_account(&mut session.store)
+        })
+    }
+
     pub fn pairing_scan(
         &self,
         qr: SecretBytes,
@@ -927,6 +938,34 @@ impl<'a> SyncLink<'a> {
         }
         Err(AstraError::SyncHeadMoved)
     }
+
+    pub fn delete_account(&self, store: &mut VaultStore) -> Result<(), AstraError> {
+        let state = store.sync_checkpoint()?;
+        if state.registry_receipt().is_none() || state.server_pin().is_none() {
+            return Err(AstraError::NotAllowed);
+        }
+        let client = Client::open(store)?;
+        let (server, _) = client.state().server_pin().ok_or(AstraError::NotAllowed)?;
+        let info = fetch_server_info(server, |request| self.send(request))?;
+        let request = client.delete_account(&store.sync_signer()?, &info, stamp()?)?;
+        let response = self.send((&request).into())?;
+        if response.body.len() > MAX_COMMIT_REQUEST_LEN {
+            return Err(AstraError::InvalidData);
+        }
+        match client.accept_delete_account(&request, response.status, &response.body) {
+            Ok(_) => {
+                store.return_to_local_only()?;
+                Ok(())
+            }
+            Err(DeleteAccountError::DeviceRevoked) => Err(AstraError::DeviceRevoked),
+            Err(DeleteAccountError::MalformedResponse) if response.status == 204 => {
+                Err(AstraError::InvalidData)
+            }
+            Err(_) => Err(AstraError::SyncHttp {
+                status: response.status,
+            }),
+        }
+    }
 }
 
 fn transient_sync(error: AstraError) -> bool {
@@ -1046,6 +1085,7 @@ fn pairing_retries_registry_without_consuming_the_mailbox_again() {
     const SYNC_SERVER: &str = "https://sync.example/astra";
     let server_info = ServerInfo {
         pairing_commit_reveal: true,
+        account_delete: false,
         versions: vec![WIRE_VERSION],
         signup_mode: SignupMode::Invite,
         connect_url: None,
