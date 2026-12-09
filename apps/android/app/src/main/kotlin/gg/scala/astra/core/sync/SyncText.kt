@@ -28,6 +28,7 @@ object SyncText {
         error is AstraException.Unsupported -> "This server isn’t compatible with this version of Astra."
         error is AstraException.PairingIncomplete ->
             "Astra couldn’t finish sending the pairing data. The new device may already have been added."
+        error is AstraException.RecoveryKeyUnconfirmed -> "Create a Recovery Key for this vault before turning on sync."
         else -> "Astra couldn’t complete the sync request."
     }
 

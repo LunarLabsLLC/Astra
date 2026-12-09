@@ -6,6 +6,7 @@ import gg.scala.astra.ffi.AstraStore
 import gg.scala.astra.ffi.DeviceKeyException
 import gg.scala.astra.ffi.EntryKind
 import gg.scala.astra.ffi.OtpAlgorithm
+import gg.scala.astra.ffi.ProtectionLevel
 import gg.scala.astra.ffi.RotationStatus
 import java.io.File
 import java.nio.file.Files
@@ -17,6 +18,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -242,5 +244,25 @@ class AppModelTest {
             model.confirmRecoveryReplacement("correct horse battery".toByteArray()),
         )
         assertEquals(RotationStatus.Idle, model.rotationStatus())
+    }
+
+    @Test
+    fun aSkippedRecoveryKeyBlocksSyncUntilANewKeyIsSaved() = runTest(dispatcher) {
+        keys.level = ProtectionLevel.TEE
+        val model = model()
+        model.beginCreating()
+        model.createVault(UnlockMethod.BIOMETRY)
+        assertTrue(model.finishRecoveryKey(saved = false))
+        model.enterVault()
+        model.refreshSyncStatus()
+        assertEquals(false, model.syncStatus?.registered)
+        assertTrue(model.recoveryKeyMissing)
+        val refused = runCatching { model.enableSync("https://sync.example/astra", null) }.exceptionOrNull()
+        assertTrue(refused is AstraException.RecoveryKeyUnconfirmed)
+        val recoveryKey = model.beginRecoveryKey()
+        assertNull(model.confirmNewRecoveryKey(null))
+        assertFalse(model.recoveryKeyMissing)
+        model.lock()
+        assertNull(model.unlock(recoveryKey))
     }
 }

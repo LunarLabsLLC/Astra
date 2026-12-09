@@ -686,6 +686,43 @@ class AppModel(
         }
     }
 
+    private suspend fun promptDeviceKey(reason: String): DeviceKey? {
+        val method = keys.method ?: return null
+        promptOpen = true
+        try {
+            keys.authenticate(reason, method)
+            return keys.load()
+        } finally {
+            promptOpen = false
+        }
+    }
+
+    val recoveryKeyMissing: Boolean
+        get() = phase == Phase.OPEN && syncStatus?.registered != true &&
+            runCatching { !store.recoveryKeyDisplayed() }.getOrDefault(false)
+
+    suspend fun beginRecoveryKey(): String {
+        if (!recoveryKeyMissing || syncBusy) throw AstraException.NotAllowed()
+        val key = promptDeviceKey("Create a Recovery Key") ?: throw AstraException.CredentialTooWeak()
+        val display = withContext(io) { store.replaceRecoveryKey(Credential.Device(key)) }
+        return try { display.grouped() } finally { display.destroy() }
+    }
+
+    suspend fun confirmNewRecoveryKey(password: ByteArray?): String? = try {
+        val key = promptDeviceKey("Create a Recovery Key")
+        withContext(io) { store.confirmRecoveryKey(key, password) }
+        refreshSyncStatus()
+        null
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: DeviceKeyException.Cancelled) {
+        "Confirmation was canceled."
+    } catch (_: AstraException.WrongCredential) {
+        "Check the master password and try again."
+    } catch (_: Exception) {
+        "Astra couldn't save the new Recovery Key. Try again."
+    }
+
     private suspend fun changeSyncedCredential(
         reason: String,
         resuming: Boolean = false,
@@ -693,16 +730,7 @@ class AppModel(
     ): String? {
         val started = session
         return try {
-            val method = keys.method
-            val key = if (method == null) null else {
-                promptOpen = true
-                try {
-                    keys.authenticate(reason, method)
-                    keys.load()
-                } finally {
-                    promptOpen = false
-                }
-            }
+            val key = promptDeviceKey(reason)
             if (started != session) throw AstraException.Locked()
             performSync(syncedServer(), reportStatus = false) { _, transport -> operation(key, transport) }
             refreshMethods()
