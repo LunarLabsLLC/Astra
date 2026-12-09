@@ -249,6 +249,35 @@ fn a_keyring_that_answered_does_not_open_without_the_anchor() {
 }
 
 #[test]
+fn a_fresh_session_without_the_keyring_does_not_leave_an_anchored_vault_ahead() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(password()).unwrap();
+    let pair = added_ref(&add(&fixture.desktop, SECRET, "GitHub", "mira"));
+    fixture.desktop.lock();
+    let restart = |keystore: Arc<MemoryKeystore>| {
+        Desktop::new(
+            fixture._dir.path().join("data"),
+            fixture._dir.path().join("config"),
+            Box::new(keystore),
+            Box::new(fixture.clipboard.clone()),
+        )
+    };
+    let without_keyring = restart(Arc::new(MemoryKeystore::default()));
+    let refused = without_keyring.unlock(password());
+    if refused.is_ok() {
+        without_keyring.set_favourite(&entry(&pair), true).unwrap();
+        without_keyring.lock();
+    }
+    let with_keyring = restart(fixture.keystore.clone());
+    assert_eq!(
+        with_keyring.unlock(password()),
+        Ok(Protection::DesktopKeyring)
+    );
+    assert_eq!(refused, Err(UiError::Keyring));
+    assert!(!without_keyring.is_unlocked());
+}
+
+#[test]
 fn a_failed_anchor_write_on_resume_is_not_a_successful_unlock() {
     let fixture = fixture(true);
     fixture.desktop.create_vault(password()).unwrap();
