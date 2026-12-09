@@ -155,6 +155,23 @@ jobs:
       - name: fail on any fuzz finding
         run: result=$(cat core/fuzz/artifacts/result) && [ "$result" = passed ] || { echo "fuzz targets failed:${result:- no result}" >&2; exit 1; }
 
+  advisories:
+    events:
+      - schedule
+      - manual
+    branches:
+      - main
+    secrets:
+      - ASTRA_CI_GITHUB_WRITE_TOKEN
+    runner:
+      os: linux
+      labels:
+        - linux
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: update crates with rustsec advisories and open a pull request
+        run: CONTAINER_ENV=ASTRA_CI_GITHUB_WRITE_TOKEN CONTAINER_TIMEOUT=20m .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/advisories.sh
+
   fuzz-fresh:
     events:
       - push
