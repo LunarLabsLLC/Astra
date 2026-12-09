@@ -22,6 +22,7 @@ while IFS= read -r file; do
     apps/ios/*) ios=run ;;
     apps/desktop/*) desktop=run ;;
     apps/android/*) android=run ;;
+    core/fuzz/* | spec/* | .github/* | renovate.json | lefthook.yml | .commitlintrc.json | cliff.toml | .releaserc.json | trivy.yaml | .trivyignore.yaml | .syft.yaml | .gitleaks.toml | .gitignore) verify=run ;;
     *) verify=run; desktop=run; ios=run; android=run ;;
   esac
 done < <(git diff --name-only "$base" HEAD)
