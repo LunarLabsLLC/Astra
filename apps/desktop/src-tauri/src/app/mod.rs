@@ -141,8 +141,20 @@ impl Desktop {
     }
 
     pub fn status(&self) -> Outcome<Status> {
-        let (unlocked, protection, recovery_pending, displayed, password_reentry, anchor_recreated) = {
+        let (
+            unlocked,
+            protection,
+            recovery_pending,
+            recovery_replacement,
+            displayed,
+            password_reentry,
+            anchor_recreated,
+        ) = {
             let guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+            let recovery_replacement = guard
+                .open
+                .as_ref()
+                .is_some_and(|session| session.replacement_recovery.is_some());
             let active: Option<(&dyn VaultRead, Protection)> =
                 if let Some(session) = guard.open.as_ref() {
                     Some((&session.store, session.protection))
@@ -155,10 +167,8 @@ impl Desktop {
                 active.is_some(),
                 active.map(|(_, protection)| protection),
                 active.is_some_and(|(store, _)| store.has_pending_recovery_key())
-                    || guard
-                        .open
-                        .as_ref()
-                        .is_some_and(|session| session.replacement_recovery.is_some()),
+                    || recovery_replacement,
+                recovery_replacement,
                 active.map(|(store, _)| store.recovery_key_displayed()),
                 active.is_some_and(|(store, _)| store.master_password_needs_reentry()),
                 active.is_some_and(|(store, _)| store.anchor_warning().is_some()),
@@ -188,6 +198,7 @@ impl Desktop {
                 && methods.is_some_and(|methods| methods.recovery_key),
             protection,
             recovery_pending,
+            recovery_replacement,
             password_reentry,
             anchor_recreated,
         })
