@@ -293,7 +293,7 @@ pub fn rotation_status(store: &VaultStore) -> Result<RotationStatus, AstraError>
             revoking_device_id: outgoing.revoking.map(|device| hex(&device.0)),
         });
     }
-    if !store.rotation_deliveries()?.is_empty() {
+    if !store.rotation_deliveries()?.is_empty() || store.rekey_unsent()? {
         return Ok(RotationStatus::Delivering);
     }
     if store.rotation_pending()? {

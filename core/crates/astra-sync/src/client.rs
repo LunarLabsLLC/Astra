@@ -141,6 +141,7 @@ pub struct Pull<'a> {
     candidate: SyncState,
     receipt: ServerReceipt,
     paged: Option<PagedRead>,
+    landed: Vec<crate::ReceiptVault>,
 }
 
 struct PagedRead {
@@ -590,6 +591,7 @@ impl Client {
             return Err(SyncError::StaleResponse);
         }
         let mut local = None;
+        let mut landed = Vec::new();
         for head in &receipt.vaults {
             if let Some((seq, hash, counter)) = self.state.vault_head(head.vault) {
                 check_pin((seq, hash), (head.seq, head.hash))?;
@@ -607,7 +609,23 @@ impl Client {
                                 == Some((head.seq, head.hash, head.counter))
                     });
                     if !matches_pending {
-                        return Err(SyncError::Counter(drift));
+                        let same_device = local.as_ref().is_some_and(|local| {
+                            local.account() == self.state.account()
+                                && local.device() == self.state.device()
+                        });
+                        if !same_device {
+                            return Err(SyncError::Counter(drift));
+                        }
+                        let (own_seq, own_hash) = store
+                            .own_commit_with_counter(head.vault, seq, head.counter)?
+                            .filter(|(own_seq, _)| *own_seq <= head.seq)
+                            .ok_or(SyncError::Counter(drift))?;
+                        landed.push(crate::ReceiptVault {
+                            vault: head.vault,
+                            seq: own_seq,
+                            hash: own_hash,
+                            counter: head.counter,
+                        });
                     }
                 }
             } else {
@@ -623,6 +641,7 @@ impl Client {
             candidate,
             receipt,
             paged: None,
+            landed,
         })
     }
 
@@ -1054,6 +1073,7 @@ impl Pull<'_> {
             .iter()
             .flatten()
             .flat_map(|previous| &previous.vaults)
+            .chain(&self.landed)
             .filter(|head| head.vault == vault)
             .cloned()
             .collect();
