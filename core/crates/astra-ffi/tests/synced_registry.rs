@@ -290,6 +290,20 @@ impl SyncTransport for Transport {
     }
 }
 
+fn cloud(path: PathBuf, device: Option<Arc<SoftwareKey>>) -> Arc<dyn SyncTransport> {
+    Arc::new(Transport(Arc::new(Mutex::new(Cloud {
+        key: SigningKey::from_seed(SymmetricKey::from_bytes([0x72; 32])),
+        path,
+        device,
+        registry: None,
+        vaults: BTreeMap::new(),
+        counters: BTreeMap::new(),
+        commits: BTreeMap::new(),
+        records: BTreeMap::new(),
+        time: 0,
+    }))))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Protection {
     Password,
@@ -341,21 +355,13 @@ impl Rig {
                 )
                 .unwrap();
         }
-        let cloud = Arc::new(Mutex::new(Cloud {
-            key: SigningKey::from_seed(SymmetricKey::from_bytes([0x72; 32])),
+        let transport = cloud(
             path,
-            device: match protection {
+            match protection {
                 Protection::Password => None,
                 Protection::Device => Some(key.clone()),
             },
-            registry: None,
-            vaults: BTreeMap::new(),
-            counters: BTreeMap::new(),
-            commits: BTreeMap::new(),
-            records: BTreeMap::new(),
-            time: 0,
-        }));
-        let transport: Arc<dyn SyncTransport> = Arc::new(Transport(cloud));
+        );
         if synced {
             store
                 .turn_on_sync(SERVER.to_owned(), None, transport.clone())
@@ -439,6 +445,46 @@ impl Rig {
 }
 
 #[test]
+fn a_skipped_recovery_key_reports_sync_off_and_turns_on_after_a_new_key() {
+    let directory = TempDir::new();
+    let path = directory.0.join("vault.sqlite");
+    let store = AstraStore::new(path.to_string_lossy().into_owned());
+    store
+        .create_with_pending_recovery_key(NewProtection::Password {
+            password: PASSWORD.to_vec().into(),
+            profile: PasswordProfile::Constrained,
+        })
+        .unwrap();
+    store.finish_new_recovery_key(false).unwrap();
+    assert!(!store.recovery_key_displayed().unwrap());
+    let status = store.sync_status().unwrap();
+    assert!(!status.registered);
+    assert_eq!(status.server_url, None);
+    assert_eq!(status.vaults.len(), 1);
+    assert_eq!(status.vaults[0].last_synced_ms, None);
+    let transport = cloud(path, None);
+    assert_eq!(
+        store.turn_on_sync(SERVER.to_owned(), None, transport.clone()),
+        Err(AstraError::RecoveryKeyUnconfirmed)
+    );
+    store
+        .replace_recovery_key(Credential::Password {
+            password: PASSWORD.to_vec().into(),
+        })
+        .unwrap();
+    store
+        .confirm_recovery_key(None, Some(PASSWORD.to_vec().into()))
+        .unwrap();
+    assert!(store.recovery_key_displayed().unwrap());
+    store
+        .turn_on_sync(SERVER.to_owned(), None, transport)
+        .unwrap();
+    let status = store.sync_status().unwrap();
+    assert!(status.registered);
+    assert_eq!(status.server_url.as_deref(), Some(SERVER));
+}
+
+#[test]
 fn a_synced_store_refuses_create_vault_and_keeps_syncing() {
     let rig = Rig::synced(Protection::Password);
     let before = rig.store.vaults().unwrap().len();
@@ -487,6 +533,58 @@ fn a_synced_store_refuses_changing_the_master_password_through_the_synced_call()
         ),
         Err(AstraError::NotAllowed)
     );
+    rig.assert_sync_still_works();
+}
+
+#[test]
+fn a_forgotten_password_on_a_synced_store_needs_the_device_key_and_the_synced_replacement() {
+    let rig = Rig::synced(Protection::Device);
+    rig.change_master_password(false).unwrap();
+    rig.sync().unwrap();
+    let recovery = || Credential::RecoveryKey {
+        recovery_key: rig.recovery.grouped().into_bytes().into(),
+    };
+    let replace = |synced: bool| {
+        let password: SecretBytes = b"a third horse battery staple".to_vec().into();
+        let key = Some(device_key(&rig.key));
+        if synced {
+            rig.store.set_master_password_synced(
+                recovery(),
+                password,
+                PasswordProfile::Constrained,
+                true,
+                None,
+                key,
+                rig.transport.clone(),
+            )
+        } else {
+            rig.store.set_master_password(
+                recovery(),
+                password,
+                PasswordProfile::Constrained,
+                false,
+                None,
+                key,
+            )
+        }
+    };
+    rig.store.lock();
+    rig.store.unlock(recovery()).unwrap();
+    assert!(rig.store.needs_device_enrolment().unwrap());
+    assert_eq!(replace(true), Err(AstraError::NotEnrolled));
+    rig.store.lock();
+    rig.store
+        .unlock(Credential::Device {
+            key: device_key(&rig.key),
+        })
+        .unwrap();
+    assert_eq!(replace(false), Err(AstraError::NotAllowed));
+    rig.store.lock();
+    rig.store
+        .unlock(Credential::Password {
+            password: NEW_PASSWORD.to_vec().into(),
+        })
+        .unwrap();
     rig.assert_sync_still_works();
 }
 
