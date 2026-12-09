@@ -205,7 +205,7 @@ fun RecoveryKeyStep(
             val entered = password.takeIf { it.isNotEmpty() }?.toByteArray()
             password = ""
             try {
-                error = model.confirmRecoveryReplacement(entered)
+                error = if (replacement) model.confirmRecoveryReplacement(entered) else model.confirmNewRecoveryKey(entered)
                 if (error == null) done()
             } finally {
                 entered?.fill(0)
@@ -220,7 +220,7 @@ fun RecoveryKeyStep(
         AstraButton("Continue", { finish(true) }, busy = busy,
             enabled = saved && (replacementKey == null || !model.methods.password || password.isNotEmpty()))
         if (cancel != null) AstraButton("Cancel", cancel, kind = ButtonKind.TEXT, enabled = !busy)
-        if (!replacement) AstraButton("Skip", { confirmSkip = true }, kind = ButtonKind.TEXT)
+        if (!replacement && replacementKey == null) AstraButton("Skip", { confirmSkip = true }, kind = ButtonKind.TEXT)
     }) {
         step?.let { Text(it, style = Type.labelSmall, color = Palette.textSecondary) }
         Heading("Save your Recovery Key", Type.display)

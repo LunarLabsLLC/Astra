@@ -43,6 +43,7 @@ const state = {
   devicesToast: null,
   resumeFailed: false,
   rotationAnnounced: false,
+  recoveryLater: false,
 };
 
 let main = null;
@@ -148,7 +149,7 @@ async function start() {
     await refreshSync();
     const status = await refreshStatus();
     if (status.passwordReentry && state.screen !== "reentry") return route();
-    if (!status.passwordReentry && state.screen !== "recovery" && status.recoveryPending) return recoveryStep();
+    if (!status.passwordReentry && state.screen !== "recovery" && recoveryDue(status)) return recoveryStep();
     if (state.view === "settings" && state.pane === "sync" && state.sync?.registered) {
       const current = document.querySelector(".sync-pane");
       if (current && !current.querySelector("[aria-busy=true]") && !current.contains(document.activeElement)) current.replaceWith(syncPane());
@@ -201,6 +202,7 @@ async function route() {
     return unsupportedVaultScreen();
   }
   if (!status.unlocked) {
+    state.recoveryLater = false;
     state.sync = null;
     state.syncError = null;
     state.cloudLinked = null;
@@ -214,7 +216,7 @@ async function route() {
     return openSetPassword(document.activeElement, true);
   }
   await refreshSync();
-  if (status.recoveryPending) return recoveryStep();
+  if (recoveryDue(status)) return recoveryStep();
   return codes();
 }
 
@@ -256,6 +258,7 @@ function unsupportedVaultScreen() {
 
 function locked() {
   state.status = { ...state.status, unlocked: false };
+  state.recoveryLater = false;
   state.sync = null;
   state.syncError = null;
   state.cloudLinked = null;
@@ -369,14 +372,26 @@ function passwordStep(receive = null) {
   first.input.focus();
 }
 
+function recoveryDue(status) {
+  return status.recoveryPending && (status.recoveryReplacement || !state.recoveryLater);
+}
+
 async function recoveryStep() {
   const groups = await invoke("take_recovery_key");
   if (!groups) return ready(false);
-  const replacement = state.sync?.registered === true;
+  const replacement = state.status.recoveryReplacement === true;
+  if (!replacement) await refreshSync();
+  const revoked = !replacement && state.sync?.registered === true;
+  const onboarding = !replacement && !revoked;
   const keyNode = h("div", { class: "rkey", role: "group", "aria-label": "Recovery Key" }, groups.map((group) => h("span", { text: group })));
   const password = replacement && state.status.password ? passwordField("Master password", "save-recovery-password") : null;
   const error = errorLine("save-recovery-error");
-  const cancel = replacement ? button("Cancel", () => finish(false), "txt") : null;
+  const later = () => {
+    state.recoveryLater = true;
+    keyNode.replaceChildren();
+    return codes();
+  };
+  const cancel = replacement ? button("Cancel", () => finish(false), "txt") : revoked ? button("Not now", later, "txt") : null;
   let working = false;
   let saved = false;
   const box = h("button", { class: "crow", type: "button", role: "checkbox", "aria-checked": "false" }, h("span", { class: "check", "aria-hidden": "true" }, icon("i-check")), "I've saved it somewhere safe");
@@ -403,7 +418,9 @@ async function recoveryStep() {
       if (!state.status.unlocked || !state.status.recoveryPending) return route();
       say(error, code === "wrongPassword" || code === "passwordRequired"
         ? "Enter your current master password to confirm the saved key."
-        : "The Recovery Key hasn't changed. Check your connection and try again.");
+        : replacement
+          ? "The Recovery Key hasn't changed. Check your connection and try again."
+          : "Astra couldn't confirm the key. Try again.");
       working = false;
       if (cancel) cancel.disabled = false;
       done();
@@ -412,7 +429,7 @@ async function recoveryStep() {
     if (password) password.input.value = "";
     keyNode.replaceChildren();
     await refreshStatus();
-    if (replacement) return route();
+    if (!onboarding) return route();
     ready(kept);
   };
   next.addEventListener("click", () => finish(true));
@@ -439,13 +456,13 @@ async function recoveryStep() {
   );
   show(
     column(
-      replacement ? null : h("div", { class: "nbar" }, h("span", { class: "cap", text: "Step 2 of 2" }), skip),
-      h("h1", { class: "t1", text: "Save your Recovery Key" }),
-      h("p", { text: replacement ? "Save this key to recover your vault. It replaces your previous Recovery Key." : "It opens this vault if this computer loses its key. Astra keeps a copy in this vault and shows it each time you unlock, until you confirm you've saved it or skip. Then Astra deletes its copy and can't show the key again." }),
+      onboarding ? h("div", { class: "nbar" }, h("span", { class: "cap", text: "Step 2 of 2" }), skip) : null,
+      h("h1", { class: "t1", text: revoked ? "Save your new Recovery Key" : "Save your Recovery Key" }),
+      h("p", { text: revoked ? "Revoking a device replaced your Recovery Key. The previous key no longer opens this vault. Astra shows the new key each time you unlock, until you confirm you've saved it. Then Astra deletes its copy and can't show the key again." : replacement ? "Save this key to recover your vault. It replaces your previous Recovery Key." : "It opens this vault if this computer loses its key. Astra keeps a copy in this vault and shows it each time you unlock, until you confirm you've saved it or skip. Then Astra deletes its copy and can't show the key again." }),
       keyNode,
       copy,
       copied,
-      replacement ? null : h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "It doesn't replace a lost computer" }), "This vault lives only on this computer. The key has nothing else to open.")),
+      onboarding ? h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "It doesn't replace a lost computer" }), "This vault lives only on this computer. The key has nothing else to open.")) : null,
       box,
       password?.label, password?.field, error, cancel,
       next,
@@ -1777,9 +1794,10 @@ function openForgot(opener) {
         key.bad(true);
         return key.input.focus();
       }
+      const recoveryKey = key.input.value;
       close(false);
       await route();
-      if (!state.status.passwordReentry) openNewPassword();
+      if (!state.status.passwordReentry) openNewPassword(state.sync?.registered ? { recoveryKey } : {});
     };
     key.input.addEventListener("input", () => {
       key.bad(false);
@@ -2503,6 +2521,7 @@ function openKeyDialog(opener, target, mode) {
       if (replacement) return showForm("The Recovery Key hasn't changed. Try again.");
       close(false);
       state.resumeFailed = Boolean(failure) && !device;
+      state.recoveryLater = false;
       if ((await refreshStatus()).recoveryPending) return recoveryStep();
       if (!failure) {
         state.syncError = null;
@@ -2609,7 +2628,7 @@ function syncPane() {
     } finally {
       done();
     }
-    if ((await refreshStatus()).recoveryPending) return recoveryStep();
+    if (recoveryDue(await refreshStatus())) return recoveryStep();
     await repaint(state.syncError === "syncInvite" ? "#sync-token" : ".sync-action");
     if (!state.syncError) announce("Sync complete.");
   };
@@ -2673,7 +2692,7 @@ function syncPane() {
       } finally {
         done();
       }
-      if ((await refreshStatus()).recoveryPending) return recoveryStep();
+      if (recoveryDue(await refreshStatus())) return recoveryStep();
       await repaint(".sync-action");
       if (!state.syncError) announce("Sync account deleted. Your vault stays on this device.");
     };

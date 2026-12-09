@@ -641,7 +641,15 @@ impl Desktop {
         let recovery = recovery_key(recovery)?;
         let key = self.sealed_device_key()?;
         let result = self.online(
-            |session| Ok(registered(&session.store)),
+            |session| {
+                if session.store.is_read_only()
+                    && let Some(key) = &key
+                {
+                    session.store = self.open_store(Unlock::Device(key))?;
+                    session.protection = Protection::DesktopKeyring;
+                }
+                Ok(registered(&session.store))
+            },
             |store, transport| {
                 store
                     .reauthenticate(Unlock::RecoveryKey(&recovery))

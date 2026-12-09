@@ -422,7 +422,7 @@ package final class DevicesModel: ObservableObject {
         if case .loaded = list { await load() }
     }
 
-    static func cancelled(_ error: Error) -> Bool {
+    package static func cancelled(_ error: Error) -> Bool {
         switch error {
         case DeviceKeyError.Cancelled, AstraError.DeviceKey(reason: .Cancelled): true
         default: false

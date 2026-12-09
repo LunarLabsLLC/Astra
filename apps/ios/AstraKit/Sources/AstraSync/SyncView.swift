@@ -36,7 +36,7 @@ package struct SyncView: View {
     private var addressError: String? { SyncMessages.addressError(server) }
     private var scalaCloudAvailable: Bool { server == ScalaCloudConfig.production.syncURL }
     private var canConnect: Bool {
-        !(connecting || settingUp || model.syncBusy || !model.syncReady || model.syncStopped || model.syncOffline)
+        !(connecting || settingUp || model.syncBusy || !model.syncReady || model.syncStopped || model.syncOffline || model.recoveryKeyMissing)
     }
     private var hasVerifiedVaults: Bool {
         model.syncStatus?.vaults.allSatisfy { $0.lastSyncedMs != nil } == true
@@ -115,7 +115,10 @@ package struct SyncView: View {
             model.cancelSyncedRecoveryReplacement()
             replacementRecovery = ""
         }) {
-            RecoveryKeyStep(replacementKey: replacementRecovery, confirm: { await model.confirmSyncedRecoveryReplacement($0) },
+            RecoveryKeyStep(replacementKey: replacementRecovery, confirm: { password in
+                if registered { return await model.confirmSyncedRecoveryReplacement(password) }
+                return await model.confirmRecoveryKey(password)
+            },
                             cancel: { saveReplacement = false }, done: { _ in saveReplacement = false })
         }
         .onDisappear { invite = "" }
@@ -189,6 +192,15 @@ package struct SyncView: View {
                 InfoBox(systemImage: "exclamationmark.triangle", title: "Sync isn’t available for this vault yet",
                         text: "This vault can’t start syncing in its current state.", tone: Palette.warning)
             }
+            if model.recoveryKeyMissing {
+                InfoBox(systemImage: "key", title: "Create a Recovery Key first",
+                        text: "You skipped the Recovery Key for this vault. Sync needs one so a synced vault can always be recovered.",
+                        tone: Palette.warning)
+                Button("Create a Recovery Key") { createRecoveryKey() }
+                    .astraButton(.primary)
+                    .disabled(model.syncBusy)
+                    .accessibilityIdentifier("sync-create-recovery-key")
+            }
             Card {
                 ListRow(systemImage: nil, title: "Sync server", detail: server, chevron: false, verticalPadding: Space.s3)
             }
@@ -245,7 +257,7 @@ package struct SyncView: View {
                 }
                 Button(settingUp ? "Turning on sync…" : "Turn on sync") { enable() }
                     .astraButton(scalaCloudAvailable ? .secondary : .primary, busy: settingUp)
-                    .disabled(connecting || model.syncBusy || !model.syncReady || model.syncStopped || model.syncOffline ||
+                    .disabled(connecting || model.syncBusy || !model.syncReady || model.syncStopped || model.syncOffline || model.recoveryKeyMissing ||
                               (inviteRequired && invite.isEmpty) || invite.utf8.count > 512 || addressError != nil)
             }
             .padding(.top, Space.s2)
@@ -448,6 +460,22 @@ package struct SyncView: View {
         if !model.methods.deviceKey { return "Set up this iPhone to unlock Astra before pairing." }
         if !hasVerifiedVaults { return "Sync your vaults before pairing a new device." }
         return "Scan the pairing QR code shown in Astra on a new device."
+    }
+
+    private func createRecoveryKey() {
+        setupError = nil
+        Task {
+            do {
+                replacementRecovery = try await model.beginRecoveryKey()
+                saveReplacement = true
+            } catch {
+                if case .CredentialTooWeak? = error as? AstraError {
+                    setupError = "Creating a Recovery Key needs this iPhone’s Secure Enclave key."
+                } else if !DevicesModel.cancelled(error) {
+                    setupError = "Astra couldn’t create a Recovery Key. Try again."
+                }
+            }
+        }
     }
 
     private func connect() {

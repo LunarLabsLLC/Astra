@@ -19,6 +19,7 @@ pub struct Status {
     pub recovery_key_saved: bool,
     pub protection: Option<Protection>,
     pub recovery_pending: bool,
+    pub recovery_replacement: bool,
     pub password_reentry: bool,
     pub anchor_recreated: bool,
 }

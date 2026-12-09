@@ -1338,6 +1338,10 @@ impl VaultStore {
         Ok(db::slot(&self.connection, PASSWORD_SLOT)?.is_some())
     }
 
+    pub fn account_id(&self) -> AccountId {
+        self.registry.account()
+    }
+
     pub fn personal_vault(&self) -> VaultId {
         self.registry.personal()
     }
@@ -2054,6 +2058,13 @@ impl VaultStore {
         )?;
         if db::slot(&tx, ACCOUNT_SLOT)? != self.account_slot {
             return Err(VaultError::Stale);
+        }
+        if changes
+            .iter()
+            .any(|change| !matches!(change, Change::Slot(..) | Change::DeleteSlot(_)))
+            && (db::slot(&tx, OUTGOING_EPOCH_SLOT)?.is_some() || self.rekey_unsent_in(&tx)?)
+        {
+            return Err(VaultError::RotationRequired);
         }
         self.publish_anchor()?;
         check_outbox_index(&tx, &self.account.slots, self.legacy_outbox.as_ref())?;

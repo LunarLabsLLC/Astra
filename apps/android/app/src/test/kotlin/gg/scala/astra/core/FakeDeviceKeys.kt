@@ -21,6 +21,7 @@ class FakeDeviceKeys : DeviceKeys {
     private val secrets = mutableMapOf<String, SecretKey>()
     private var committed: Pair<String, UnlockMethod>? = null
     var refuse: DeviceKeyException? = null
+    var level = ProtectionLevel.SOFTWARE
     var prompts = 0
 
     override val method: UnlockMethod?
@@ -73,6 +74,6 @@ class FakeDeviceKeys : DeviceKeys {
             }
         }
 
-        override fun protectionLevel(): ProtectionLevel = ProtectionLevel.SOFTWARE
+        override fun protectionLevel(): ProtectionLevel = level
     }
 }

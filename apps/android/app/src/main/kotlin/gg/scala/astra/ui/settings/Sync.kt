@@ -22,6 +22,7 @@ import gg.scala.astra.core.AppModel
 import gg.scala.astra.core.CodeText
 import gg.scala.astra.core.sync.SyncText
 import gg.scala.astra.ffi.AstraException
+import gg.scala.astra.ffi.DeviceKeyException
 import gg.scala.astra.ffi.PairingScan
 import gg.scala.astra.ffi.RotationStatus
 import gg.scala.astra.ffi.SyncedDevice
@@ -64,7 +65,17 @@ private fun TurnOnScreen(model: AppModel, back: () -> Unit) {
     var invite by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var newRecoveryKey by remember { mutableStateOf<String?>(null) }
     val addressError = if (server.isEmpty()) null else SyncText.addressError(server)
+    newRecoveryKey?.let { recovery ->
+        val close = {
+            model.cancelRecoveryReplacement()
+            newRecoveryKey = null
+        }
+        RecoveryKeyStep(model, null, replacementKey = recovery, cancel = close, done = close)
+        return
+    }
+    val recoveryKeyMissing = model.recoveryKeyMissing
     Screen("Sync", back, bottom = {
         AstraButton("Turn on sync", {
             busy = true
@@ -85,10 +96,33 @@ private fun TurnOnScreen(model: AppModel, back: () -> Unit) {
                 }
                 busy = false
             }
-        }, busy = busy, enabled = server.isNotEmpty() && addressError == null && invite.toByteArray().size <= 512)
+        }, busy = busy, enabled = !recoveryKeyMissing && server.isNotEmpty() && addressError == null && invite.toByteArray().size <= 512)
     }) {
         Heading("Sync your vault")
         Body("Sync keeps your codes the same on your devices. The server only stores encrypted data it can't read.")
+        if (recoveryKeyMissing) {
+            Banner(
+                "Create a Recovery Key first",
+                "You skipped the Recovery Key for this vault. Sync needs one so a synced vault can always be recovered.",
+                warning = true,
+            )
+            AstraButton("Create a Recovery Key", {
+                error = null
+                scope.launch {
+                    try {
+                        newRecoveryKey = model.beginRecoveryKey()
+                    } catch (failure: CancellationException) {
+                        throw failure
+                    } catch (_: DeviceKeyException.Cancelled) {
+                        error = null
+                    } catch (_: AstraException.CredentialTooWeak) {
+                        error = "Creating a Recovery Key needs this phone's hardware-backed key."
+                    } catch (_: Exception) {
+                        error = "Astra couldn't create a Recovery Key. Try again."
+                    }
+                }
+            }, enabled = !model.syncBusy)
+        }
         TextInput("Server", server, { server = it.trim() }, error = addressError)
         TextInput("Invite token", invite, { invite = it }, secure = true, placeholder = "Optional")
         Body("Enter the invite token from your server operator if this server requires one.")

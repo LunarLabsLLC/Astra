@@ -479,7 +479,24 @@ fn pairing_snapshots(
 }
 
 pub(super) fn sync_status(store: &VaultStore) -> Result<SyncStatus, AstraError> {
-    let state = store.sync_checkpoint()?;
+    let state = match store.sync_checkpoint() {
+        Err(VaultError::RecoveryKeyUnconfirmed) if !store.is_synced() => {
+            return Ok(SyncStatus {
+                account_id: hex(&store.account_id().0),
+                server_url: None,
+                registered: false,
+                vaults: store
+                    .vaults()
+                    .into_iter()
+                    .map(|(vault, _)| VaultSyncStatus {
+                        vault_id: hex(&vault.0),
+                        last_synced_ms: None,
+                    })
+                    .collect(),
+            });
+        }
+        result => result?,
+    };
     Ok(SyncStatus {
         account_id: hex(&state.account().0),
         server_url: state.server_pin().map(|(server, _)| server.to_owned()),
