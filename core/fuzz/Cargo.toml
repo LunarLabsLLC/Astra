@@ -15,9 +15,6 @@ astra-otp = { version = "0.0.0", path = "../crates/astra-otp" }
 astra-vault = { version = "0.0.0", path = "../crates/astra-vault", features = ["fuzzing"] }
 libfuzzer-sys = "0.4.13"
 
-[workspace]
-members = ["."]
-
 [[bin]]
 name = "otpauth_parse"
 path = "fuzz_targets/otpauth_parse.rs"

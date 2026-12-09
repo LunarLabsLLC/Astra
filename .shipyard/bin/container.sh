@@ -21,6 +21,8 @@ image="${!image_var:?unknown image variable $image_var}"
 
 docker version --format 'docker {{.Server.Version}}'
 name="astra-ci-${SHIPYARD_JOB_ID:?}-$$"
+cache=core
+[ "$area" != desktop ] || cache=desktop
 trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
 
 env_args=(--env-file "$here/../versions" -e CI -e SHIPYARD_EVENT -e SHIPYARD_GIT_REF -e SHIPYARD_GIT_SHA)
@@ -36,8 +38,7 @@ tar -C "${SHIPYARD_WORKSPACE:?}" -cf - . | timeout "${CONTAINER_TIMEOUT:-30m}" d
   "${env_args[@]}" \
   -v astra-ci-downloads:/var/cache/astra-ci \
   -v astra-ci-cargo-registry:/usr/local/cargo/registry \
-  -v astra-ci-target-core:/w/core/target \
-  -v astra-ci-target-desktop:/w/apps/desktop/src-tauri/target \
+  -v "astra-ci-target-$cache:/w/core/target" \
   -v astra-ci-trivy:/root/.cache/trivy \
   -v astra-ci-android-sdk:/opt/android-sdk \
   -v astra-ci-cargo-tools:/opt/cargo-tools \

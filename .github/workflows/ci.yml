@@ -157,25 +157,24 @@ jobs:
       - name: Format
         run: |
           cargo fmt --all --check
-          cargo fmt --all --check --manifest-path fuzz/Cargo.toml
       - name: Lint
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: Dependency policy and advisories
-        run: cargo deny --locked check
+        run: cargo deny --locked --exclude astra-desktop check
       - name: Dependency policy and advisories for the bindgen tool
-        run: cargo deny --locked --features astra-ffi/bindgen --config deny-bindgen.toml check
+        run: cargo deny --locked --exclude astra-desktop --features astra-ffi/bindgen --config deny-bindgen.toml check
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --locked
       - name: Rebuild the shared vectors with an independent CBOR encoder
         run: python3 -I ../spec/tools/check_vectors.py
       - name: Test astra-crypto without workspace feature unification
         run: cargo test -p astra-crypto --locked --test secret_types
       - name: Build
-        run: cargo build --workspace --release --locked
+        run: cargo build --release --locked
       - name: Build the static library used for iOS
         run: cargo rustc -p astra-ffi --lib --release --locked --crate-type staticlib
       - name: Check the fuzz targets with the fuzzing feature
-        run: cargo check --locked --manifest-path fuzz/Cargo.toml --bins --target-dir target
+        run: cargo check --locked -p astra-fuzz --bins
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -221,8 +220,8 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-            apps/desktop/src-tauri/target
-          key: cargo-desktop-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
+            core/target
+          key: cargo-desktop-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'core/Cargo.lock') }}
           restore-keys: cargo-desktop-${{ runner.os }}-
       - name: Install cargo-deny
         working-directory: ${{ runner.temp }}
@@ -306,7 +305,7 @@ jobs:
       - name: Release build carries no end-to-end hooks
         run: |
           set -eu
-          if grep -aq -e ASTRA_E2E -e e2e_report target/release/astra-desktop; then
+          if grep -aq -e ASTRA_E2E -e e2e_report ../../../core/target/release/astra-desktop; then
             echo "the release binary contains the e2e feature" >&2
             exit 1
           fi
@@ -318,9 +317,9 @@ jobs:
         run: |
           set -eu
           cargo build --locked --features e2e
-          python3 -I ../tests/e2e/run.py --app target/debug/astra-desktop --out "$RUNNER_TEMP/e2e" --scratch "$RUNNER_TEMP"
-          python3 -I ../tests/e2e/run.py --app target/debug/astra-desktop --out "$RUNNER_TEMP/e2e" --scratch "$RUNNER_TEMP" --keyring --long
-          python3 -I ../tests/e2e/run.py --app target/debug/astra-desktop --out "$RUNNER_TEMP/e2e" --scratch "$RUNNER_TEMP" --skipped
+          python3 -I ../tests/e2e/run.py --app ../../../core/target/debug/astra-desktop --out "$RUNNER_TEMP/e2e" --scratch "$RUNNER_TEMP"
+          python3 -I ../tests/e2e/run.py --app ../../../core/target/debug/astra-desktop --out "$RUNNER_TEMP/e2e" --scratch "$RUNNER_TEMP" --keyring --long
+          python3 -I ../tests/e2e/run.py --app ../../../core/target/debug/astra-desktop --out "$RUNNER_TEMP/e2e" --scratch "$RUNNER_TEMP" --skipped
 
   android:
     needs: changes

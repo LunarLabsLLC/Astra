@@ -14,16 +14,15 @@ export PATH="/opt/jdk/bin:/opt/gradle-${GRADLE_VERSION}/bin:$PATH"
 
 cd core
 cargo fmt --all --check
-cargo fmt --all --check --manifest-path fuzz/Cargo.toml
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo deny --locked check
-cargo deny --locked --features astra-ffi/bindgen --config deny-bindgen.toml check
+cargo clippy --all-targets --locked -- -D warnings
+cargo deny --locked --exclude astra-desktop check
+cargo deny --locked --exclude astra-desktop --features astra-ffi/bindgen --config deny-bindgen.toml check
 useradd --create-home --uid 1001 ci 2>/dev/null || true
 chown -R ci: /w "${CARGO_HOME:-/usr/local/cargo}" "${RUSTUP_HOME:-/usr/local/rustup}"
-runuser -u ci -- env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-/usr/local/cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-/usr/local/rustup}" CARGO_TERM_COLOR=always RUSTUP_AUTO_INSTALL=0 cargo test --workspace --locked
+runuser -u ci -- env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-/usr/local/cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-/usr/local/rustup}" CARGO_TERM_COLOR=always RUSTUP_AUTO_INSTALL=0 cargo test --locked
 python3 -I ../spec/tools/check_vectors.py
 cargo test -p astra-crypto --locked --test secret_types
-cargo build --workspace --release --locked
+cargo build --release --locked
 cargo rustc -p astra-ffi --lib --release --locked --crate-type staticlib
-cargo check --locked --manifest-path fuzz/Cargo.toml --bins --target-dir target
+cargo check --locked -p astra-fuzz --bins
 (cd crates/astra-ffi/kotlin && gradle --no-daemon test)
