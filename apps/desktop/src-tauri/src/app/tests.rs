@@ -507,6 +507,54 @@ fn the_recovery_key_waits_sealed_in_the_store_until_the_person_confirms_saving_i
 }
 
 #[test]
+fn a_recovery_key_left_in_the_store_is_confirmed_without_a_session_replacement() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    let status = fixture.desktop.status().unwrap();
+    assert!(status.recovery_pending);
+    assert!(!status.recovery_replacement);
+    assert_eq!(
+        fixture.desktop.finish_recovery_replacement(true, None),
+        Err(UiError::NotFound)
+    );
+    fixture
+        .desktop
+        .finish_recovery_replacement(false, None)
+        .unwrap();
+    assert!(fixture.desktop.status().unwrap().recovery_pending);
+    fixture.desktop.finish_recovery_key(true).unwrap();
+    let status = fixture.desktop.status().unwrap();
+    assert!(!status.recovery_pending);
+    assert!(status.recovery_key_saved);
+}
+
+#[test]
+fn a_replacement_key_held_by_the_session_is_reported_as_a_replacement() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    saved_recovery_key(&fixture.desktop);
+    assert!(!fixture.desktop.status().unwrap().recovery_replacement);
+    fixture
+        .desktop
+        .with(|session| {
+            session.replacement_recovery =
+                Some(Arc::new(astra_crypto::RecoveryKey::generate().unwrap()));
+            Ok(())
+        })
+        .unwrap();
+    let status = fixture.desktop.status().unwrap();
+    assert!(status.recovery_pending);
+    assert!(status.recovery_replacement);
+    fixture
+        .desktop
+        .finish_recovery_replacement(false, None)
+        .unwrap();
+    let status = fixture.desktop.status().unwrap();
+    assert!(!status.recovery_pending);
+    assert!(!status.recovery_replacement);
+}
+
+#[test]
 fn a_skipped_recovery_key_is_dropped_and_never_marked_as_saved() {
     let fixture = fixture(true);
     fixture.desktop.create_vault(None).unwrap();
