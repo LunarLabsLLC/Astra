@@ -17,7 +17,11 @@ package struct RowAction: Identifiable {
 
 extension AppModel {
     package func setFavourite(_ entry: EntryView, _ favourite: Bool) {
-        try? store.setFavourite(vaultId: entry.vaultId, entryId: entry.id, favourite: favourite)
+        do {
+            try store.setFavourite(vaultId: entry.vaultId, entryId: entry.id, favourite: favourite)
+        } catch AstraError.RotationRequired {
+            show(Messages.keyUpdateHeld, failure: true)
+        } catch {}
         wrote()
     }
 
@@ -37,6 +41,8 @@ extension AppModel {
             let place = favourites ? "Favourites" : (data.folder(entry.folderId, in: entry.vaultId)?.name ?? entry.vaultName)
             wrote()
             show(Messages.position(target + 1, of: siblings.count, in: place))
+        } catch AstraError.RotationRequired {
+            show(Messages.keyUpdateHeld, failure: true)
         } catch {
             wrote()
         }
@@ -48,7 +54,7 @@ extension AppModel {
             wrote()
             show("\(AccountText.title(entry)) moved to Trash.")
         } catch {
-            show("Astra couldn't move \(AccountText.title(entry)) to Trash. Nothing was moved.", failure: true)
+            show(Messages.failure(error, otherwise: "Astra couldn't move \(AccountText.title(entry)) to Trash. Nothing was moved."), failure: true)
         }
     }
 
@@ -58,7 +64,7 @@ extension AppModel {
             wrote()
             show("\(AccountText.title(entry)) restored to \(place).")
         } catch {
-            show("Astra couldn't restore \(AccountText.title(entry)). Nothing was restored.", failure: true)
+            show(Messages.failure(error, otherwise: "Astra couldn't restore \(AccountText.title(entry)). Nothing was restored."), failure: true)
         }
     }
 
@@ -68,7 +74,7 @@ extension AppModel {
             wrote()
             show(Messages.deletedForever(AccountText.title(entry)))
         } catch {
-            show("Astra couldn't delete \(AccountText.title(entry)). Nothing was deleted.", failure: true)
+            show(Messages.failure(error, otherwise: "Astra couldn't delete \(AccountText.title(entry)). Nothing was deleted."), failure: true)
         }
     }
 
@@ -82,7 +88,7 @@ extension AppModel {
             wrote()
             show(Messages.moved(AccountText.title(entry), vault: vault.name, folder: folder?.name))
         } catch {
-            show(Messages.moveFailed(AccountText.title(entry)), failure: true)
+            show(Messages.failure(error, otherwise: Messages.moveFailed(AccountText.title(entry))), failure: true)
         }
     }
 }

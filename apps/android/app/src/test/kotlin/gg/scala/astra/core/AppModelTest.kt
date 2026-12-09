@@ -188,6 +188,13 @@ class AppModelTest {
     }
 
     @Test
+    fun aChangeHeldByAKeyUpdateSaysHowToFinishIt() {
+        assertEquals(Messages.KEY_UPDATE_HELD, Messages.failure(AstraException.RotationRequired(), "Nothing was changed."))
+        assertEquals("Nothing was changed.", Messages.failure(AstraException.Storage(), "Nothing was changed."))
+        assertTrue(Messages.KEY_UPDATE_HELD.contains("Finish the key update"))
+    }
+
+    @Test
     fun editsTheAccount() = runTest(dispatcher) {
         val model = created()
         model.addGithub()

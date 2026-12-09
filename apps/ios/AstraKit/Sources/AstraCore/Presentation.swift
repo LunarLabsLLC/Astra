@@ -122,6 +122,13 @@ package enum Messages {
     package static let badName = "Astra can't keep this name. It is too long, or pasted text brought characters that don't show. Type the name again."
     package static let noFolderName = "Give the folder a name."
     package static let folderFailed = "Astra couldn't save the folder. Nothing was changed."
+    package static let keyUpdateHeld = "Astra is still updating your encryption keys, so nothing was changed. Tap Resume above your codes to finish, then try again."
+
+    package static func failure(_ error: Error, otherwise: String) -> String {
+        if case AstraError.RotationRequired = error { return keyUpdateHeld }
+        return otherwise
+    }
+
     package static let badAccountText = "Astra can't keep that service or account. It is too long, or pasted text brought characters that don't show. Type it again."
     package static let noRecoveryKeyWayBack = "Without your Recovery Key, Astra can't open this vault. Scala Studios can't either."
     package static let noSecretWayBack = "Without your master password or your Recovery Key, Astra can't open this vault. Scala Studios can't either."

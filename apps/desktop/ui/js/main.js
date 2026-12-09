@@ -1129,13 +1129,23 @@ async function primary(row) {
 
 async function toggleFavourite(row) {
   if (!row || row.trashed) return;
-  await invoke("set_favourite", { entry: ref(row), favourite: !row.favourite });
+  try {
+    await invoke("set_favourite", { entry: ref(row), favourite: !row.favourite });
+  } catch (code) {
+    if (lost(code) || held(code)) return;
+    throw code;
+  }
   await renderList();
   showToast(row.favourite ? `${title(row)} removed from Favourites.` : `${title(row)} added to Favourites.`);
 }
 
 async function restore(row) {
-  await invoke("restore", { entry: ref(row) });
+  try {
+    await invoke("restore", { entry: ref(row) });
+  } catch (code) {
+    if (lost(code) || held(code)) return;
+    throw code;
+  }
   state.selected = null;
   await renderList();
   showToast(`${title(row)} restored to ${place(row)}.`);
@@ -1273,6 +1283,7 @@ function openAdd(opener) {
       try {
         outcome = await invoke("add_account", { account: request });
       } catch (code) {
+        if (held(code, say)) return;
         return say(code === "invalidAccount" ? "The service or account has characters Astra can't keep." : "Nothing was added.");
       }
       const label = [request.issuer, request.account].filter(Boolean).join(" · ");
@@ -1333,7 +1344,12 @@ function inTrash(label, existing, finish) {
       run: async (close) => {
         close(false);
         finish();
-        await invoke("restore", { entry: { vault: existing.vault, id: existing.id } });
+        try {
+          await invoke("restore", { entry: { vault: existing.vault, id: existing.id } });
+        } catch (code) {
+          if (lost(code) || held(code)) return;
+          throw code;
+        }
         state.selected = `${existing.vault}:${existing.id}`;
         state.filter = { kind: "all" };
         await codes("list");
@@ -1376,7 +1392,8 @@ function openEdit(row, opener) {
           entry: ref(row),
           edit: { issuer: service.input.value || null, account: account.input.value, name: name.input.value || null, folder: hasFolders ? splitPlace(folder.value).folder : row.folder },
         });
-      } catch {
+      } catch (code) {
+        if (held(code, (words) => say(error, words))) return;
         return say(error, "The service or account has characters Astra can't keep.");
       }
       close();
@@ -1502,6 +1519,13 @@ function lost(code) {
   return true;
 }
 
+function held(code, tell = (words) => showToast(words, false)) {
+  if (code !== "keyUpdatePending") return false;
+  tell("Astra is still updating your encryption keys, so nothing was changed. Choose Resume above your codes to finish, then try again.");
+  refreshSync().then(paintSyncNotice);
+  return true;
+}
+
 function folderName(filter) {
   const vault = state.library?.vaults.find((candidate) => candidate.id === filter.vault);
   return vault?.folders.find((candidate) => candidate.id === filter.folder)?.name ?? "";
@@ -1513,6 +1537,7 @@ async function reorder(row, direction) {
     await invoke("reorder", { entry: ref(row), filter: state.filter, direction });
   } catch (error) {
     if (error === "locked") return route();
+    held(error);
     return;
   }
   state.selected = key(row);
@@ -1591,7 +1616,7 @@ function openMove(row, opener) {
       try {
         moved = await invoke("move_entry", { entry: ref(row), vault, folder });
       } catch (code) {
-        if (lost(code)) return;
+        if (lost(code) || held(code, (words) => say(error, words))) return;
         return say(error, `Astra couldn't move ${title(row)}. Nothing was moved.`);
       }
       close(false);
@@ -1644,7 +1669,8 @@ function confirmDeleteForever(row, opener) {
         } catch (error) {
           close(false);
           if (lost(error)) return;
-          return codes("list");
+          await codes("list");
+          return held(error);
         }
         close(false);
         state.selected = null;
@@ -1688,7 +1714,7 @@ function openFolderForm(vault, folder, parent, opener) {
         if (folder) await invoke("rename_folder", { vault: vault.id, folder: folder.id, name: text });
         else created = await invoke("create_folder", { vault: vault.id, name: text, parent: where || null });
       } catch (code) {
-        if (lost(code)) return;
+        if (lost(code) || held(code, (words) => say(error, words))) return;
         return refuse(
           code === "invalidName"
             ? "Astra can't keep this name. It is too long, or pasted text brought characters that don't show. Type the name again."
@@ -1754,7 +1780,8 @@ function confirmDeleteFolder(vault, folder, opener) {
         } catch (error) {
           close(false);
           if (lost(error)) return;
-          return codes();
+          await codes();
+          return held(error);
         }
         close(false);
         if (state.filter.folder === folder.id || children.some((child) => child.id === state.filter.folder)) {
@@ -1959,7 +1986,13 @@ function confirmTrash(row, opener) {
       label: "Move to Trash",
       danger: true,
       run: async (close) => {
-        await invoke("move_to_trash", { entry: ref(row) });
+        try {
+          await invoke("move_to_trash", { entry: ref(row) });
+        } catch (code) {
+          close(false);
+          if (lost(code) || held(code)) return;
+          throw code;
+        }
         close(false);
         state.selected = null;
         await codes("list");

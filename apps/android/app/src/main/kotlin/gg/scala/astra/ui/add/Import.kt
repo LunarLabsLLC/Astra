@@ -175,9 +175,9 @@ fun ImportScreen(model: AppModel, back: () -> Unit, done: () -> Unit) {
                             file?.fill(0)
                             model.show(Messages.accounts(summary.added.toInt()) + " imported. Delete the export file.")
                             done()
-                        } catch (_: Exception) {
+                        } catch (failure: Exception) {
                             progress = null
-                            error = "Astra couldn’t confirm the import. Nothing was imported."
+                            error = Messages.failure(failure, "Astra couldn’t confirm the import. Nothing was imported.")
                         }
                     }
                 },
