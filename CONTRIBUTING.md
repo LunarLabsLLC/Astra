@@ -82,4 +82,4 @@ Identity, design tokens, screens, flows, motion and accessibility belong to the 
 
 ## Releases
 
-Releases are automated from `main` (and the `alpha`, `beta` and `rc` prerelease branches) by semantic-release. Do not create tags, bump versions or edit `CHANGELOG.md` by hand. Nothing is published without explicit authorization from a maintainer.
+Releases are cut by semantic-release from `main` (and the `alpha`, `beta` and `rc` prerelease branches). The `release` workflow starts only by hand, only on a protected release branch, and only for a commit whose Shipyard run passed. `main` is not protected today, so the workflow does not release anything yet. Do not create tags, bump versions or edit `CHANGELOG.md` by hand. Nothing is published without explicit authorization from a maintainer.
