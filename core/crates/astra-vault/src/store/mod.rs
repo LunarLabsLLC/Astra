@@ -1338,6 +1338,10 @@ impl VaultStore {
         Ok(db::slot(&self.connection, PASSWORD_SLOT)?.is_some())
     }
 
+    pub fn account_id(&self) -> AccountId {
+        self.registry.account()
+    }
+
     pub fn personal_vault(&self) -> VaultId {
         self.registry.personal()
     }

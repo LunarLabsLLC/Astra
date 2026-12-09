@@ -226,7 +226,7 @@ package struct RecoveryKeyStep: View {
 
     package var body: some View {
         Scaffold {
-            StepHeader(step: step ?? "", skip: replacement ? nil : { confirmSkip = true })
+            StepHeader(step: step ?? "", skip: replacement || confirmReplacement != nil ? nil : { confirmSkip = true })
         } content: {
             VStack(alignment: .leading, spacing: Space.s4) {
                 Text("Save your Recovery Key").textStyle(.display).foregroundStyle(Palette.textPrimary)

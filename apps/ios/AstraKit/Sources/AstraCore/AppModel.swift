@@ -469,23 +469,43 @@ public final class AppModel: ObservableObject {
                 device = try keys.load(context: await keys.authenticate(reason: "Unlock your vault"))
             }
             let key = device
-            try await Task.detached {
-                try store.setMasterPassword(
-                    credential: .recoveryKey(recoveryKey: recovery.key),
-                    password: password,
-                    profile: .standard,
-                    mayHaveLeaked: false,
-                    recoveryKey: nil,
-                    key: key
-                )
-            }.value
+            if syncStatus?.registered == true {
+                guard let key else { throw AstraError.NotEnrolled }
+                try await whenSyncIdle()
+                try await performSync(server: syncedServer(), reportStatus: false) { store, transport in
+                    store.lock()
+                    try store.unlock(credential: .device(key: key))
+                    try store.setMasterPasswordSynced(
+                        credential: .recoveryKey(recoveryKey: recovery.key), password: password, profile: .standard,
+                        mayHaveLeaked: true, recoveryKey: nil, key: key, transport: transport
+                    )
+                }
+            } else {
+                try await Task.detached {
+                    try store.setMasterPassword(
+                        credential: .recoveryKey(recoveryKey: recovery.key),
+                        password: password,
+                        profile: .standard,
+                        mayHaveLeaked: false,
+                        recoveryKey: nil,
+                        key: key
+                    )
+                }.value
+            }
             setNewPasswordAfterRecovery = false
             changed()
             show(Messages.passwordChanged)
             return true
         } catch {
             setNewPasswordAfterRecovery = false
-            show(Messages.passwordNotChanged, failure: true)
+            devices.refreshRotation()
+            if devices.interrupted {
+                show("Key update started. Resume it from Sync.", failure: true)
+            } else if case .NotEnrolled? = error as? AstraError {
+                show("Your master password wasn’t changed. A synced vault needs this iPhone’s key to set a new one.", failure: true)
+            } else {
+                show(Messages.passwordNotChanged, failure: true)
+            }
             return false
         }
     }
@@ -664,6 +684,7 @@ public final class AppModel: ObservableObject {
         authorizer: ScalaCloudBrowserAuthorizer? = nil,
         gateway: ScalaCloudGatewayTransport = URLSessionGatewayTransport()
     ) async throws {
+        guard !recoveryKeyMissing else { throw AstraError.RecoveryKeyUnconfirmed }
         guard phase == .open, !syncBusy, !syncStopped, !syncOffline, syncReady else {
             throw AstraError.NotAllowed
         }
@@ -766,6 +787,31 @@ public final class AppModel: ObservableObject {
     package func beginSyncedRecoveryReplacement(_ recoveryKey: Data) throws -> String {
         guard phase == .open, !syncBusy, syncStatus?.registered == true else { throw AstraError.NotAllowed }
         return try store.replaceRecoveryKey(credential: .recoveryKey(recoveryKey: recoveryKey)).grouped()
+    }
+
+    package var recoveryKeyMissing: Bool {
+        phase == .open && syncStatus?.registered != true && (try? store.recoveryKeyDisplayed()) == false
+    }
+
+    package func beginRecoveryKey() async throws -> String {
+        guard recoveryKeyMissing, !syncBusy else { throw AstraError.NotAllowed }
+        guard let key = try await deviceKey(reason: "Create a Recovery Key") else { throw AstraError.CredentialTooWeak }
+        return try store.replaceRecoveryKey(credential: .device(key: key)).grouped()
+    }
+
+    package func confirmRecoveryKey(_ password: Data?) async -> String? {
+        do {
+            let key = try await deviceKey(reason: "Create a Recovery Key")
+            let store = store
+            try await Task.detached { try store.confirmRecoveryKey(key: key, password: password) }.value
+            refreshSyncStatus()
+            changed()
+            return nil
+        } catch {
+            if DevicesModel.cancelled(error) { return "Confirmation was canceled." }
+            if case .WrongCredential? = error as? AstraError { return "Check the master password and try again." }
+            return "Astra couldn’t save the new Recovery Key. Try again."
+        }
     }
 
     package func cancelSyncedRecoveryReplacement() {
