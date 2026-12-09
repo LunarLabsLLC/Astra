@@ -33,6 +33,7 @@ package enum SyncMessages {
         case .SyncHeadMoved: "The sync data changed while Astra was checking it. Try again."
         case .Unsupported: "This server isn’t compatible with this version of Astra."
         case .PairingIncomplete: "Astra couldn’t finish sending the pairing data. The new device may already have been added."
+        case .RecoveryKeyUnconfirmed: "Create a Recovery Key for this vault before turning on sync."
         default: "Astra couldn’t complete the sync request."
         }
     }

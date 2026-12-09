@@ -198,4 +198,24 @@ final class VaultFlowTests: XCTestCase {
         XCTAssertFalse(unsupported.store.exists())
         XCTAssertNil(unsupported.keys.record)
     }
+
+    @MainActor
+    func testASkippedRecoveryKeyAsksForANewKeyBeforeScalaCloudSignIn() async throws {
+        let model = AppModel(directory: directory)
+        model.beginCreating()
+        try await model.createVault(method: .biometry)
+        XCTAssertTrue(model.finishRecoveryKey(saved: false))
+        model.enterVault()
+        XCTAssertFalse(try model.store.syncStatus().registered)
+        XCTAssertTrue(model.recoveryKeyMissing)
+        do {
+            try await model.connectScalaCloud()
+            XCTFail("started the Scala Cloud sign-in without a Recovery Key")
+        } catch AstraError.RecoveryKeyUnconfirmed {
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+        model.store.lock()
+        try model.keys.delete()
+    }
 }
