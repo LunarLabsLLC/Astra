@@ -322,6 +322,31 @@ impl VaultStore {
             connection: &self.connection,
         })
     }
+
+    pub fn own_commit_with_counter(
+        &self,
+        vault: VaultId,
+        after: u64,
+        counter: u64,
+    ) -> Result<Option<(u64, Hash)>, VaultError> {
+        self.check_current()?;
+        let Some(state) = self.vaults.get(&vault) else {
+            return Ok(None);
+        };
+        let head = state.head.header().seq;
+        for bytes in db::commits(&self.connection, vault)? {
+            let commit = Commit::from_cbor(&bytes)?;
+            let header = commit.header();
+            if header.seq > after
+                && header.seq <= head
+                && header.device == self.device
+                && header.counters.get(&self.device) == Some(&counter)
+            {
+                return Ok(Some((header.seq, commit.hash())));
+            }
+        }
+        Ok(None)
+    }
 }
 
 impl VaultStore {
@@ -2069,25 +2094,33 @@ impl VaultStore {
         let local = &local.vaults[&id];
         if local.head != pinned.head {
             let previous = previous.ok_or(VaultError::NotFound)?;
-            if commits
+            let unsent = &history[prefix.len()..];
+            let landed = commits
+                .iter()
+                .zip(unsent)
+                .take_while(|(incoming, held)| incoming.hash() == held.hash())
+                .count();
+            if commits[landed..]
                 .iter()
                 .any(|commit| commit.header().device == self.device)
             {
                 return Err(VaultError::Stale);
             }
-            let rebased = self.rebase_sync_vault(
-                (pinned, local, vault),
-                (previous, &remote),
-                RebaseHistory {
-                    local: &history,
-                    prefix,
-                    remote: commits,
-                },
-                authenticated,
-            )?;
-            changes = rebased.changes;
-            merged = rebased.merged;
-            remote_entries = rebased.remote_entries;
+            if landed < unsent.len() {
+                let rebased = self.rebase_sync_vault(
+                    (pinned, local, vault),
+                    (previous, &remote),
+                    RebaseHistory {
+                        local: &history,
+                        prefix,
+                        remote: commits,
+                    },
+                    authenticated,
+                )?;
+                changes = rebased.changes;
+                merged = rebased.merged;
+                remote_entries = rebased.remote_entries;
+            }
         }
         Ok(SyncInstall {
             base: Some(pin),
