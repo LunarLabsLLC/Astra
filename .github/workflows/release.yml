@@ -1,12 +1,7 @@
 name: release
 
 on:
-  push:
-    branches:
-      - main
-      - rc
-      - beta
-      - alpha
+  workflow_dispatch:
 
 permissions: {}
 
@@ -23,12 +18,17 @@ env:
 
 jobs:
   build:
-    if: github.ref_protected
+    if: github.ref_protected && contains(fromJSON('["refs/heads/main", "refs/heads/rc", "refs/heads/beta", "refs/heads/alpha"]'), github.ref)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
+      statuses: read
     steps:
+      - name: Require a green Shipyard run for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/status" --jq '.statuses[] | select(.context == "shipyard") | .state')" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
