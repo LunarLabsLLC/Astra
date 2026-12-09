@@ -209,7 +209,7 @@ private struct EditWebsiteView: View {
         } catch AstraError.TooManyWebsites {
             error = "This account has reached its website limit."
         } catch {
-            self.error = "Couldn’t save the website change. Try again."
+            self.error = Messages.failure(error, otherwise: "Couldn’t save the website change. Try again.")
         }
     }
 }
@@ -300,7 +300,7 @@ struct EditAccountView: View {
             dismiss()
         } catch {
             model.wrote()
-            self.error = Messages.badAccountText
+            self.error = Messages.failure(error, otherwise: Messages.badAccountText)
         }
     }
 }

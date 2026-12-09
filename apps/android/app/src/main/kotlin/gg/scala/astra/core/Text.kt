@@ -1,5 +1,6 @@
 package gg.scala.astra.core
 
+import gg.scala.astra.ffi.AstraException
 import gg.scala.astra.ffi.EntryKind
 import gg.scala.astra.ffi.EntryView
 import gg.scala.astra.ffi.PasswordStrength
@@ -64,6 +65,11 @@ object Messages {
     const val NO_RECOVERY_KEY_WAY_BACK = "Without your Recovery Key, Astra can't open this vault. Scala Studios can't either."
     const val RECOVERY_KEY_STEP =
         "It opens this vault if this phone loses its key. Astra keeps a copy in this vault and shows it each time you unlock, until you confirm you've saved it or skip. Then Astra deletes its copy and can't show the key again."
+
+    const val KEY_UPDATE_HELD =
+        "Astra is still updating your encryption keys, so nothing was changed. Open Sync in Settings and choose Finish the key update, then try again."
+
+    fun failure(error: Throwable, otherwise: String) = if (error is AstraException.RotationRequired) KEY_UPDATE_HELD else otherwise
 
     fun added(service: String, place: String) = "$service added to $place."
 

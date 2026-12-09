@@ -394,6 +394,19 @@
     };
     await unlock();
     await report("ok", "the vault unlocks again");
+    if (config.mode === "password") {
+      await report("wait", "anchored");
+      press("l", { ctrlKey: true });
+      type(await until(() => document.getElementById("unlock-password"), "password asked", 30000), password);
+      press("Enter");
+      await until(() => button("Try again") && document.querySelector(".warnbox")?.textContent.includes("keyring"), "keyring error with a master password", 30000);
+      await report("wait", "unanchored");
+      button("Try again").click();
+      type(await until(() => document.getElementById("unlock-password"), "password asked after Try again"), password);
+      press("Enter");
+      await until(() => rows().length === 2, "unlocked after the keyring error", 30000);
+      await report("ok", "Try again on the keyring error asks for the master password again");
+    }
     await report("wait", "screenlock");
     await until(() => heading("Vault locked"), "screen lock locks the vault");
     await report("ok", "a screen lock signal locks the vault");

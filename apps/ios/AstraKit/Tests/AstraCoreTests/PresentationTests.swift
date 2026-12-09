@@ -77,6 +77,13 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(Messages.notSetUpAgain(check: "Face ID", hasPassword: false).1, "Astra will ask for your Recovery Key next time.")
     }
 
+    func testAChangeHeldByAKeyUpdateSaysHowToFinishIt() {
+        XCTAssertEqual(Messages.failure(AstraError.RotationRequired, otherwise: Messages.folderFailed), Messages.keyUpdateHeld)
+        XCTAssertEqual(Messages.failure(AstraError.Storage, otherwise: Messages.folderFailed), Messages.folderFailed)
+        XCTAssertTrue(Messages.keyUpdateHeld.contains("nothing was changed"))
+        XCTAssertTrue(Messages.keyUpdateHeld.contains("Resume"))
+    }
+
     func testSearchCountNamesTheFilteredVault() {
         XCTAssertEqual(Messages.searchCount(1, of: 1, in: "Calder Works"), "1 of 1 account · Calder Works")
         XCTAssertEqual(Messages.searchCount(2, of: 5, in: nil), "2 of 5 accounts · all vaults")

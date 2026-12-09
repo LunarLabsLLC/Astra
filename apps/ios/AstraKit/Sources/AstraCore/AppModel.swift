@@ -942,7 +942,14 @@ public final class AppModel: ObservableObject {
     }
 
     package func nextCode(for entry: EntryView) {
-        guard let code = try? store.nextCode(vaultId: entry.vaultId, entryId: entry.id) else { return }
+        let code: CurrentCode
+        do {
+            code = try store.nextCode(vaultId: entry.vaultId, entryId: entry.id)
+        } catch AstraError.RotationRequired {
+            return show(Messages.keyUpdateHeld, failure: true)
+        } catch {
+            return
+        }
         shownCounterCodes[entry.id] = code.code
         copy(code.code)
         wrote()

@@ -427,7 +427,9 @@ class AppModel(
     }
 
     fun nextCode(entry: EntryView) {
-        val code = runCatching { store.nextCode(entry.vaultId, entry.id) }.getOrNull() ?: return
+        val code = runCatching { store.nextCode(entry.vaultId, entry.id) }
+            .onFailure { if (it is AstraException.RotationRequired) show(Messages.KEY_UPDATE_HELD, failure = true) }
+            .getOrNull() ?: return
         shownCounterCodes[entry.id] = code.code
         copy(code.code)
         wrote()
@@ -475,8 +477,8 @@ class AppModel(
             return AddOutcome.Refused(Messages.INVALID_KEY)
         } catch (_: AstraException.InvalidInput) {
             return AddOutcome.Refused(Messages.BAD_ACCOUNT_TEXT)
-        } catch (_: AstraException) {
-            return AddOutcome.Refused("Astra couldn't add that account. Nothing was added.")
+        } catch (error: AstraException) {
+            return AddOutcome.Refused(Messages.failure(error, "Astra couldn't add that account. Nothing was added."))
         }
         return when (result) {
             is AddResult.Added -> {
@@ -515,8 +517,8 @@ class AppModel(
             null
         } catch (_: AstraException.InvalidInput) {
             Messages.BAD_ACCOUNT_TEXT
-        } catch (_: AstraException) {
-            "Astra couldn't save the changes. Nothing was changed."
+        } catch (error: AstraException) {
+            Messages.failure(error, "Astra couldn't save the changes. Nothing was changed.")
         }
     }
 
@@ -526,7 +528,7 @@ class AppModel(
                 wrote()
                 show("${AccountText.title(entry)} moved to Trash.")
             }
-            .onFailure { show("Astra couldn't move ${AccountText.title(entry)} to Trash.", failure = true) }
+            .onFailure { show(Messages.failure(it, "Astra couldn't move ${AccountText.title(entry)} to Trash."), failure = true) }
     }
 
     fun trash(): List<EntryView> = runCatching { store.trash() }.getOrDefault(emptyList())
@@ -537,7 +539,7 @@ class AppModel(
                 wrote()
                 show("${AccountText.title(entry)} restored.")
             }
-            .onFailure { show("Astra couldn't restore ${AccountText.title(entry)}.", failure = true) }
+            .onFailure { show(Messages.failure(it, "Astra couldn't restore ${AccountText.title(entry)}."), failure = true) }
     }
 
     fun deleteForever(entry: EntryView) {
@@ -546,7 +548,7 @@ class AppModel(
                 wrote()
                 show("${AccountText.title(entry)} deleted forever.")
             }
-            .onFailure { show("Astra couldn't delete ${AccountText.title(entry)}.", failure = true) }
+            .onFailure { show(Messages.failure(it, "Astra couldn't delete ${AccountText.title(entry)}."), failure = true) }
     }
 
     suspend fun previewImport(file: ByteArray, password: ByteArray?): ImportPreview =

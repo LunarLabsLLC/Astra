@@ -2061,3 +2061,13 @@ fn sync_account_id_can_be_copied_and_delete_requires_synced_store() {
         Err(UiError::SyncNotReady)
     );
 }
+
+#[test]
+fn a_change_held_by_a_key_update_has_its_own_error() {
+    let held = UiError::from(astra_vault::VaultError::RotationRequired);
+    assert_eq!(held, UiError::KeyUpdatePending);
+    assert_eq!(
+        serde_json::to_string(&held).unwrap(),
+        "\"keyUpdatePending\""
+    );
+}

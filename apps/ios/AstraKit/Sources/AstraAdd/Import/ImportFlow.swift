@@ -811,7 +811,7 @@ private struct ImportReviewView: View {
                     if case AstraError.Import(reason: .tooLarge) = error {
                         commitError = ImportText.selectionTooLarge
                     } else {
-                        commitError = ImportText.commitFailed
+                        commitError = Messages.failure(error, otherwise: ImportText.commitFailed)
                     }
                 } catch {
                     guard canFinish(in: generation) else { return }

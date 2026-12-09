@@ -55,7 +55,7 @@ struct NewVaultSheet: View {
                         model.show(Messages.vaultCreated(trimmed))
                         dismiss()
                     } catch {
-                        self.error = Messages.badName
+                        self.error = Messages.failure(error, otherwise: Messages.badName)
                     }
                 }
                 .astraButton(.primary)
@@ -162,7 +162,7 @@ struct VaultDetailView: View {
             model.wrote()
             model.show(Messages.folderDeleted(folder.name, accounts: accounts, vault: data.vault(folder.vaultId)?.name ?? ""))
         } catch {
-            model.show(Messages.folderFailed, failure: true)
+            model.show(Messages.failure(error, otherwise: Messages.folderFailed), failure: true)
         }
     }
 }
@@ -236,7 +236,7 @@ struct NewFolderSheet: View {
         } catch AstraError.InvalidInput {
             error = Messages.badName
         } catch {
-            self.error = Messages.folderFailed
+            self.error = Messages.failure(error, otherwise: Messages.folderFailed)
         }
     }
 }
@@ -266,7 +266,7 @@ struct RenameFolderSheet: View {
                         model.show(Messages.folderRenamed(folder.name, to: trimmed))
                         dismiss()
                     } catch {
-                        self.error = Messages.badName
+                        self.error = Messages.failure(error, otherwise: Messages.badName)
                     }
                 }
                 .astraButton(.primary)
@@ -323,7 +323,7 @@ struct DeleteVaultSheet: View {
             dismiss()
             deleted()
         } catch {
-            model.show(Messages.vaultDeleteFailed(vault.name), failure: true)
+            model.show(Messages.failure(error, otherwise: Messages.vaultDeleteFailed(vault.name)), failure: true)
             dismiss()
         }
     }

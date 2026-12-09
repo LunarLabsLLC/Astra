@@ -460,6 +460,10 @@ class Run:
             self.keyring = self.start_keyring(self.env)
         elif name == "forgetkey":
             (Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.keyring").unlink()
+        elif name == "anchored":
+            (Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.anchored").touch()
+        elif name == "unanchored":
+            (Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.anchored").unlink()
         elif name == "screenlock":
             subprocess.run(["dbus-send", "--session", "--type=signal", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver.ActiveChanged", "boolean:true"], env=self.env, check=True)
         elif name == "pairing-challenge":

@@ -171,7 +171,7 @@ struct ManualEntryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 TextInput(label: "Service", text: $service, placeholder: "GitHub", invalid: accountError == Messages.badAccountText).accessibilityIdentifier("service")
-                TextInput(label: "Account", text: $account, placeholder: "you@example.com", invalid: accountError != nil, content: .username)
+                TextInput(label: "Account", text: $account, placeholder: "you@example.com", invalid: accountError != nil && accountError != Messages.keyUpdateHeld, content: .username)
                     .accessibilityIdentifier("account")
                 if let accountError { InlineError(text: accountError) }
                 VStack(alignment: .leading, spacing: Space.s1) {
@@ -396,6 +396,8 @@ enum AccountAddition {
             return .completed(result, name: name)
         } catch AstraError.InvalidInput {
             return .accountError(Messages.badAccountText)
+        } catch AstraError.RotationRequired {
+            return .accountError(Messages.keyUpdateHeld)
         } catch {
             return .keyError(Messages.invalidKey)
         }
@@ -427,7 +429,7 @@ enum AccountAddition {
         } catch AstraError.InvalidInput {
             return .error(Messages.badAccountText)
         } catch {
-            return .error(Messages.notSetupCode)
+            return .error(Messages.failure(error, otherwise: Messages.notSetupCode))
         }
     }
 }

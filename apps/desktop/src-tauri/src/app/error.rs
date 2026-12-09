@@ -46,6 +46,7 @@ pub enum UiError {
     DeviceRevoked,
     KeyUpdateRequired,
     RekeyPending,
+    KeyUpdatePending,
     CredentialTooWeak,
     CloudCancelled,
     CloudTimeout,
@@ -74,6 +75,7 @@ impl From<VaultError> for UiError {
             VaultError::NotFound => Self::NotFound,
             VaultError::Trashed => Self::Trashed,
             VaultError::Rollback => Self::Rollback,
+            VaultError::RotationRequired => Self::KeyUpdatePending,
             VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => Self::Unsupported,
             VaultError::Tampered
             | VaultError::Damaged
