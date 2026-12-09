@@ -1354,3 +1354,87 @@ fn a_waiting_synced_rotation_refuses_vault_changes_and_still_installs() {
     let first = VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
     assert_eq!(first.entries(vault).unwrap().len(), 5);
 }
+
+#[test]
+fn an_installed_rotation_refuses_vault_changes_until_its_rekey_commit_is_pushed() {
+    let fixture = fixture();
+    let Pair {
+        mut first, vault, ..
+    } = pair(&fixture.path);
+    let hotp = OtpUri::parse("otpauth://hotp/Counter?secret=JBSWY3DPEHPK3PXP&counter=4").unwrap();
+    let AddOutcome::Added(counter) = first.add_entry(vault, hotp, false).unwrap() else {
+        panic!("the counter entry was not added");
+    };
+    let receipt_key = registered(&mut first);
+    let mut pushed = first.sync_checkpoint().unwrap();
+    acknowledge_push(&mut first, &receipt_key, &mut pushed, vault);
+    let (edited, _) = first.entries(vault).unwrap()[0];
+    let outgoing = first.rotate_keys_synced(rotation()).unwrap();
+    let installed = receipt(&first, &receipt_key, outgoing.head);
+    first
+        .install_outgoing(None, Some(RotationPassword::Current(PASSWORD)), &installed)
+        .unwrap();
+    assert!(first.rekey_unsent().unwrap());
+    let late = || OtpUri::parse("otpauth://totp/Late?secret=JBSWY3DPEHPK3PXP").unwrap();
+
+    let added = first.add_entry(vault, late(), false).err();
+    let renamed = first
+        .edit_entry(vault, edited, EntryEdit::Name(Some("Renamed".into())))
+        .err();
+    let trashed = first.trash_entry(vault, edited).err();
+    let code = first.next_counter_code(vault, counter).err();
+    let favourite = first.set_favourite(vault, edited, true).err();
+    drop(first);
+    let mut first = VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
+    assert!(first.rekey_unsent().unwrap());
+    let reopened = first.add_entry(vault, late(), false).err();
+    for refused in [added, renamed, trashed, code, favourite, reopened] {
+        assert_eq!(refused, Some(VaultError::RotationRequired));
+    }
+    assert_eq!(
+        first.entry(vault, counter).unwrap().kind(),
+        OtpKind::Hotp { counter: 4 }
+    );
+
+    let mut pulled = first.sync_checkpoint().unwrap();
+    let (seq, hash, pinned) = pulled.vault_head(vault).unwrap();
+    let pull_receipt = Receipt::sign(
+        &receipt_key,
+        "https://example.test",
+        pulled.account(),
+        pulled.device(),
+        [0; crate::JTI_LEN],
+        unix_now_ms().unwrap(),
+        pulled.registry_head(),
+        vec![crate::ReceiptVault {
+            vault,
+            seq,
+            hash,
+            counter: pinned,
+        }],
+    )
+    .unwrap()
+    .to_cbor();
+    first
+        .persist_sync(&mut pulled, &pull_receipt, SyncScope::Pull)
+        .unwrap();
+    assert!(first.rekey_unsent().unwrap());
+
+    let rekey = head(&first, vault);
+    let (_, records) = first.sync_state().unwrap().vault_snapshot(vault).unwrap();
+    let mut pushed = first.sync_checkpoint().unwrap();
+    pushed
+        .receive_vault(vault, std::slice::from_ref(&rekey), records)
+        .unwrap();
+    acknowledge_push(&mut first, &receipt_key, &mut pushed, vault);
+    assert!(!first.rekey_unsent().unwrap());
+    assert!(matches!(
+        first.add_entry(vault, late(), false).unwrap(),
+        AddOutcome::Added(_)
+    ));
+    first.next_counter_code(vault, counter).unwrap();
+    assert_eq!(
+        first.entry(vault, counter).unwrap().kind(),
+        OtpKind::Hotp { counter: 5 }
+    );
+}

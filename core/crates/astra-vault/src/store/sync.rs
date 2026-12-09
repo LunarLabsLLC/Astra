@@ -1203,6 +1203,38 @@ impl VaultStore {
         self.read_sync_checkpoint(self.sync_snapshot()?)
     }
 
+    pub fn rekey_unsent(&self) -> Result<bool, VaultError> {
+        self.rekey_unsent_in(&self.connection)
+    }
+
+    pub(super) fn rekey_unsent_in(
+        &self,
+        connection: &rusqlite::Connection,
+    ) -> Result<bool, VaultError> {
+        if !self.is_synced() || !self.vaults.values().any(|state| state.head.header().rekey) {
+            return Ok(false);
+        }
+        let bytes = db::slot(connection, SYNC_SLOT)?;
+        if bytes.as_deref().map(sha256).as_ref() != self.account.slots.get(SYNC_SLOT) {
+            return Err(VaultError::Tampered);
+        }
+        let Some(bytes) = bytes else {
+            return Ok(false);
+        };
+        let checkpoint: Checkpoint = crate::cbor::decode_canonical(&bytes, bytes.len())?;
+        for acknowledged in checkpoint.vaults {
+            let Some(local) = self.vaults.get(&VaultId(acknowledged.vault.into_array())) else {
+                continue;
+            };
+            if local.head.header().rekey
+                && Commit::from_cbor(&acknowledged.head)?.hash() != local.head.hash()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn read_sync_checkpoint(
         &self,
         mut state: SyncState,

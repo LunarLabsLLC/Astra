@@ -2058,7 +2058,7 @@ impl VaultStore {
         if changes
             .iter()
             .any(|change| !matches!(change, Change::Slot(..) | Change::DeleteSlot(_)))
-            && db::slot(&tx, OUTGOING_EPOCH_SLOT)?.is_some()
+            && (db::slot(&tx, OUTGOING_EPOCH_SLOT)?.is_some() || self.rekey_unsent_in(&tx)?)
         {
             return Err(VaultError::RotationRequired);
         }
