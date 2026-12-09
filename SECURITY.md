@@ -76,17 +76,17 @@ sha256sum -c SHA256SUMS
 
 ### Test builds
 
-Test builds are not releases. They are unsupported, have no platform signing, are not audited and must not be used to protect real accounts. They exist to prove the signing and SBOM pipeline.
+Test builds are not releases. They are unsupported, have no platform signing, are not audited and must not be used to protect real accounts. They exist to prove the build and SBOM pipeline.
 
-The `test-build` workflow runs on every push to `main`. It builds the `astra-ffi` shared library for `x86_64-unknown-linux-gnu` in release mode from the lockfile, generates the Kotlin and Swift bindings from that library, and uploads one workflow artifact named `astra-test-build`, kept for 14 days:
+The Shipyard `test-build` job runs on every push to `main`. It builds the `astra-ffi` shared library for `x86_64-unknown-linux-gnu` in release mode from the lockfile, generates the Kotlin and Swift bindings from that library, and uploads one Shipyard artifact named `astra-test-build`:
 
 - `libastra_ffi-x86_64-unknown-linux-gnu.so`
 - `astra-ffi-kotlin.tar.gz` and `astra-ffi-swift.tar.gz`
 - `sbom.cdx.json` and `sbom.spdx.json`: the Rust workspace dependencies from `core/Cargo.lock`
 - `sbom-artifacts.cdx.json` and `sbom-artifacts.spdx.json`: a file inventory of the three artifacts with their digests, not a dependency list
-- `SHA256SUMS` over every file above, and `SHA256SUMS.sigstore.json`, a keyless Sigstore signature made with the workflow's GitHub OIDC identity and recorded in the public Rekor log
+- `SHA256SUMS` over every file above
 
-The workflow verifies the signature before it uploads. To verify a test build from `main` yourself, with cosign 3:
+Shipyard test builds are not signed. Keyless Sigstore signing needs an OIDC identity that Shipyard does not provide. The GitHub `test-build` workflow still signs with the workflow's GitHub OIDC identity, but it runs only when started by hand, and GitHub Actions is not running for this repository at the moment. A test build signed that way verifies with cosign 3:
 
 ```sh
 gh run download <run-id> --repo ScalaStudios/Astra --name astra-test-build --dir astra-test-build
@@ -98,4 +98,4 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 sha256sum -c SHA256SUMS
 ```
 
-A test build started by hand on another branch is signed with that branch's ref, for example `@refs/heads/ci/signed-test-build`, and only verifies with that identity.
+A test build started on another branch is signed with that branch's ref, for example `@refs/heads/ci/signed-test-build`, and only verifies with that identity.

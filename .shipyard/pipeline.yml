@@ -6,9 +6,16 @@ on:
     branches:
       - main
   pull_request:
+  schedule:
+    - cron: "17 3 * * *"
+      branch: main
 
 jobs:
   conventional-commits:
+    events:
+      - push
+      - pull_request
+      - manual
     secrets:
       - ASTRA_CI_GITHUB_TOKEN
     runner:
@@ -23,6 +30,10 @@ jobs:
         run: CONTAINER_ENV=ASTRA_CI_GITHUB_TOKEN CONTAINER_TIMEOUT=5m .shipyard/bin/container.sh always NODE_IMAGE .shipyard/jobs/commits.sh
 
   secrets:
+    events:
+      - push
+      - pull_request
+      - manual
     secrets:
       - ASTRA_CI_GITHUB_TOKEN
     runner:
@@ -37,6 +48,10 @@ jobs:
         run: CONTAINER_TIMEOUT=10m .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/secrets.sh
 
   scan:
+    events:
+      - push
+      - pull_request
+      - manual
     runner:
       os: linux
       labels:
@@ -47,6 +62,10 @@ jobs:
         run: CONTAINER_TIMEOUT=15m .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/scan.sh
 
   verify:
+    events:
+      - push
+      - pull_request
+      - manual
     secrets:
       - ASTRA_CI_GITHUB_TOKEN
     runner:
@@ -61,6 +80,10 @@ jobs:
         run: CONTAINER_TIMEOUT=45m .shipyard/bin/container.sh verify RUST_IMAGE .shipyard/jobs/verify.sh
 
   desktop:
+    events:
+      - push
+      - pull_request
+      - manual
     secrets:
       - ASTRA_CI_GITHUB_TOKEN
     runner:
@@ -75,6 +98,10 @@ jobs:
         run: CONTAINER_TIMEOUT=60m .shipyard/bin/container.sh desktop RUST_IMAGE .shipyard/jobs/desktop.sh
 
   android:
+    events:
+      - push
+      - pull_request
+      - manual
     secrets:
       - ASTRA_CI_GITHUB_TOKEN
     runner:
@@ -89,6 +116,10 @@ jobs:
         run: CONTAINER_TIMEOUT=45m .shipyard/bin/container.sh android RUST_IMAGE .shipyard/jobs/android.sh
 
   ios:
+    events:
+      - push
+      - pull_request
+      - manual
     secrets:
       - ASTRA_CI_GITHUB_TOKEN
     runner:
@@ -101,3 +132,58 @@ jobs:
         run: .shipyard/bin/history.sh
       - name: core for ios and simulator tests
         run: bash .shipyard/jobs/ios.sh
+
+  fuzz:
+    events:
+      - schedule
+      - manual
+    branches:
+      - main
+    timeout_minutes: 160
+    runner:
+      os: linux
+      labels:
+        - linux
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: fuzz every target, 600 s each on saturdays and 60 s otherwise
+        run: CONTAINER_ENV="FUZZ_SECONDS FUZZ_LONG_SECONDS" FUZZ_SECONDS=60 FUZZ_LONG_SECONDS=600 CONTAINER_VOLUMES=astra-ci-fuzz-corpus:/w/core/fuzz/corpus CONTAINER_OUTPUTS=core/fuzz/artifacts CONTAINER_TIMEOUT=150m .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/fuzz.sh
+      - uses: shipyard/upload-artifact@v1
+        with:
+          name: fuzz-artifacts
+          path: core/fuzz/artifacts
+      - name: fail on any fuzz finding
+        run: result=$(cat core/fuzz/artifacts/result) && [ "$result" = passed ] || { echo "fuzz targets failed:${result:- no result}" >&2; exit 1; }
+
+  fuzz-fresh:
+    events:
+      - push
+    branches:
+      - main
+    runner:
+      os: linux
+      labels:
+        - linux
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: last passing fuzz run is at most 3 days old
+        run: CONTAINER_VOLUMES=astra-ci-fuzz-corpus:/w/core/fuzz/corpus CONTAINER_TIMEOUT=5m .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/fuzz-fresh.sh
+
+  test-build:
+    events:
+      - push
+      - manual
+    branches:
+      - main
+    runner:
+      os: linux
+      labels:
+        - linux
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: astra-ffi library, bindings, sboms and checksums
+        run: CONTAINER_OUTPUTS=dist CONTAINER_TIMEOUT=45m .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/test-build.sh
+      - uses: shipyard/upload-artifact@v1
+        with:
+          name: astra-test-build
+          path: dist
