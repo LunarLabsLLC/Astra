@@ -1288,6 +1288,7 @@ impl VaultStore {
         if db::slot(&tx, ACCOUNT_SLOT)? != self.account_slot {
             return Err(VaultError::Stale);
         }
+        self.publish_anchor()?;
         check_outbox_index(&tx, &self.account.slots, self.legacy_outbox.as_ref())?;
         if db::slot(&tx, DEVICE_SLOT)?.is_none() && db::slot(&tx, PASSWORD_SLOT)?.is_none() {
             return Err(VaultError::NotEnrolled);
@@ -1439,6 +1440,7 @@ impl VaultStore {
         };
         let sealed = account.seal(&self.user_key, self.store)?;
         db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
+        self.note_anchor_intent(account.generation, &sealed)?;
         tx.commit()?;
         self.revision = self.revision.wrapping_add(1);
         self.registry = registry;
@@ -1459,7 +1461,6 @@ impl VaultStore {
         self.outbox_sizes.clear();
         self.legacy_outbox = None;
         self.authenticated_ms = None;
-        self.remember_owed_anchor()?;
         let _ = self.publish_anchor();
         Ok(())
     }
@@ -1620,7 +1621,6 @@ impl VaultStore {
         next.checkpoint = Some(sha256(&bytes));
         next.received.clear();
         *state = next;
-        self.remember_owed_anchor()?;
         self.publish_anchor()
     }
 }
@@ -1839,6 +1839,7 @@ impl VaultStore {
         if db::slot(&tx, ACCOUNT_SLOT)? != self.account_slot {
             return Err(VaultError::Stale);
         }
+        self.publish_anchor()?;
         check_outbox_index(&tx, &self.account.slots, self.legacy_outbox.as_ref())?;
         let mut account = self.account.clone();
         let mut installs = BTreeMap::new();
@@ -1970,6 +1971,7 @@ impl VaultStore {
         account.slots = slot_digests(&tx)?;
         let sealed = account.seal(&self.user_key, self.store)?;
         db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
+        self.note_anchor_intent(account.generation, &sealed)?;
         tx.commit()?;
         self.account = account;
         self.account_slot = Some(sealed);

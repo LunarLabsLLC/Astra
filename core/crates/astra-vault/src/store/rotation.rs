@@ -700,25 +700,31 @@ impl VaultStore {
         }
         self.enrolment_until = None;
         self.connection.execute_batch("BEGIN IMMEDIATE")?;
-        let outcome = write(self).and_then(|state| {
-            interrupt(Stage::Written)?;
-            let previous = self.swap_epoch(state);
-            let verified = self
-                .load()
-                .and_then(|()| self.verify_epoch())
-                .and_then(|()| Ok(self.connection.execute_batch("COMMIT")?));
-            if verified.is_err() {
-                self.swap_epoch(previous);
-            }
-            verified
-        });
+        let outcome = self
+            .publish_current_anchor()
+            .and_then(|()| write(self))
+            .and_then(|state| {
+                interrupt(Stage::Written)?;
+                let previous = self.swap_epoch(state);
+                let verified = self
+                    .load()
+                    .and_then(|()| self.verify_epoch())
+                    .and_then(|()| {
+                        let sealed = self.account_slot.as_deref().ok_or(VaultError::NotFound)?;
+                        self.note_anchor_intent(self.account.generation, sealed)
+                    })
+                    .and_then(|()| Ok(self.connection.execute_batch("COMMIT")?));
+                if verified.is_err() {
+                    self.swap_epoch(previous);
+                }
+                verified
+            });
         if outcome.is_err() {
             let _ = self.connection.execute_batch("ROLLBACK");
         }
         outcome?;
         self.pending.clear();
         self.revision = self.revision.wrapping_add(1);
-        self.remember_owed_anchor()?;
         self.publish_anchor()
     }
 

@@ -259,7 +259,7 @@ fn a_failed_anchor_write_on_resume_is_not_a_successful_unlock() {
     let recovery_key = astra_crypto::RecoveryKey::parse(&groups.join("-")).unwrap();
     let binding = std::fs::read_to_string(&fixture.desktop.binding_path).unwrap();
     let device_key = fixture.keystore.load(binding.trim()).unwrap();
-    fixture.keystore.anchor_writes.store(0, Ordering::SeqCst);
+    fixture.keystore.anchor_writes.store(1, Ordering::SeqCst);
     assert_eq!(
         fixture.desktop.with(|session| {
             session.store.rotate_keys(astra_vault::Rotation {
@@ -277,7 +277,7 @@ fn a_failed_anchor_write_on_resume_is_not_a_successful_unlock() {
             .with(|session| Ok(session.store.rotation_pending()?))
             .unwrap()
     );
-    fixture.keystore.anchor_writes.store(1, Ordering::SeqCst);
+    fixture.keystore.anchor_writes.store(2, Ordering::SeqCst);
     fixture.desktop.lock();
     assert_eq!(fixture.desktop.unlock(password()), Err(UiError::Storage));
     assert!(!fixture.desktop.is_unlocked());
