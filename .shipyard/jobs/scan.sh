@@ -9,3 +9,8 @@ trivy fs --config trivy.yaml .
 trivy config --config trivy.yaml .
 syft scan dir:. -c .syft.yaml
 ls -l sbom.cdx.json sbom.spdx.json
+triggers=$(awk '/^on:/ { on = 1; next } /^[^ ]/ { on = 0 } on && /^  [a-z_]+:/ { print $1 }' .github/workflows/release.yml)
+if [ "$triggers" != "workflow_dispatch:" ]; then
+  echo "release.yml must start only by hand (workflow_dispatch), found: $triggers" >&2
+  exit 1
+fi
