@@ -4,7 +4,7 @@ Astra is an authenticator, so its security matters to every account it protects.
 
 ## Status
 
-Astra has completed phase 2 of the roadmap (security foundation). Phase 4 core work is in progress: the account registry and vault commits are done, with no sync and no server. The Rust core in `core/` has one-time code generation, `otpauth://` parsing, a wrapper around the encryption primitives, the vault record envelope, an encrypted local vault store with backups and restore, and a UniFFI binding layer for Swift and Kotlin. Three keystore spikes (Linux desktop, Apple and Android) passed their gates, but they are not product code and have manual checks still open; the Windows spike is deferred. An internal security review of the core was done and its blocking findings were fixed. That review is not an independent audit. The Linux desktop app has a first slice on main that is unpackaged and unreleased, and it uses the Secret Service keyring. There is no iOS, Android, macOS or Windows app, no sync and no release. Nothing here has been independently audited, and no security property is claimed as shipped. The designs in the project's documents are proposals and may change.
+Astra has completed phase 2 of the roadmap (security foundation). Phases 3 and 4 are in progress. The Rust core in `core/` has one-time code generation, `otpauth://` parsing, a wrapper around the encryption primitives, the vault record envelope, an encrypted local vault store with backups and restore, a local account registry and signed vault commits, key rotation, import parsing, a sync client and a UniFFI binding layer for Swift and Kotlin. Three keystore spikes (Linux desktop, Apple and Android) passed their gates, but they are not product code and have manual checks still open; the Windows spike is deferred. An internal security review of the core was done and its blocking findings were fixed. That review is not an independent audit. Testers run three apps. The iPhone app in `apps/ios` is distributed to the internal TestFlight group. The Android app in `apps/android` has internal tester builds on Google Play. The Linux desktop app in `apps/desktop` runs from source, is not packaged and uses the Secret Service keyring. All three can turn on sync against a hosted service for internal testers at `sync.scala.gg/astra`, run by Scala Studios, whose server code is not in this repository. There is no macOS or Windows app and no public release. Nothing here has been independently audited, and no security property is claimed as shipped. The designs in the project's documents are proposals and may change.
 
 ## Supported versions
 
@@ -28,12 +28,15 @@ In scope now:
 
 - this repository: its documents, configuration, CI workflows and release tooling
 - the shared Rust core in `core/` and its file formats and test vectors
+- the iPhone app in `apps/ios`, including internal TestFlight builds
+- the Android app in `apps/android`, including internal tester builds on Google Play
 - the Linux desktop app in `apps/desktop`, unreleased
+- the sync client and the hosted sync service for internal testers at `sync.scala.gg/astra`
 
 In scope once the code exists:
 
-- every client and extension that uses the core
-- the sync server and the approval relay, whether run by Scala Studios or self-hosted
+- every other client and extension that uses the core
+- a self-hosted sync server and the approval relay
 - the push gateway as used by Astra
 - the file formats and protocols Astra publishes
 - the build, signing and release pipeline

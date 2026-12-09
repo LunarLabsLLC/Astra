@@ -1,6 +1,6 @@
 # Astra for iPhone
 
-The first slice of the iPhone app, in SwiftUI (ADR 0001). It runs the Rust core through `astra-ffi`. It is built and tested in the iOS Simulator only. It is not signed, not on TestFlight and not released.
+The first slice of the iPhone app, in SwiftUI (ADR 0001). It runs the Rust core through `astra-ffi`. Its automated tests run in the iOS Simulator. It is distributed to the internal TestFlight group only and is not released.
 
 Bundle id `gg.scala.astra`, iOS 18 and later, iPhone only.
 
@@ -69,8 +69,8 @@ apps/ios/scripts/test.sh --screenshots
 
 The script creates its own simulator, enrols simulated Face ID with `notifyutil`, runs the unit tests (`AstraCoreTests`, `AstraAddTests` and `AstraCodesTests` in the package, and `AstraTests`, hosted in the app for the tests that read the Keychain or the bundled resources) and the end-to-end UI test, then deletes the simulator. The UI test creates a vault, adds an account by typing its setup key, checks that a code is shown, copies it, locks by leaving the app and unlocks with a simulated Face ID match. `--screenshots` also runs the screenshot tour in light and dark and exports the images to `build/screenshots/`.
 
-There is no macOS runner in CI yet. Until there is, run the two commands above on a Mac before merging a change under `apps/ios/` or `core/crates/astra-ffi/`.
+The Shipyard `ios` job runs `apps/ios/scripts/build-core.sh` and `apps/ios/scripts/test.sh` on a Mac runner for every pull request that touches `apps/ios/` or the core.
 
 ## Signing
 
-Debug builds for the simulator are signed to run locally, with no team. The Release configuration is set up for App Store signing with team `T26SRT9YNZ`, the Apple Distribution identity and a profile named `Astra App Store`, for device builds only. That profile and the App ID do not exist yet.
+Debug builds for the simulator are signed to run locally, with no team. The Release configuration is set up for App Store signing with team `T26SRT9YNZ`, the Apple Distribution identity and a profile named `Astra App Store`, for device builds only. Internal TestFlight builds are archived with it.
