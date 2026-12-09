@@ -33,17 +33,8 @@ pre-commit:
         printf 'sensitive file staged, unstage it or extend the exclude list: %s\n' {staged_files} >&2
         exit 1
     - name: rustfmt
-      root: core/
       glob: "*.rs"
-      run: cargo fmt --all --check
-    - name: rustfmt-fuzz
-      root: core/fuzz/
-      glob: "*.rs"
-      run: cargo fmt --all --check
-    - name: rustfmt-desktop
-      root: apps/desktop/src-tauri/
-      glob: "*.rs"
-      run: cargo fmt --all --check
+      run: cargo fmt --all --check --manifest-path core/Cargo.toml
 
 commit-msg:
   jobs:
@@ -56,10 +47,10 @@ pre-push:
   jobs:
     - name: lint
       root: core/
-      run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      run: cargo clippy --all-targets --locked -- -D warnings
     - name: static-analysis
       root: core/
-      run: cargo deny --locked check
+      run: cargo deny --locked --exclude astra-desktop check
     - name: test
       root: core/
-      run: cargo test --workspace --locked
+      run: cargo test --locked

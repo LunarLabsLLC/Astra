@@ -1,11 +1,10 @@
-[workspace]
-
 [package]
 name = "astra-desktop"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
+workspace = "../../../core"
 license = "LicenseRef-Proprietary"
 
 [features]
@@ -43,15 +42,3 @@ unsafe_code = "forbid"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
-
-[profile.dev]
-debug = false
-
-[profile.dev.package.argon2]
-opt-level = 3
-
-[profile.dev.package.blake2]
-opt-level = 3
-
-[profile.release]
-strip = true

@@ -11,6 +11,7 @@ apt-get install -y -qq --no-install-recommends \
 scratch=/tmp/ci
 mkdir -p "$scratch"
 cd apps/desktop/src-tauri
+out=../../../core/target
 
 cargo fmt --all --check
 cargo clippy --all-targets --locked -- -D warnings
@@ -74,7 +75,7 @@ CONF
 )
 
 cargo build --release --locked
-if grep -aq -e ASTRA_E2E -e e2e_report target/release/astra-desktop; then
+if grep -aq -e ASTRA_E2E -e e2e_report "$out/release/astra-desktop"; then
   echo "the release binary contains the e2e feature" >&2
   exit 1
 fi
@@ -85,6 +86,6 @@ if ! grep -q "the e2e feature is for debug test builds only" <<<"$refusal"; then
 fi
 
 cargo build --locked --features e2e
-python3 -I ../tests/e2e/run.py --app target/debug/astra-desktop --out "$scratch/e2e" --scratch "$scratch"
-python3 -I ../tests/e2e/run.py --app target/debug/astra-desktop --out "$scratch/e2e" --scratch "$scratch" --keyring --long
-python3 -I ../tests/e2e/run.py --app target/debug/astra-desktop --out "$scratch/e2e" --scratch "$scratch" --skipped
+python3 -I ../tests/e2e/run.py --app "$out/debug/astra-desktop" --out "$scratch/e2e" --scratch "$scratch"
+python3 -I ../tests/e2e/run.py --app "$out/debug/astra-desktop" --out "$scratch/e2e" --scratch "$scratch" --keyring --long
+python3 -I ../tests/e2e/run.py --app "$out/debug/astra-desktop" --out "$scratch/e2e" --scratch "$scratch" --skipped
