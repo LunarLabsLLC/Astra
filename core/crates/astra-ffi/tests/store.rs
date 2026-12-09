@@ -5171,6 +5171,13 @@ fn an_error_answer_to_a_rotation_append_never_discards_the_new_device_key() {
         store.rotation_status().unwrap(),
         RotationStatus::Unconfirmed { .. }
     ));
+    let personal = store.vaults().unwrap()[0].id.clone();
+    assert_eq!(
+        store
+            .add_from_uri(personal.clone(), uri("Late", "luna"), false)
+            .err(),
+        Some(AstraError::RotationRequired)
+    );
 
     assert_eq!(
         store.confirm_recovery_key_synced(None, password(), transport.clone()),
