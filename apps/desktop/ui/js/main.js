@@ -1777,9 +1777,10 @@ function openForgot(opener) {
         key.bad(true);
         return key.input.focus();
       }
+      const recoveryKey = key.input.value;
       close(false);
       await route();
-      if (!state.status.passwordReentry) openNewPassword();
+      if (!state.status.passwordReentry) openNewPassword(state.sync?.registered ? { recoveryKey } : {});
     };
     key.input.addEventListener("input", () => {
       key.bad(false);
