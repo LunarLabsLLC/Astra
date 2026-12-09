@@ -451,6 +451,9 @@ impl Desktop {
                     UiError::Storage
                 }
             })?;
+            if anchor.is_none() {
+                self.forget_anchored();
+            }
             let published = open(&self.vault_path).and_then(|(store, protection)| {
                 let active = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
                 if active

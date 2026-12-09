@@ -249,6 +249,35 @@ fn a_keyring_that_answered_does_not_open_without_the_anchor() {
 }
 
 #[test]
+fn a_fresh_session_without_the_keyring_does_not_leave_an_anchored_vault_ahead() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(password()).unwrap();
+    let pair = added_ref(&add(&fixture.desktop, SECRET, "GitHub", "mira"));
+    fixture.desktop.lock();
+    let restart = |keystore: Arc<MemoryKeystore>| {
+        Desktop::new(
+            fixture._dir.path().join("data"),
+            fixture._dir.path().join("config"),
+            Box::new(keystore),
+            Box::new(fixture.clipboard.clone()),
+        )
+    };
+    let without_keyring = restart(Arc::new(MemoryKeystore::default()));
+    let refused = without_keyring.unlock(password());
+    if refused.is_ok() {
+        without_keyring.set_favourite(&entry(&pair), true).unwrap();
+        without_keyring.lock();
+    }
+    let with_keyring = restart(fixture.keystore.clone());
+    assert_eq!(
+        with_keyring.unlock(password()),
+        Ok(Protection::DesktopKeyring)
+    );
+    assert_eq!(refused, Err(UiError::Keyring));
+    assert!(!without_keyring.is_unlocked());
+}
+
+#[test]
 fn a_failed_anchor_write_on_resume_is_not_a_successful_unlock() {
     let fixture = fixture(true);
     fixture.desktop.create_vault(password()).unwrap();
@@ -259,7 +288,7 @@ fn a_failed_anchor_write_on_resume_is_not_a_successful_unlock() {
     let recovery_key = astra_crypto::RecoveryKey::parse(&groups.join("-")).unwrap();
     let binding = std::fs::read_to_string(&fixture.desktop.binding_path).unwrap();
     let device_key = fixture.keystore.load(binding.trim()).unwrap();
-    fixture.keystore.anchor_writes.store(0, Ordering::SeqCst);
+    fixture.keystore.anchor_writes.store(1, Ordering::SeqCst);
     assert_eq!(
         fixture.desktop.with(|session| {
             session.store.rotate_keys(astra_vault::Rotation {
@@ -277,7 +306,7 @@ fn a_failed_anchor_write_on_resume_is_not_a_successful_unlock() {
             .with(|session| Ok(session.store.rotation_pending()?))
             .unwrap()
     );
-    fixture.keystore.anchor_writes.store(1, Ordering::SeqCst);
+    fixture.keystore.anchor_writes.store(2, Ordering::SeqCst);
     fixture.desktop.lock();
     assert_eq!(fixture.desktop.unlock(password()), Err(UiError::Storage));
     assert!(!fixture.desktop.is_unlocked());

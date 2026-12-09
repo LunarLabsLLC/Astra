@@ -2066,6 +2066,7 @@ impl VaultStore {
         {
             return Err(VaultError::RotationRequired);
         }
+        self.publish_anchor()?;
         check_outbox_index(&tx, &self.account.slots, self.legacy_outbox.as_ref())?;
         let mut registry = self.registry.clone();
         let mut entries = self.pending.clone();
@@ -2164,6 +2165,7 @@ impl VaultStore {
         account.slots = slot_digests(&tx)?;
         let sealed = account.seal(&self.user_key, self.store)?;
         db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
+        self.note_anchor_intent(account.generation, &sealed)?;
         tx.commit()?;
         self.revision = self.revision.wrapping_add(1);
         self.registry = registry;
@@ -2173,15 +2175,23 @@ impl VaultStore {
         self.outbox_sizes.extend(sizes);
         self.legacy_outbox = None;
         self.absorb(changes, staged);
-        self.remember_owed_anchor()?;
         self.publish_anchor()
     }
 
-    fn remember_owed_anchor(&self) -> Result<(), VaultError> {
-        if self.anchor.is_some() {
-            anchor::note_owed_anchor(self.store, self.account.generation, self.account_digest()?);
+    fn publish_current_anchor(&self) -> Result<(), VaultError> {
+        if db::slot(&self.connection, ACCOUNT_SLOT)? != self.account_slot {
+            return Err(VaultError::Stale);
         }
-        Ok(())
+        self.publish_anchor()
+    }
+
+    fn note_anchor_intent(&self, generation: u64, sealed: &[u8]) -> Result<(), VaultError> {
+        match &self.anchor {
+            Some(anchor) if self.account_slot.is_some() => {
+                anchor.write(anchor::intent_store(self.store), generation, sha256(sealed))
+            }
+            _ => Ok(()),
+        }
     }
 
     pub fn anchor_warning(&self) -> Option<AnchorWarning> {
@@ -2194,32 +2204,24 @@ impl VaultStore {
         ))
     }
 
-    fn publish_anchor(&mut self) -> Result<(), VaultError> {
-        let Some(anchor) = self.anchor.clone() else {
+    fn publish_anchor(&self) -> Result<(), VaultError> {
+        let (Some(anchor), Some(_)) = (&self.anchor, &self.account_slot) else {
             return Ok(());
         };
         let generation = self.account.generation;
         let digest = self.account_digest()?;
+        let current = AnchorStamp { generation, digest };
         match anchor.read(self.store)? {
             Some(stamp) if generation < stamp.generation => Err(VaultError::Rollback),
             Some(stamp) if generation == stamp.generation && digest != stamp.digest => {
                 Err(VaultError::Rollback)
             }
-            Some(stamp) if generation == stamp.generation => {
-                anchor::clear_owed_anchor(self.store, generation);
-                Ok(())
-            }
-            Some(_) if anchor::owed_anchor(self.store, generation, digest) => {
-                anchor.write(self.store, generation, digest)?;
-                anchor::clear_owed_anchor(self.store, generation);
-                Ok(())
+            Some(stamp) if generation == stamp.generation => Ok(()),
+            Some(_) if anchor.read(anchor::intent_store(self.store))? == Some(current) => {
+                anchor.write(self.store, generation, digest)
             }
             Some(_) => Err(VaultError::Rollback),
-            None => {
-                anchor.write(self.store, generation, digest)?;
-                anchor::clear_owed_anchor(self.store, generation);
-                Ok(())
-            }
+            None => anchor.write(self.store, generation, digest),
         }
     }
 
@@ -5359,6 +5361,7 @@ mod tests {
         let ahead = anchor.only();
         assert!(ahead.generation > behind.generation);
         anchor.replace(behind);
+        anchor.intents.lock().unwrap().clear();
         assert_eq!(
             VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).err(),
             Some(VaultError::Rollback)
@@ -5455,7 +5458,7 @@ mod tests {
         let stamped = anchor.only();
         let fork = fixture.directory.join("fork.sqlite");
         std::fs::copy(&fixture.path, &fork).unwrap();
-        anchor.fail_writes(true);
+        anchor.fail_stamp_writes(true);
         assert_eq!(
             store
                 .create_folder(store.personal_vault(), "Work", None)
@@ -5474,7 +5477,7 @@ mod tests {
                 .unwrap();
         }
         drop(walked);
-        anchor.fail_writes(false);
+        anchor.fail_stamp_writes(false);
         assert_eq!(
             VaultStore::unlock_anchored(&fork, password_unlock(), anchor.clone()).err(),
             Some(VaultError::Rollback)
@@ -5485,6 +5488,48 @@ mod tests {
         assert_eq!(opened.account.generation, owed);
         assert_eq!(anchor.only().generation, owed);
         assert!(opened.anchor_warning().is_none());
+    }
+
+    #[test]
+    fn a_commit_whose_stamp_write_was_lost_opens_in_a_new_process() {
+        let fixture = fixture();
+        let anchor = MemoryAnchor::new();
+        let mut store =
+            VaultStore::create_anchored(&fixture.path, password(), anchor.clone()).unwrap();
+        let stamped = anchor.only();
+        let before = fixture.directory.join("before.sqlite");
+        std::fs::copy(&fixture.path, &before).unwrap();
+        anchor.fail_stamp_writes(true);
+        assert_eq!(
+            store
+                .create_folder(store.personal_vault(), "Work", None)
+                .err(),
+            Some(VaultError::Storage)
+        );
+        let committed = store.account.generation;
+        drop(store);
+        assert_eq!(anchor.only(), stamped);
+        assert_eq!(
+            anchor
+                .intents
+                .lock()
+                .unwrap()
+                .values()
+                .map(|intent| intent.generation)
+                .collect::<Vec<_>>(),
+            vec![committed]
+        );
+        anchor.fail_stamp_writes(false);
+        let opened =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        assert_eq!(opened.account.generation, committed);
+        assert_eq!(anchor.only().generation, committed);
+        assert!(opened.anchor_warning().is_none());
+        drop(opened);
+        assert_eq!(
+            VaultStore::unlock_anchored(&before, password_unlock(), anchor.clone()).err(),
+            Some(VaultError::Rollback)
+        );
     }
 
     #[test]
@@ -5518,7 +5563,7 @@ mod tests {
         assert!(store.rotation_pending().unwrap());
         let prepared_stamp = anchor.only();
         drop(store);
-        anchor.fail_writes(true);
+        anchor.fail_stamp_writes(true);
         assert_eq!(
             VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).err(),
             Some(VaultError::Storage)
@@ -5535,7 +5580,7 @@ mod tests {
         assert!(recovered.anchor_warning().is_none());
         assert_eq!(anchor.only(), prepared_stamp);
         drop(recovered);
-        anchor.fail_writes(false);
+        anchor.fail_stamp_writes(false);
         let finished =
             VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
         assert!(!finished.active_devices().contains(&revoked));
@@ -5568,17 +5613,27 @@ mod tests {
 
     struct MemoryAnchor {
         stamps: std::sync::Mutex<std::collections::BTreeMap<StoreId, AnchorStamp>>,
+        intents: std::sync::Mutex<std::collections::BTreeMap<StoreId, AnchorStamp>>,
         reads_fail: std::sync::atomic::AtomicBool,
-        writes_fail: std::sync::atomic::AtomicBool,
+        stamp_writes_fail: std::sync::atomic::AtomicBool,
     }
 
     impl MemoryAnchor {
         fn new() -> Arc<Self> {
             Arc::new(Self {
                 stamps: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+                intents: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 reads_fail: std::sync::atomic::AtomicBool::new(false),
-                writes_fail: std::sync::atomic::AtomicBool::new(false),
+                stamp_writes_fail: std::sync::atomic::AtomicBool::new(false),
             })
+        }
+
+        fn is_intent(&self, store: StoreId) -> bool {
+            self.stamps
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|stamped| anchor::intent_store(*stamped) == store)
         }
 
         fn only(&self) -> AnchorStamp {
@@ -5595,6 +5650,7 @@ mod tests {
 
         fn clear(&self) {
             self.stamps.lock().unwrap().clear();
+            self.intents.lock().unwrap().clear();
         }
 
         fn fail_reads(&self, fail: bool) {
@@ -5602,8 +5658,8 @@ mod tests {
                 .store(fail, std::sync::atomic::Ordering::SeqCst);
         }
 
-        fn fail_writes(&self, fail: bool) {
-            self.writes_fail
+        fn fail_stamp_writes(&self, fail: bool) {
+            self.stamp_writes_fail
                 .store(fail, std::sync::atomic::Ordering::SeqCst);
         }
     }
@@ -5612,6 +5668,9 @@ mod tests {
         fn read(&self, store: StoreId) -> Result<Option<AnchorStamp>, VaultError> {
             if self.reads_fail.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(VaultError::Storage);
+            }
+            if self.is_intent(store) {
+                return Ok(self.intents.lock().unwrap().get(&store).copied());
             }
             Ok(self.stamps.lock().unwrap().get(&store).copied())
         }
@@ -5622,13 +5681,18 @@ mod tests {
             generation: u64,
             digest: [u8; astra_crypto::KEY_LEN],
         ) -> Result<(), VaultError> {
-            if self.writes_fail.load(std::sync::atomic::Ordering::SeqCst) {
+            let stamp = AnchorStamp { generation, digest };
+            if self.is_intent(store) {
+                self.intents.lock().unwrap().insert(store, stamp);
+                return Ok(());
+            }
+            if self
+                .stamp_writes_fail
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
                 return Err(VaultError::Storage);
             }
-            self.stamps
-                .lock()
-                .unwrap()
-                .insert(store, AnchorStamp { generation, digest });
+            self.stamps.lock().unwrap().insert(store, stamp);
             Ok(())
         }
     }

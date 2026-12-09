@@ -71,6 +71,7 @@ struct SessionSlot {
 pub struct Desktop {
     vault_path: PathBuf,
     binding_path: PathBuf,
+    anchored_path: PathBuf,
     settings_path: PathBuf,
     keystore: Arc<dyn Keystore>,
     clipboard: Box<dyn Clipboard>,
@@ -108,6 +109,7 @@ impl Desktop {
         Self {
             vault_path: data_dir.join("vault.sqlite"),
             binding_path: data_dir.join("vault.keyring"),
+            anchored_path: data_dir.join("vault.anchored"),
             settings: Mutex::new(Settings::load(&settings_path)),
             settings_path,
             keystore: Arc::from(keystore),
@@ -538,6 +540,7 @@ impl Desktop {
     fn anchor(&self) -> Result<Option<Arc<dyn FreshnessAnchor>>, VaultError> {
         if self.keystore.available() {
             self.anchor_latched.store(true, Ordering::SeqCst);
+            let _ = std::fs::write(&self.anchored_path, b"");
             return Ok(Some(Arc::new(KeystoreAnchor(Arc::clone(&self.keystore)))));
         }
         if self.anchor_latched.load(Ordering::SeqCst) {
@@ -549,7 +552,9 @@ impl Desktop {
     fn create_store(&self, protection: Lock<'_>) -> Result<VaultStore, VaultError> {
         match self.anchor()? {
             Some(anchor) => VaultStore::create_anchored(&self.vault_path, protection, anchor),
-            None => VaultStore::create(&self.vault_path, protection),
+            None => {
+                VaultStore::create(&self.vault_path, protection).inspect(|_| self.forget_anchored())
+            }
         }
     }
 
@@ -561,11 +566,20 @@ impl Desktop {
         Ok(())
     }
 
-    fn open_store(&self, unlock: Unlock<'_>) -> Result<VaultStore, VaultError> {
+    fn open_store(&self, unlock: Unlock<'_>) -> Outcome<VaultStore> {
         match self.anchor()? {
-            Some(anchor) => VaultStore::unlock_anchored(&self.vault_path, unlock, anchor),
-            None => VaultStore::unlock(&self.vault_path, unlock),
+            Some(anchor) => Ok(VaultStore::unlock_anchored(
+                &self.vault_path,
+                unlock,
+                anchor,
+            )?),
+            None if self.anchored_path.exists() => Err(UiError::Keyring),
+            None => Ok(VaultStore::unlock(&self.vault_path, unlock)?),
         }
+    }
+
+    fn forget_anchored(&self) {
+        let _ = std::fs::remove_file(&self.anchored_path);
     }
 
     fn sealed_device_key(&self) -> Outcome<Option<DeviceKey>> {
@@ -1073,15 +1087,15 @@ fn recovery_key(text: &str) -> Outcome<RecoveryKey> {
     RecoveryKey::parse(text).map_err(|_| UiError::RecoveryKeyMistyped)
 }
 
-fn wrong_recovery_key(error: VaultError) -> UiError {
-    match UiError::from(error) {
+fn wrong_recovery_key(error: impl Into<UiError>) -> UiError {
+    match error.into() {
         UiError::WrongPassword => UiError::RecoveryKeyWrong,
         other => other,
     }
 }
 
-fn device_failure(error: VaultError) -> UiError {
-    match UiError::from(error) {
+fn device_failure(error: UiError) -> UiError {
+    match error {
         UiError::WrongPassword => UiError::KeyMissing,
         other => other,
     }
