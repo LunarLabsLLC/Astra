@@ -625,6 +625,7 @@ function keyMissingScreen() {
 function keyringScreen() {
   const retry = h("button", { class: "btn pri d", type: "button" }, "Try again", kbd("Enter"));
   retry.addEventListener("click", async () => {
+    if (state.status.password) return unlockScreen();
     const done = busy(retry);
     state.screen = "unlocking";
     try {
