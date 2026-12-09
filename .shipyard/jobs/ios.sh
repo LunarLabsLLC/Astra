@@ -13,7 +13,9 @@ rustup toolchain install "$channel" --profile minimal --target aarch64-apple-ios
 rustc --version
 xcodebuild -version
 
-cache="$HOME/Library/Caches/astra-ci/core-target"
+runner=$(printf '%s' "${SHIPYARD_WORKDIR:-${SHIPYARD_WORKSPACE:?}}" | shasum -a 256 | cut -c1-16)
+cache="$HOME/Library/Caches/astra-ci/core-target-$runner"
+echo "core target cache $cache"
 mkdir -p "$cache"
 ln -sfn "$cache" core/target
 
