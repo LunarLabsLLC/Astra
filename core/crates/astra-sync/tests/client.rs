@@ -849,6 +849,63 @@ fn pairing_rejects_ciphertext_for_a_substituted_dek_even_with_the_same_mailbox_i
 }
 
 #[test]
+fn pairing_refuses_a_payload_from_an_account_other_than_the_verified_approver() {
+    use astra_sync::{MailboxReadResponse, PairingOffer, PairingPayload, SealedPairingPayload};
+    use astra_vault::DeviceId;
+
+    let now = 101_000;
+    let (_dir, store, client, mut server, _) = fixture();
+    let mut offer = PairingOffer::new(SERVER.to_owned(), now, &pairing_info()).unwrap();
+    let scan = exchange_pairing_nonces(&mut offer, &client, &store, now, server.stamp());
+    let code = offer.code().unwrap();
+    assert_eq!(scan.code().unwrap(), code);
+
+    let (_other_dir, other_store, other_client, _, _) = fixture();
+    assert_ne!(other_client.state().account(), client.state().account());
+    let qr = offer.qr();
+    let mut candidate = other_client.state().clone();
+    let mut receipts = vec![candidate.registry_receipt().unwrap().to_cbor()];
+    let mut vaults = Vec::new();
+    for vault in candidate.vault_ids() {
+        let (seq, hash, _) = candidate.vault_head(vault).unwrap();
+        let receipt = candidate.receipt(vault).unwrap().to_cbor();
+        if !receipts.contains(&receipt) {
+            receipts.push(receipt);
+        }
+        vaults.push(astra_sync::VaultPin { vault, seq, hash });
+    }
+    let key = other_store
+        .prepare_pairing(
+            &mut candidate,
+            DeviceId(*qr.pairing_id()),
+            qr.dsk_pub(),
+            qr.dek_pub(),
+            Unlock::Password(b"correct horse battery"),
+        )
+        .unwrap();
+    let (seq, hash) = candidate.registry_head();
+    let payload = PairingPayload::new(
+        key.into_zeroizing(),
+        candidate.epoch(),
+        candidate.account(),
+        HeadRef { seq, hash },
+        vaults,
+        receipts,
+    )
+    .unwrap();
+    let blob = SealedPairingPayload::seal(qr, &payload).unwrap().to_cbor();
+    let response = MailboxReadResponse { blob }.to_cbor().unwrap();
+
+    let pending = offer.accept(code, &response, now).unwrap();
+    assert_eq!(
+        pending
+            .verify_registry(candidate.registry_entries().to_vec(), now)
+            .err(),
+        Some(SyncError::Vault(VaultError::Tampered))
+    );
+}
+
+#[test]
 fn a_pull_can_restart_on_authenticated_registry_movement_without_dropping_the_observation() {
     use astra_sync::{PairingOffer, RegistryAppendRequest};
 

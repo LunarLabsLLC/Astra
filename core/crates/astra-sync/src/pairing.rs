@@ -16,7 +16,7 @@ use crate::api::{
 use crate::cbor::{SecretArray, SecretSlice, decode_canonical, encode, encode_secret};
 use crate::url::validate_server_url;
 
-pub const PAIRING_VERSION: u64 = 2;
+pub const PAIRING_VERSION: u64 = 3;
 pub const PAIRING_TRANSCRIPT_LABEL: &[u8] = b"astra/v1/pairing-transcript";
 pub const PAIRING_COMMIT_LABEL: &[u8] = b"astra/v1/pairing-commit";
 pub const PAIRING_CHALLENGE_ID_LABEL: &[u8] = b"astra/v1/pairing-challenge-id";

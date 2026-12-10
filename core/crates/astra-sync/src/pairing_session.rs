@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use astra_crypto::{SealingKey, SigningKey, SymmetricKey, random_bytes};
+use astra_crypto::{
+    PUBLIC_KEY_LEN, SealingKey, SigningKey, SymmetricKey, VerifyingKey, random_bytes,
+};
 use astra_vault::{
     DeviceId, FreshnessAnchor, Protection, SyncRecord, SyncScope, SyncState, Unlock, VaultError,
     VaultId, VaultStore,
@@ -18,6 +20,7 @@ use crate::{
 };
 
 pub const PAIRING_TTL_MS: u64 = 600_000;
+const APPROVER_NONCE_LEN: usize = 32;
 
 pub(crate) const QUERY_VALUE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -30,6 +33,7 @@ pub struct PairingOffer {
     signing: SigningKey,
     sealing_seed: SymmetricKey,
     nonce_new: Zeroizing<[u8; 32]>,
+    revealed: Option<(VerificationCode, VerifyingKey)>,
     code: Option<VerificationCode>,
 }
 
@@ -56,6 +60,7 @@ impl PairingOffer {
             signing,
             sealing_seed,
             nonce_new,
+            revealed: None,
             code: None,
         })
     }
@@ -93,13 +98,25 @@ impl PairingOffer {
     }
 
     pub fn reveal(
-        &self,
+        &mut self,
         challenge: &[u8],
         now_ms: u64,
     ) -> Result<(PairingRead<'_>, Vec<u8>, VerificationCode), SyncError> {
-        let target = self.reveal_target(now_ms)?;
+        check_expiry(&self.qr, now_ms)?;
+        if self.code.is_some() {
+            return Err(SyncError::InvalidField);
+        }
         let mailbox = MailboxReadResponse::from_cbor(challenge)?;
+        let (_, approver) = mailbox
+            .blob
+            .split_at_checked(APPROVER_NONCE_LEN)
+            .ok_or(SyncError::InvalidField)?;
+        let approver: [u8; PUBLIC_KEY_LEN] =
+            approver.try_into().map_err(|_| SyncError::InvalidField)?;
+        let approver = VerifyingKey::from_bytes(&approver)?;
         let code = pairing_verification_code(&self.qr, &self.nonce_new, &mailbox.blob)?;
+        self.revealed = Some((code, approver));
+        let target = self.reveal_target(now_ms)?;
         Ok((
             target,
             PairingRevealRequest {
@@ -111,7 +128,10 @@ impl PairingOffer {
     }
 
     pub fn accept_reveal(&mut self, status: u16, code: VerificationCode) -> Result<(), SyncError> {
-        if status != 204 || self.code.is_some() {
+        if status != 204
+            || self.code.is_some()
+            || self.revealed.map(|(revealed, _)| revealed) != Some(code)
+        {
             return Err(SyncError::InvalidField);
         }
         self.code = Some(code);
@@ -144,8 +164,10 @@ impl PairingOffer {
         let mailbox = MailboxReadResponse::from_cbor(response)?;
         let payload = SealedPairingPayload::from_cbor(&mailbox.blob)?
             .open(&SealingKey::from_seed(&self.sealing_seed)?, &self.qr)?;
+        let approver = self.revealed.ok_or(SyncError::InvalidField)?.1;
         Ok(PendingPairing {
             offer: self,
+            approver,
             payload,
         })
     }
@@ -158,7 +180,8 @@ pub struct PairingRead<'a> {
 
 pub struct PairingScan {
     qr: PairingQr,
-    nonce_approver: Zeroizing<[u8; 32]>,
+    nonce_approver: Zeroizing<[u8; APPROVER_NONCE_LEN]>,
+    approver: Option<VerifyingKey>,
     code: Option<VerificationCode>,
 }
 
@@ -176,6 +199,7 @@ impl PairingScan {
         Ok(Self {
             qr,
             nonce_approver: Zeroizing::new(random_bytes()?),
+            approver: None,
             code: None,
         })
     }
@@ -185,27 +209,35 @@ impl PairingScan {
     }
 
     pub fn challenge(
-        &self,
+        &mut self,
         client: &Client,
         store: &VaultStore,
         stamp: RequestStamp,
     ) -> Result<ClientRequest, SyncError> {
         check_server(client, &self.qr)?;
+        let signer = store.sync_signer()?;
+        let approver = signer.verifying_key();
         let body = MailboxCreateRequest {
             kind: MailboxKind::PairingChallenge {
                 id: self.qr.challenge_id(),
                 read_secret_hash: self.qr.read_secret_hash(),
             },
-            blob: self.nonce_approver.to_vec(),
+            blob: self.challenge_blob(approver),
         }
         .to_cbor()?;
-        client.request(
-            Some(&store.sync_signer()?),
+        let request = client.request(
+            Some(&signer),
             Operation::PairingMailbox,
             "/mailboxes",
             stamp,
             body,
-        )
+        )?;
+        self.approver = Some(approver);
+        Ok(request)
+    }
+
+    fn challenge_blob(&self, approver: VerifyingKey) -> Vec<u8> {
+        [self.nonce_approver.as_slice(), &approver.to_bytes()].concat()
     }
 
     pub fn accept_challenge(&self, body: &[u8], now_ms: u64) -> Result<(), SyncError> {
@@ -248,7 +280,7 @@ impl PairingScan {
         self.code = Some(pairing_verification_code(
             &self.qr,
             &reveal.nonce,
-            self.nonce_approver.as_slice(),
+            &self.challenge_blob(self.approver.ok_or(SyncError::InvalidField)?),
         )?);
         Ok(())
     }
@@ -466,6 +498,7 @@ impl PairingMailbox {
 
 pub struct PendingPairing {
     offer: PairingOffer,
+    approver: VerifyingKey,
     payload: PairingPayload,
 }
 
@@ -523,6 +556,7 @@ impl PendingPairing {
             (pin.seq, pin.hash),
             self.payload.account(),
             (DeviceId(*qr.pairing_id()), qr.dsk_pub(), qr.dek_pub()),
+            self.approver,
             self.payload.epoch(),
             &self.payload.user_key(),
         )

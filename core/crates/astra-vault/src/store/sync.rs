@@ -426,6 +426,7 @@ impl SyncState {
         pin: (u64, Hash),
         account: AccountId,
         identity: (DeviceId, VerifyingKey, SealingPublicKey),
+        approver: VerifyingKey,
         epoch: u64,
         user_key: &SymmetricKey,
     ) -> Result<Self, VaultError> {
@@ -450,6 +451,7 @@ impl SyncState {
                     encryption: Some(dek),
                     via: Via::Pairing,
                 })
+            || !matches!(last.signer, Signer::Device(signer) if registry.active(signer) == Some(approver))
             || registry
                 .vaults()
                 .values()
