@@ -3289,7 +3289,7 @@ fn pairing_transport(reveal_status: u16) -> Arc<dyn astra_ffi::SyncTransport> {
                 .lock()
                 .unwrap()
                 .take()
-                .unwrap_or_else(|| vec![7; 32]);
+                .unwrap_or_else(stand_in_challenge);
             (200, MailboxReadResponse { blob }.to_cbor().unwrap())
         } else {
             assert!(request.url.contains("/v1/pairing/reveals/"));
@@ -3308,6 +3308,14 @@ fn pairing_transport(reveal_status: u16) -> Arc<dyn astra_ffi::SyncTransport> {
         };
         Ok(SyncResponse { status, body })
     }))
+}
+
+fn stand_in_challenge() -> Vec<u8> {
+    let approver = astra_crypto::SigningKey::generate()
+        .unwrap()
+        .verifying_key()
+        .to_bytes();
+    [[7; 32], approver].concat()
 }
 
 #[test]
@@ -3354,7 +3362,11 @@ fn pairing_retries_transient_reveal_without_rereading_challenge() {
             if *count == 1 {
                 return Ok(SyncResponse {
                     status: 200,
-                    body: MailboxReadResponse { blob: vec![7; 32] }.to_cbor().unwrap(),
+                    body: MailboxReadResponse {
+                        blob: stand_in_challenge(),
+                    }
+                    .to_cbor()
+                    .unwrap(),
                 });
             }
             return Ok(SyncResponse {
