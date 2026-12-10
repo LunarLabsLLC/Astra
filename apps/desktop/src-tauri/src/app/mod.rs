@@ -834,8 +834,17 @@ impl Desktop {
         Ok(added)
     }
 
-    pub fn edit_account(&self, entry: &EntryRef, edit: AccountEdit) -> Outcome<()> {
+    pub fn edit_account(
+        &self,
+        entry: &EntryRef,
+        edit: AccountEdit,
+        original: Option<&AccountEdit>,
+    ) -> Outcome<()> {
         let (vault, item) = (vault_id(&entry.vault)?, item_id(&entry.id)?);
+        let issuer_touched = original.is_none_or(|before| before.issuer != edit.issuer);
+        let account_touched = original.is_none_or(|before| before.account != edit.account);
+        let name_touched = original.is_none_or(|before| before.name != edit.name);
+        let folder_touched = original.is_none_or(|before| before.folder != edit.folder);
         let folder = edit.folder.as_deref().map(item_id).transpose()?;
         let account = edit.account.trim().to_owned();
         if account.is_empty() {
@@ -845,12 +854,14 @@ impl Desktop {
             let store = &mut session.store;
             let current = store.entry(vault, item)?;
             let changes = [
-                (current.issuer() != edit.issuer.as_deref())
+                (issuer_touched && current.issuer() != edit.issuer.as_deref())
                     .then(|| EntryEdit::Issuer(trimmed(edit.issuer.clone()))),
-                (current.account() != account).then(|| EntryEdit::Account(account.clone())),
-                (current.name() != edit.name.as_deref())
+                (account_touched && current.account() != account)
+                    .then(|| EntryEdit::Account(account.clone())),
+                (name_touched && current.name() != edit.name.as_deref())
                     .then(|| EntryEdit::Name(trimmed(edit.name.clone()))),
-                (store.entry_folder(vault, item)? != folder).then_some(EntryEdit::Folder(folder)),
+                (folder_touched && store.entry_folder(vault, item)? != folder)
+                    .then_some(EntryEdit::Folder(folder)),
             ];
             for change in changes.into_iter().flatten() {
                 store

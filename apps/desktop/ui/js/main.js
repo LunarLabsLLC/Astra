@@ -1392,6 +1392,7 @@ function openEdit(row, opener) {
         await invoke("edit_account", {
           entry: ref(row),
           edit: { issuer: service.input.value || null, account: account.input.value, name: name.input.value || null, folder: hasFolders ? splitPlace(folder.value).folder : row.folder },
+          original: { issuer: row.issuer || null, account: row.account, name: row.name || null, folder: row.folder },
         });
       } catch (code) {
         if (held(code, (words) => say(error, words))) return;
