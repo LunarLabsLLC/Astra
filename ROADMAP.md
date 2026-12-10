@@ -12,8 +12,8 @@ What exists today:
 Still open:
 
 - Real-device checks. The Apple, Linux desktop and Android keystore spikes passed their gates, but their manual checks are open: Apple (Touch ID or iPhone prompts, enrolment change, unlocked-device run), Linux (KDE shortcut key press, ksecretd round trip, Orca speech), and Android (a real device run for TEE and StrongBox, and Android 9 and 10). The iPhone app's Secure Enclave path is not verified on a real device, so no key protection is claimed.
-- The Android app runs from source on an emulator only; it is not signed or released and has not run on a real device. macOS and Windows apps are not started. The Windows spike is deferred until a Windows machine is available.
-- Linux packaging, device management and revocation, device-less recovery, advanced authentication (phase 5) and the public release gate (phase 6).
+- The Android app has internal tester builds on Google Play and is not released; its Keystore path has been checked only on an emulator. macOS and Windows apps are not started. The Windows spike is deferred until a Windows machine is available.
+- Linux packaging, device-less recovery, advanced authentication (phase 5) and the public release gate (phase 6).
 - An independent audit. An internal security review of the core was done and its blocking findings were fixed; it is not an independent audit.
 
 Everything else below is a plan. Phases and priorities come from the product requirements draft (v0.1) and are proposals until a maintainer approves them. No dates are set.
