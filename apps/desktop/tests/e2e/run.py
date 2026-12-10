@@ -19,6 +19,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SECRET = "JBSWY3DPEHPK3PXP"
+ED25519_BASE_POINT = bytes.fromhex("58" + "66" * 31)
 RECEIPT_KEY = bytes.fromhex("e2fe2a39b7326642827d6d82d497622cd6c297fe78270eaa436b01f086b6f3cb")
 BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
@@ -217,7 +218,7 @@ class MockSyncServer:
                             return self.reply(503)
                         if mailbox_id not in mock.challenges and mock.challenge_ready and mock.challenge_id is None:
                             mock.challenge_id = mailbox_id
-                            mock.challenges[mailbox_id] = bytes([7] * 32)
+                            mock.challenges[mailbox_id] = bytes([7] * 32) + ED25519_BASE_POINT
                         blob = mock.challenges.get(mailbox_id)
                         if blob is None:
                             return self.reply(404)

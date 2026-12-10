@@ -246,6 +246,17 @@ mod tests {
     }
 
     #[test]
+    fn plus_in_both_the_label_and_the_issuer_is_one_form_encoded_issuer() {
+        let import = collect(
+            &format!("otpauth://totp/Some+Service:carol?secret={SECRET}&issuer=Some+Service"),
+            names(None, None),
+        );
+        assert!(import.skipped.is_empty());
+        assert_eq!(import.candidates[0].otp.issuer(), Some("Some Service"));
+        assert_eq!(import.candidates[0].otp.account(), "carol");
+    }
+
+    #[test]
     fn an_empty_label_falls_back_to_the_item_names() {
         let import = collect(
             &format!("otpauth://totp/?secret={SECRET}"),

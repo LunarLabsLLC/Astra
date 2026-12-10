@@ -317,8 +317,8 @@ fn percent_decoded(text: &str) -> Vec<u8> {
 
 fn same_issuer(parameter: &str, prefix: &str) -> bool {
     let normalized = |text: &str| text.trim().to_lowercase();
-    let prefix = normalized(prefix);
-    normalized(parameter) == prefix || normalized(&parameter.replace('+', " ")) == prefix
+    let spaced = |text: &str| normalized(&text.replace('+', " "));
+    normalized(parameter) == normalized(prefix) || spaced(parameter) == spaced(prefix)
 }
 
 fn encode(text: &str) -> String {

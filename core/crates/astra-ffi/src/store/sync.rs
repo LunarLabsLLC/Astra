@@ -153,7 +153,7 @@ enum ReceiverPairing {
         Vec<u8>,
         astra_sync::VerificationCode,
     ),
-    Pending(PendingPairing, String),
+    Pending(Box<PendingPairing>, String),
 }
 
 #[uniffi::export]
@@ -189,7 +189,7 @@ impl PairingOffer {
                     return Ok(None);
                 }
                 let challenge = response.body_for(&[200])?;
-                let Some(ReceiverPairing::Offered(offer)) = state.take() else {
+                let Some(ReceiverPairing::Offered(mut offer)) = state.take() else {
                     return Err(AstraError::Internal);
                 };
                 let (_, body, code) = offer.reveal(challenge, now_ms()?)?;
@@ -323,7 +323,7 @@ fn verify_pairing(
         state.take().ok_or(AstraError::PairingUsed)?
     };
     let pending = match state {
-        ReceiverPairing::Pending(pending, _) => pending,
+        ReceiverPairing::Pending(pending, _) => *pending,
         ReceiverPairing::Revealing(_, _, _) => return Err(AstraError::InvalidInput),
         ReceiverPairing::Offered(session) => {
             let code = session.code()?;
@@ -349,8 +349,9 @@ fn verify_pairing(
         Ok(entries) => entries,
         Err(error) => {
             if transient_sync(error) {
-                *offer.state.lock().map_err(|_| AstraError::Internal)? =
-                    Some(ReceiverPairing::Pending(pending, confirmed_code.to_owned()));
+                *offer.state.lock().map_err(|_| AstraError::Internal)? = Some(
+                    ReceiverPairing::Pending(Box::new(pending), confirmed_code.to_owned()),
+                );
             }
             return Err(error);
         }
@@ -358,9 +359,11 @@ fn verify_pairing(
     let mut bootstrap = pending.verify_registry(entries, now_ms()?)?;
     if let Err(error) = pairing_snapshots(&mut bootstrap, transport) {
         if transient_sync(error) || error == AstraError::SyncHeadMoved {
-            *offer.state.lock().map_err(|_| AstraError::Internal)? = Some(
-                ReceiverPairing::Pending(bootstrap.into_pending(), confirmed_code.to_owned()),
-            );
+            *offer.state.lock().map_err(|_| AstraError::Internal)? =
+                Some(ReceiverPairing::Pending(
+                    Box::new(bootstrap.into_pending()),
+                    confirmed_code.to_owned(),
+                ));
         }
         return Err(error);
     }
@@ -648,7 +651,7 @@ impl AstraStore {
             let info = fetch_server_info(server, |request| {
                 self.send_sync(epoch, transport.as_ref(), request)
             })?;
-            let scan = astra_sync::PairingScan::new(&client, qr.bytes(), now_ms()?, &info)?;
+            let mut scan = astra_sync::PairingScan::new(&client, qr.bytes(), now_ms()?, &info)?;
             let request = scan.challenge(&client, &session.store, stamp()?)?;
             let response = self.send_sync(epoch, transport.as_ref(), (&request).into())?;
             scan.accept_challenge(response.body_for(&[201])?, now_ms()?)?;
@@ -1114,7 +1117,15 @@ fn pairing_retries_registry_without_consuming_the_mailbox_again() {
     let now = now_ms().unwrap();
     let mut session =
         astra_sync::PairingOffer::new(SYNC_SERVER.to_owned(), now, &server_info).unwrap();
-    let challenge = MailboxReadResponse { blob: vec![7; 32] }.to_cbor().unwrap();
+    let approver = astra_crypto::SigningKey::generate()
+        .unwrap()
+        .verifying_key()
+        .to_bytes();
+    let challenge = MailboxReadResponse {
+        blob: [[7; 32], approver].concat(),
+    }
+    .to_cbor()
+    .unwrap();
     let (_, _, code) = session.reveal(&challenge, now).unwrap();
     session.accept_reveal(204, code).unwrap();
     let offer = PairingOffer {
