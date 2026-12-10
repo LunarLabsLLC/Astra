@@ -2898,7 +2898,7 @@ function securityPane() {
       h("div", {}, h("dt", { text: "Master password" }), h("dd", {}, status.password ? "Set" : "Not set", setOne, leaked)),
       recovery ? h("div", {}, h("dt", { text: "Recovery Key" }), h("dd", {}, recovery)) : null,
       h("div", {}, h("dt", { text: "Lock after" }), h("dd", {}, lockAfterLabel(state.settings.lockAfter), change)),
-      h("div", {}, h("dt", { text: "Lock when the screen locks" }), h("dd", { text: "Always" })),
+      h("div", {}, h("dt", { text: "Lock when the screen locks" }), h("dd", { text: "When the desktop reports it" })),
     ),
     h("h3", { class: "slabel", text: "Codes" }),
     h(
@@ -3080,7 +3080,7 @@ function openLockAfter(opener) {
       "div",
       { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "lock-title" },
       titleBar("lock-title", "Lock after", () => close()),
-      h("div", { class: "pbody" }, group, h("span", { class: "help", text: "Counted from your last key press or click in Astra. Astra always locks when the screen locks." })),
+      h("div", { class: "pbody" }, group, h("span", { class: "help", text: "Counted from your last key press or click in Astra, including time asleep. Astra also locks when the desktop reports a screen lock or sleep. Some screen lockers don't report it." })),
       h("div", { class: "pfoot" }, h("button", { type: "button", onclick: done }, kbd("Enter"), "Done"), h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
     );
     node.addEventListener("keydown", (event) => {

@@ -89,7 +89,7 @@ pub struct Desktop {
     locks: AtomicU64,
     anchor_latched: AtomicBool,
     settings: Mutex<Settings>,
-    activity: Mutex<Instant>,
+    activity: Mutex<(Instant, SystemTime)>,
     #[cfg(test)]
     recovery_fault: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -127,7 +127,7 @@ impl Desktop {
             revoked: AtomicBool::new(false),
             locks: AtomicU64::new(0),
             anchor_latched: AtomicBool::new(false),
-            activity: Mutex::new(Instant::now()),
+            activity: Mutex::new((Instant::now(), SystemTime::now())),
             #[cfg(test)]
             recovery_fault: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
@@ -637,15 +637,14 @@ impl Desktop {
     }
 
     pub fn touch(&self) {
-        *self.activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        *self.activity.lock().unwrap_or_else(|e| e.into_inner()) =
+            (Instant::now(), SystemTime::now());
     }
 
     pub fn idle_seconds(&self) -> u64 {
-        self.activity
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .elapsed()
-            .as_secs()
+        let (awake, wall) = *self.activity.lock().unwrap_or_else(|e| e.into_inner());
+        let asleep_too = wall.elapsed().unwrap_or_default();
+        awake.elapsed().max(asleep_too).as_secs()
     }
 
     pub fn settings(&self) -> Settings {
