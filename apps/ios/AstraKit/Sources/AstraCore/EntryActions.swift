@@ -21,6 +21,8 @@ extension AppModel {
             try store.setFavourite(vaultId: entry.vaultId, entryId: entry.id, favourite: favourite)
         } catch AstraError.RotationRequired {
             show(Messages.keyUpdateHeld, failure: true)
+        } catch AstraError.Busy {
+            show(Messages.syncBusy, failure: true)
         } catch {}
         wrote()
     }
@@ -43,6 +45,8 @@ extension AppModel {
             show(Messages.position(target + 1, of: siblings.count, in: place))
         } catch AstraError.RotationRequired {
             show(Messages.keyUpdateHeld, failure: true)
+        } catch AstraError.Busy {
+            show(Messages.syncBusy, failure: true)
         } catch {
             wrote()
         }

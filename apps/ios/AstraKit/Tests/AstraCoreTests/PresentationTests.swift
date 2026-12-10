@@ -77,6 +77,11 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(Messages.notSetUpAgain(check: "Face ID", hasPassword: false).1, "Astra will ask for your Recovery Key next time.")
     }
 
+    func testAWriteRefusedDuringSyncSaysAstraIsSyncing() {
+        XCTAssertEqual(Messages.failure(AstraError.Busy, otherwise: Messages.notSetupCode), Messages.syncBusy)
+        XCTAssertEqual(Messages.failure(AstraError.Busy, otherwise: Messages.badName), Messages.syncBusy)
+    }
+
     func testAChangeHeldByAKeyUpdateSaysHowToFinishIt() {
         XCTAssertEqual(Messages.failure(AstraError.RotationRequired, otherwise: Messages.folderFailed), Messages.keyUpdateHeld)
         XCTAssertEqual(Messages.failure(AstraError.Storage, otherwise: Messages.folderFailed), Messages.folderFailed)

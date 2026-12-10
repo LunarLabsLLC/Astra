@@ -947,6 +947,8 @@ public final class AppModel: ObservableObject {
             code = try store.nextCode(vaultId: entry.vaultId, entryId: entry.id)
         } catch AstraError.RotationRequired {
             return show(Messages.keyUpdateHeld, failure: true)
+        } catch AstraError.Busy {
+            return show(Messages.syncBusy, failure: true)
         } catch {
             return
         }

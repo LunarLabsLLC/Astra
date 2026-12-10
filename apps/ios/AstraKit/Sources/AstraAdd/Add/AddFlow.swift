@@ -398,6 +398,8 @@ enum AccountAddition {
             return .accountError(Messages.badAccountText)
         } catch AstraError.RotationRequired {
             return .accountError(Messages.keyUpdateHeld)
+        } catch AstraError.Busy {
+            return .accountError(Messages.syncBusy)
         } catch {
             return .keyError(Messages.invalidKey)
         }
