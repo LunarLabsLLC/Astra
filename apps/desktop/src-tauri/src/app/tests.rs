@@ -1021,6 +1021,44 @@ fn the_same_account_with_a_new_key_asks_before_a_second_row() {
 }
 
 #[test]
+fn an_edit_writes_only_the_fields_the_user_changed() {
+    let fixture = fixture(true);
+    fixture.desktop.create_vault(None).unwrap();
+    let pair = added_ref(&add(&fixture.desktop, SECRET, "GitHub", "mira"));
+    let opened = AccountEdit {
+        issuer: Some("GitHub".to_owned()),
+        account: "mira".to_owned(),
+        name: None,
+        folder: None,
+    };
+    fixture
+        .desktop
+        .edit_account(
+            &entry(&pair),
+            AccountEdit {
+                account: "mira@scala.gg".to_owned(),
+                ..opened.clone()
+            },
+            None,
+        )
+        .unwrap();
+    fixture
+        .desktop
+        .edit_account(
+            &entry(&pair),
+            AccountEdit {
+                name: Some("Work GitHub".to_owned()),
+                ..opened.clone()
+            },
+            Some(&opened),
+        )
+        .unwrap();
+    let rows = fixture.desktop.search("work").unwrap();
+    assert_eq!(rows[0].name.as_deref(), Some("Work GitHub"));
+    assert_eq!(rows[0].account, "mira@scala.gg");
+}
+
+#[test]
 fn edit_favourite_trash_and_restore_change_what_is_listed() {
     let fixture = fixture(true);
     fixture.desktop.create_vault(None).unwrap();
@@ -1035,6 +1073,7 @@ fn edit_favourite_trash_and_restore_change_what_is_listed() {
                 name: Some("Work GitHub".to_owned()),
                 folder: None,
             },
+            None,
         )
         .unwrap();
     let rows = fixture.desktop.search("work").unwrap();
@@ -1136,6 +1175,7 @@ fn folders_filter_rows_take_new_accounts_and_count_in_the_library() {
                 name: None,
                 folder: Some(folder.clone()),
             },
+            None,
         )
         .unwrap();
     assert!(fixture.desktop.entries(&in_child).unwrap().is_empty());

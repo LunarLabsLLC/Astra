@@ -193,8 +193,16 @@ pub async fn add_account(desktop: Shared<'_>, account: NewAccount) -> Reply<Addi
 }
 
 #[tauri::command]
-pub async fn edit_account(desktop: Shared<'_>, entry: EntryRef, edit: AccountEdit) -> Reply<()> {
-    run(&desktop, move |desktop| desktop.edit_account(&entry, edit)).await
+pub async fn edit_account(
+    desktop: Shared<'_>,
+    entry: EntryRef,
+    edit: AccountEdit,
+    original: Option<AccountEdit>,
+) -> Reply<()> {
+    run(&desktop, move |desktop| {
+        desktop.edit_account(&entry, edit, original.as_ref())
+    })
+    .await
 }
 
 #[tauri::command]
