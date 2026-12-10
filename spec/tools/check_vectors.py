@@ -8,6 +8,7 @@ from pathlib import Path
 SPEC = Path(__file__).resolve().parents[1] / "vectors"
 VECTORS = SPEC / "vault"
 SYNC_VECTORS = SPEC / "sync"
+PAIRING_VERSION = 3
 
 
 def head(major, value):
@@ -693,7 +694,7 @@ def check_sync_pairing():
         read_secret = unhex(qr["read_secret_hex"])
         expect(f"{label}: read_secret_hash", sha256(read_secret), unhex(qr["read_secret_hash_hex"]))
         qr_cbor = encode({
-            "v": qr["v"],
+            "v": PAIRING_VERSION,
             "commit": commit,
             "expiry": qr["expiry"],
             "server": qr["server"],
@@ -711,7 +712,7 @@ def check_sync_pairing():
         expect(f"{label}: code u32", code, qr["verification_code_u32"])
         expect(f"{label}: code formatted", f"{code // 1000:03d} {code % 1000:03d}", qr["verification_code"])
         aad = encode({
-            "v": qr["v"],
+            "v": PAIRING_VERSION,
             "server": qr["server"],
             "dek_pub": unhex(qr["dek_pub_hex"]),
             "dsk_pub": unhex(qr["dsk_pub_hex"]),
@@ -721,7 +722,7 @@ def check_sync_pairing():
         expect(f"{label}: aad", aad, unhex(qr["aad_hex"]))
     payload = vectors["payload"]
     payload_cbor = encode({
-        "v": payload["v"],
+        "v": PAIRING_VERSION,
         "epoch": payload["epoch"],
         "vaults": [
             {"seq": vault["seq"], "hash": unhex(vault["hash_hex"]), "vault": unhex(vault["vault_hex"])}
@@ -739,7 +740,7 @@ def check_sync_pairing():
     fields = decode(sealed)
     expect("sync pairing: sealed fields", sorted(fields), ["ct", "enc", "pairing_id", "suite", "v"])
     expect("sync pairing: sealed header", (fields["v"], fields["suite"], fields["pairing_id"]),
-           (2, 1, unhex(vectors["qr"]["pairing_id_hex"])))
+           (PAIRING_VERSION, 1, unhex(vectors["qr"]["pairing_id_hex"])))
     expect("sync pairing: sealed lengths", (len(fields["enc"]), len(fields["ct"])), (32, len(payload_cbor) + 16))
     for failure in vectors["failures"]:
         name = f"sync pairing failure: {failure['name']}"
