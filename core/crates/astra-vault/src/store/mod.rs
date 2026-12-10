@@ -518,7 +518,7 @@ impl VaultStore {
             Via::DeviceCredential
         };
         let resigned = self.resign_all();
-        self.reseal(seals, via, false, resigned)
+        self.reseal(seals, via, false, resigned)?
     }
 
     fn reseal(
@@ -527,7 +527,7 @@ impl VaultStore {
         via: Via,
         rotate: bool,
         mut extra: Vec<Change>,
-    ) -> Result<(), VaultError> {
+    ) -> Result<Result<(), VaultError>, VaultError> {
         let mut registry = self.registry.clone();
         let (fresh, mut entries) = self.identity_changes(&mut registry, via, rotate)?;
         let parts = fresh.as_ref().map_or(self.parts(), Identity::parts);
@@ -612,7 +612,7 @@ impl VaultStore {
         &mut self,
         changes: Vec<Change>,
         fresh: Option<Identity>,
-    ) -> Result<(), VaultError> {
+    ) -> Result<Result<(), VaultError>, VaultError> {
         let previous_identity = self.identity.replace(match &fresh {
             Some(identity) => (identity.device, identity.signer.verifying_key()),
             None => (self.device, self.signer.verifying_key()),
@@ -624,7 +624,7 @@ impl VaultStore {
                 std::mem::replace(&mut self.encryption, identity.encryption),
             )
         });
-        let result = self.apply(changes);
+        let result = self.apply_committed(changes);
         if result.is_err() {
             self.identity = previous_identity;
             if let Some((device, signer, encryption)) = previous {
@@ -1066,7 +1066,7 @@ impl VaultStore {
         if enrolment.is_err() {
             self.enrolment_until = allowance;
         }
-        enrolment
+        enrolment?
     }
 
     pub fn keep_password_identity(&mut self, password: &[u8]) -> Result<(), VaultError> {
@@ -1086,7 +1086,7 @@ impl VaultStore {
             device: None,
             password: opened.password_identity.as_ref(),
         };
-        self.reseal(seals, Via::PasswordCredential, false, Vec::new())
+        self.reseal(seals, Via::PasswordCredential, false, Vec::new())?
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -1128,12 +1128,12 @@ impl VaultStore {
         };
         let previous = std::mem::replace(&mut self.argon2, profile);
         self.reseal(seals, Via::PasswordCredential, rotate, extra)
-            .inspect_err(|_| self.argon2 = previous)
+            .inspect_err(|_| self.argon2 = previous)?
     }
 
     pub fn create_recovery_key(&mut self) -> Result<RecoveryKey, VaultError> {
         let recovery_key = RecoveryKey::generate()?;
-        self.install_recovery_key(&recovery_key, false)?;
+        let _anchor_retried_on_next_write = self.install_recovery(&recovery_key, false, false)?;
         Ok(recovery_key)
     }
 
@@ -1142,14 +1142,14 @@ impl VaultStore {
         recovery_key: &RecoveryKey,
         displayed: bool,
     ) -> Result<(), VaultError> {
-        self.install_recovery(recovery_key, displayed, false)
+        self.install_recovery(recovery_key, displayed, false)?
     }
 
     pub fn install_pending_recovery_key(
         &mut self,
         recovery_key: &RecoveryKey,
     ) -> Result<(), VaultError> {
-        self.install_recovery(recovery_key, false, true)
+        self.install_recovery(recovery_key, false, true)?
     }
 
     #[cfg(test)]
@@ -1205,7 +1205,7 @@ impl VaultStore {
         recovery_key: &RecoveryKey,
         displayed: bool,
         pending: bool,
-    ) -> Result<(), VaultError> {
+    ) -> Result<Result<(), VaultError>, VaultError> {
         let mut registry = self.registry.clone();
         let (changes, keyring, public) = self.recovery_changes(
             &mut registry,
@@ -1214,11 +1214,11 @@ impl VaultStore {
             displayed,
             pending,
         )?;
-        self.apply(changes)?;
+        let anchored = self.apply_committed(changes)?;
         self.keyring = keyring;
         self.recovery_public = Some(public);
         self.recovery_displayed = displayed;
-        Ok(())
+        Ok(anchored)
     }
 
     fn recovery_changes(
@@ -2039,13 +2039,28 @@ impl VaultStore {
         self.apply_reporting(changes, &mut |_| {})
     }
 
+    fn apply_committed(
+        &mut self,
+        changes: Vec<Change>,
+    ) -> Result<Result<(), VaultError>, VaultError> {
+        self.commit_reporting(changes, &mut |_| {})
+    }
+
     fn apply_reporting(
         &mut self,
         changes: Vec<Change>,
         progress: &mut dyn FnMut(usize),
     ) -> Result<(), VaultError> {
+        self.commit_reporting(changes, progress)?
+    }
+
+    fn commit_reporting(
+        &mut self,
+        changes: Vec<Change>,
+        progress: &mut dyn FnMut(usize),
+    ) -> Result<Result<(), VaultError>, VaultError> {
         if changes.is_empty() {
-            return Ok(());
+            return Ok(Ok(()));
         }
         if let Some(error) = self.read_only {
             return Err(error);
@@ -2175,7 +2190,7 @@ impl VaultStore {
         self.outbox_sizes.extend(sizes);
         self.legacy_outbox = None;
         self.absorb(changes, staged);
-        self.publish_anchor()
+        Ok(self.publish_anchor())
     }
 
     fn publish_current_anchor(&self) -> Result<(), VaultError> {
@@ -5488,6 +5503,47 @@ mod tests {
         assert_eq!(opened.account.generation, owed);
         assert_eq!(anchor.only().generation, owed);
         assert!(opened.anchor_warning().is_none());
+    }
+
+    #[test]
+    fn a_commit_whose_stamp_write_failed_keeps_its_state_in_memory() {
+        let fixture = fixture();
+        let anchor = MemoryAnchor::new();
+        let mut store =
+            VaultStore::create_anchored(&fixture.path, password(), anchor.clone()).unwrap();
+        anchor.fail_stamp_writes(true);
+        let recovery_key = store.create_recovery_key().unwrap();
+        assert!(store.recovery_public.is_some());
+        assert!(!store.recovery_displayed);
+        anchor.fail_stamp_writes(false);
+        store.mark_recovery_key_displayed().unwrap();
+        anchor.fail_stamp_writes(true);
+        let before = store.device;
+        assert_eq!(
+            store
+                .set_device_key(
+                    &FixedKey::fixed(),
+                    Some(Unlock::Password(b"correct horse battery")),
+                )
+                .err(),
+            Some(VaultError::Storage)
+        );
+        assert_ne!(store.device, before);
+        anchor.fail_stamp_writes(false);
+        store
+            .create_folder(store.personal_vault(), "Work", None)
+            .unwrap();
+        drop(store);
+        let reopened =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        assert!(reopened.recovery_displayed);
+        drop(reopened);
+        VaultStore::unlock_anchored(
+            &fixture.path,
+            Unlock::RecoveryKey(&recovery_key),
+            anchor.clone(),
+        )
+        .unwrap();
     }
 
     #[test]
