@@ -126,8 +126,8 @@ package struct SyncView: View {
             invite = ""
             if !model.syncBusy && !enterNewPassword { enteredRecovery = nil }
         }
-        .task(id: registered) { await model.refreshScalaCloudLink() }
         .task(id: registered) {
+            await model.refreshScalaCloudLink()
             guard registered, !model.syncStopped, !model.devices.thisDeviceRevoked else { return }
             model.devices.refreshRotation()
             await model.devices.load()

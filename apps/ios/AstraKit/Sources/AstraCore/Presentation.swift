@@ -126,8 +126,12 @@ package enum Messages {
 
     package static func failure(_ error: Error, otherwise: String) -> String {
         if case AstraError.RotationRequired = error { return keyUpdateHeld }
+        if case AstraError.Busy = error { return syncBusy }
         return otherwise
     }
+
+    package static let syncBusy = "Astra is syncing. Wait a moment, then try again."
+    package static let vaultsWhileSynced = "With sync on, vaults can't be added or deleted on this iPhone. Nothing was changed."
 
     package static let badAccountText = "Astra can't keep that service or account. It is too long, or pasted text brought characters that don't show. Type it again."
     package static let noRecoveryKeyWayBack = "Without your Recovery Key, Astra can't open this vault. Scala Studios can't either."
@@ -214,6 +218,12 @@ package enum Messages {
 
     package static func accounts(_ count: Int) -> String {
         count == 1 ? "1 account" : "\(count) accounts"
+    }
+
+    static func notSetUpAgainWhileSynced(check: String, hasPassword: Bool) -> (String, String) {
+        ("\(check.prefix(1).uppercased())\(check.dropFirst()) can't be set up again", hasPassword
+            ? "This iPhone's device key is gone, and Astra can't set up a new one while sync is on. Astra will ask for your master password."
+            : "This iPhone's device key is gone, and Astra can't set up a new one while sync is on. Astra will ask for your Recovery Key.")
     }
 
     static func notSetUpAgain(check: String, hasPassword: Bool) -> (String, String) {

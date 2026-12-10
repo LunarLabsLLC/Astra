@@ -424,6 +424,11 @@ public final class AppModel: ObservableObject {
 
     private func setUpDeviceAgain(credential: Credential) async -> DeviceKey? {
         let needs = (try? store.needsDeviceEnrolment()) ?? false
+        if !needs, (try? store.syncStatus())?.registered == true {
+            let text = Messages.notSetUpAgainWhileSynced(check: checkName, hasPassword: methods.password)
+            notice = Notice(title: text.0, body: text.1)
+            return nil
+        }
         let reason = "You unlocked with your \(isRecovery(credential) ? "Recovery Key" : "master password"). Confirm with \(checkName) so this iPhone can open Astra by itself again."
         systemPromptOpen = true
         defer { systemPromptOpen = false }
@@ -672,9 +677,12 @@ public final class AppModel: ObservableObject {
         let session = sessionGeneration
         let store = store
         let server = config.syncURL
+        syncBusy = true
         let linked = try? await Task.detached {
             try store.accountLinkStatus(transport: SyncSessionTransport(server: server))
         }.value
+        syncBusy = false
+        if syncQueued { scheduleSync() }
         guard phase == .open, session == sessionGeneration else { return }
         scalaCloudLinked = linked
     }
@@ -947,6 +955,8 @@ public final class AppModel: ObservableObject {
             code = try store.nextCode(vaultId: entry.vaultId, entryId: entry.id)
         } catch AstraError.RotationRequired {
             return show(Messages.keyUpdateHeld, failure: true)
+        } catch AstraError.Busy {
+            return show(Messages.syncBusy, failure: true)
         } catch {
             return
         }
