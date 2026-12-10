@@ -516,7 +516,9 @@ function unlockScreen(error = null) {
   const notice =
     state.notice === "stale"
       ? h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Astra changed in another window" }), "Unlock again to see the latest."))
-      : null;
+      : state.notice === "cloudLocked"
+        ? h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Scala Cloud sign-in was cancelled" }), "Astra locked while you were in the browser. Unlock, then try again."))
+        : null;
   const submit = h("button", { class: "btn pri d", type: "button" }, "Unlock", kbd("Enter"));
   const field = status.password ? passwordField("Master password", "unlock-password") : null;
   const message = h("div", { class: "err", id: "unlock-error", role: "alert", hidden: true });
@@ -1392,6 +1394,7 @@ function openEdit(row, opener) {
         await invoke("edit_account", {
           entry: ref(row),
           edit: { issuer: service.input.value || null, account: account.input.value, name: name.input.value || null, folder: hasFolders ? splitPlace(folder.value).folder : row.folder },
+          original: { issuer: row.issuer || null, account: row.account, name: row.name || null, folder: row.folder },
         });
       } catch (code) {
         if (held(code, (words) => say(error, words))) return;
@@ -2637,7 +2640,10 @@ function syncPane() {
     } finally {
       done();
     }
-    if (failure === "locked" || failure === "stale") return route();
+    if (failure === "locked" || failure === "stale") {
+      state.notice = failure === "locked" ? "cloudLocked" : "stale";
+      return route();
+    }
     state.cloudError = failure === "cloudCancelled" ? null : failure;
     if (!failure) {
       state.cloudLinked = true;
@@ -2892,7 +2898,7 @@ function securityPane() {
       h("div", {}, h("dt", { text: "Master password" }), h("dd", {}, status.password ? "Set" : "Not set", setOne, leaked)),
       recovery ? h("div", {}, h("dt", { text: "Recovery Key" }), h("dd", {}, recovery)) : null,
       h("div", {}, h("dt", { text: "Lock after" }), h("dd", {}, lockAfterLabel(state.settings.lockAfter), change)),
-      h("div", {}, h("dt", { text: "Lock when the screen locks" }), h("dd", { text: "Always" })),
+      h("div", {}, h("dt", { text: "Lock when the screen locks" }), h("dd", { text: "When the desktop reports it" })),
     ),
     h("h3", { class: "slabel", text: "Codes" }),
     h(
@@ -3074,7 +3080,7 @@ function openLockAfter(opener) {
       "div",
       { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "lock-title" },
       titleBar("lock-title", "Lock after", () => close()),
-      h("div", { class: "pbody" }, group, h("span", { class: "help", text: "Counted from your last key press or click in Astra. Astra always locks when the screen locks." })),
+      h("div", { class: "pbody" }, group, h("span", { class: "help", text: "Counted from your last key press or click in Astra, including time asleep. Astra also locks when the desktop reports a screen lock or sleep. Some screen lockers don't report it." })),
       h("div", { class: "pfoot" }, h("button", { type: "button", onclick: done }, kbd("Enter"), "Done"), h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
     );
     node.addEventListener("keydown", (event) => {
