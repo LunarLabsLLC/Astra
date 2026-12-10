@@ -516,7 +516,9 @@ function unlockScreen(error = null) {
   const notice =
     state.notice === "stale"
       ? h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Astra changed in another window" }), "Unlock again to see the latest."))
-      : null;
+      : state.notice === "cloudLocked"
+        ? h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Scala Cloud sign-in was cancelled" }), "Astra locked while you were in the browser. Unlock, then try again."))
+        : null;
   const submit = h("button", { class: "btn pri d", type: "button" }, "Unlock", kbd("Enter"));
   const field = status.password ? passwordField("Master password", "unlock-password") : null;
   const message = h("div", { class: "err", id: "unlock-error", role: "alert", hidden: true });
@@ -2638,7 +2640,10 @@ function syncPane() {
     } finally {
       done();
     }
-    if (failure === "locked" || failure === "stale") return route();
+    if (failure === "locked" || failure === "stale") {
+      state.notice = failure === "locked" ? "cloudLocked" : "stale";
+      return route();
+    }
     state.cloudError = failure === "cloudCancelled" ? null : failure;
     if (!failure) {
       state.cloudLinked = true;
