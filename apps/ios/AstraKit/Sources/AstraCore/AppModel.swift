@@ -672,9 +672,12 @@ public final class AppModel: ObservableObject {
         let session = sessionGeneration
         let store = store
         let server = config.syncURL
+        syncBusy = true
         let linked = try? await Task.detached {
             try store.accountLinkStatus(transport: SyncSessionTransport(server: server))
         }.value
+        syncBusy = false
+        if syncQueued { scheduleSync() }
         guard phase == .open, session == sessionGeneration else { return }
         scalaCloudLinked = linked
     }
