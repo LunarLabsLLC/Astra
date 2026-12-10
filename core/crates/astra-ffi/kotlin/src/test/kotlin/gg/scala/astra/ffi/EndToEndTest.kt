@@ -92,7 +92,7 @@ class EndToEndTest {
                 "616cf5",
         )
         val challengeReadCbor = hex(
-            "a261760164626c6f625820" + "07".repeat(32),
+            "a261760164626c6f625840" + "07".repeat(32) + "58" + "66".repeat(31),
         )
         val setupTransport = object : SyncTransport {
             override fun send(request: SyncRequest): SyncResponse = when {

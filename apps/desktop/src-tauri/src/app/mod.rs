@@ -89,7 +89,7 @@ pub struct Desktop {
     locks: AtomicU64,
     anchor_latched: AtomicBool,
     settings: Mutex<Settings>,
-    activity: Mutex<Instant>,
+    activity: Mutex<(Instant, SystemTime)>,
     #[cfg(test)]
     recovery_fault: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -127,7 +127,7 @@ impl Desktop {
             revoked: AtomicBool::new(false),
             locks: AtomicU64::new(0),
             anchor_latched: AtomicBool::new(false),
-            activity: Mutex::new(Instant::now()),
+            activity: Mutex::new((Instant::now(), SystemTime::now())),
             #[cfg(test)]
             recovery_fault: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
@@ -637,15 +637,14 @@ impl Desktop {
     }
 
     pub fn touch(&self) {
-        *self.activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        *self.activity.lock().unwrap_or_else(|e| e.into_inner()) =
+            (Instant::now(), SystemTime::now());
     }
 
     pub fn idle_seconds(&self) -> u64 {
-        self.activity
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .elapsed()
-            .as_secs()
+        let (awake, wall) = *self.activity.lock().unwrap_or_else(|e| e.into_inner());
+        let asleep_too = wall.elapsed().unwrap_or_default();
+        awake.elapsed().max(asleep_too).as_secs()
     }
 
     pub fn settings(&self) -> Settings {
@@ -834,8 +833,17 @@ impl Desktop {
         Ok(added)
     }
 
-    pub fn edit_account(&self, entry: &EntryRef, edit: AccountEdit) -> Outcome<()> {
+    pub fn edit_account(
+        &self,
+        entry: &EntryRef,
+        edit: AccountEdit,
+        original: Option<&AccountEdit>,
+    ) -> Outcome<()> {
         let (vault, item) = (vault_id(&entry.vault)?, item_id(&entry.id)?);
+        let issuer_touched = original.is_none_or(|before| before.issuer != edit.issuer);
+        let account_touched = original.is_none_or(|before| before.account != edit.account);
+        let name_touched = original.is_none_or(|before| before.name != edit.name);
+        let folder_touched = original.is_none_or(|before| before.folder != edit.folder);
         let folder = edit.folder.as_deref().map(item_id).transpose()?;
         let account = edit.account.trim().to_owned();
         if account.is_empty() {
@@ -845,12 +853,14 @@ impl Desktop {
             let store = &mut session.store;
             let current = store.entry(vault, item)?;
             let changes = [
-                (current.issuer() != edit.issuer.as_deref())
+                (issuer_touched && current.issuer() != edit.issuer.as_deref())
                     .then(|| EntryEdit::Issuer(trimmed(edit.issuer.clone()))),
-                (current.account() != account).then(|| EntryEdit::Account(account.clone())),
-                (current.name() != edit.name.as_deref())
+                (account_touched && current.account() != account)
+                    .then(|| EntryEdit::Account(account.clone())),
+                (name_touched && current.name() != edit.name.as_deref())
                     .then(|| EntryEdit::Name(trimmed(edit.name.clone()))),
-                (store.entry_folder(vault, item)? != folder).then_some(EntryEdit::Folder(folder)),
+                (folder_touched && store.entry_folder(vault, item)? != folder)
+                    .then_some(EntryEdit::Folder(folder)),
             ];
             for change in changes.into_iter().flatten() {
                 store

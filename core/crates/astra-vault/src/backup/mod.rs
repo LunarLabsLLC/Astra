@@ -412,15 +412,22 @@ impl VaultStore {
                 return Err(VaultError::CredentialRequired);
             }
         }
-        let contents = self.backup_contents()?;
-        Ok(BackupFile::seal(
-            &contents.to_cbor(),
+        let contents = self.backup_contents()?.to_cbor();
+        if contents.len() > MAX_BACKUP_LEN {
+            return Err(VaultError::TooLarge);
+        }
+        let bytes = BackupFile::seal(
+            &contents,
             recovery.as_ref(),
             password,
             unix_now(),
             backup_auth.as_deref(),
         )?
-        .to_bytes())
+        .to_bytes();
+        if bytes.len() > MAX_BACKUP_LEN {
+            return Err(VaultError::TooLarge);
+        }
+        Ok(bytes)
     }
 
     fn backup_contents(&self) -> Result<BackupContents, VaultError> {
@@ -1110,7 +1117,7 @@ mod restore_tests {
 #[cfg(test)]
 mod review_regressions {
     use super::*;
-    use crate::{AddOutcome, Protection, Unlock};
+    use crate::{AddOutcome, EntryEdit, Protection, Unlock};
     use astra_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
 
     fn otp(account: &str, secret: &[u8]) -> OtpUri {
@@ -1137,6 +1144,39 @@ mod review_regressions {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.directory);
         }
+    }
+
+    #[test]
+    fn a_store_too_large_to_restore_is_refused_when_backing_up() {
+        let mut fixture = fixture();
+        let texts = |index: usize, kind: &str| {
+            (0..crate::MAX_LIST_LEN)
+                .map(|position| format!("{kind}{index:05}{position:02}{}", "x".repeat(240)))
+                .collect::<Vec<_>>()
+        };
+        let entries = (0..1_100)
+            .map(|index| {
+                let mut id = [0; ID_LEN];
+                id[..8].copy_from_slice(&(index as u64 + 1).to_be_bytes());
+                let mut entry =
+                    Entry::new(otp(&format!("account {index}"), b"a shared test seed"), 1);
+                entry.apply(EntryEdit::Tags(texts(index, "t"))).unwrap();
+                entry.apply(EntryEdit::Domains(texts(index, "d"))).unwrap();
+                (ItemId(id), entry)
+            })
+            .collect();
+        fixture
+            .store
+            .restore_backup(&personal_backup(Vec::new(), entries))
+            .unwrap();
+        assert!(fixture.store.backup_contents().unwrap().to_cbor().len() > MAX_BACKUP_LEN);
+        assert_eq!(
+            fixture
+                .store
+                .create_backup(BackupProtection::Password(b"plain test password"), None)
+                .err(),
+            Some(VaultError::TooLarge)
+        );
     }
 
     fn fixture() -> Fixture {
