@@ -54,6 +54,8 @@ struct NewVaultSheet: View {
                         model.wrote()
                         model.show(Messages.vaultCreated(trimmed))
                         dismiss()
+                    } catch AstraError.NotAllowed where model.syncStatus?.registered == true {
+                        self.error = Messages.vaultsWhileSynced
                     } catch {
                         self.error = Messages.failure(error, otherwise: Messages.badName)
                     }
@@ -322,6 +324,9 @@ struct DeleteVaultSheet: View {
             model.show(Messages.vaultDeleted(vault.name, accounts: count, toTrash: toTrash))
             dismiss()
             deleted()
+        } catch AstraError.NotAllowed where model.syncStatus?.registered == true {
+            model.show(Messages.vaultsWhileSynced, failure: true)
+            dismiss()
         } catch {
             model.show(Messages.failure(error, otherwise: Messages.vaultDeleteFailed(vault.name)), failure: true)
             dismiss()

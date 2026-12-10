@@ -220,6 +220,12 @@ package enum Messages {
         count == 1 ? "1 account" : "\(count) accounts"
     }
 
+    static func notSetUpAgainWhileSynced(check: String, hasPassword: Bool) -> (String, String) {
+        ("\(check.prefix(1).uppercased())\(check.dropFirst()) can't be set up again", hasPassword
+            ? "This iPhone's device key is gone, and Astra can't set up a new one while sync is on. Astra will ask for your master password."
+            : "This iPhone's device key is gone, and Astra can't set up a new one while sync is on. Astra will ask for your Recovery Key.")
+    }
+
     static func notSetUpAgain(check: String, hasPassword: Bool) -> (String, String) {
         ("\(check.prefix(1).uppercased())\(check.dropFirst()) couldn't be set up again", hasPassword
             ? "Astra will ask for your master password next time."

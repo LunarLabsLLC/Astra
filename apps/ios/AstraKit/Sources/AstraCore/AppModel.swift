@@ -424,6 +424,11 @@ public final class AppModel: ObservableObject {
 
     private func setUpDeviceAgain(credential: Credential) async -> DeviceKey? {
         let needs = (try? store.needsDeviceEnrolment()) ?? false
+        if !needs, (try? store.syncStatus())?.registered == true {
+            let text = Messages.notSetUpAgainWhileSynced(check: checkName, hasPassword: methods.password)
+            notice = Notice(title: text.0, body: text.1)
+            return nil
+        }
         let reason = "You unlocked with your \(isRecovery(credential) ? "Recovery Key" : "master password"). Confirm with \(checkName) so this iPhone can open Astra by itself again."
         systemPromptOpen = true
         defer { systemPromptOpen = false }
