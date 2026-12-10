@@ -53,14 +53,15 @@ jobs:
           verify=false
           desktop=false
           android=false
-          files="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+          files="$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA")"
           while IFS= read -r file; do
             case "$file" in
-              *.md | assets/* | spikes/* | .claude/*) ;;
+              assets/* | spikes/* | .claude/*) ;;
               apps/ios/*) ;;
               apps/desktop/*) desktop=true ;;
               apps/android/*) android=true ;;
               core/*) verify=true; desktop=true; android=true ;;
+              *.md) ;;
               *) verify=true; desktop=true; android=true ;;
             esac
           done <<< "$files"

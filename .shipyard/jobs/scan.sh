@@ -14,3 +14,4 @@ if [ "$triggers" != "workflow_dispatch:" ]; then
   echo "release.yml must start only by hand (workflow_dispatch), found: $triggers" >&2
   exit 1
 fi
+.shipyard/bin/changed-test.sh
