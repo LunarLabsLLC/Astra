@@ -1,1 +1,44 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><rect x="100" y="100" width="824" height="824" rx="185" fill="#0A1128"/><g transform="translate(240 240) scale(22.667)"><path d="M15.2 8.6L21 12L15.2 15.4L12 22.5L8.8 15.4L3 12L8.8 8.6L12 12Z" fill="#EEF1F8"/><path d="M12 1.5L14.44 6.92L12 9.52L9.56 6.92Z" fill="#7CE0CE"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Astra</title>
+  <defs>
+    <linearGradient id="astra-tile" x1=".35" y1="0" x2=".6" y2="1">
+      <stop offset="0" stop-color="#83DBF6"/>
+      <stop offset=".32" stop-color="#196CD9"/>
+      <stop offset=".63" stop-color="#1635A1"/>
+      <stop offset="1" stop-color="#080F36"/>
+    </linearGradient>
+    <linearGradient id="astra-edge" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity=".85"/>
+      <stop offset=".32" stop-color="#fff" stop-opacity=".18"/>
+      <stop offset=".6" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#080F36" stop-opacity=".42"/>
+    </linearGradient>
+    <linearGradient id="astra-porcelain" gradientUnits="userSpaceOnUse" x1="35" y1="7" x2="50" y2="93">
+      <stop stop-color="#fff"/>
+      <stop offset=".5" stop-color="#fff"/>
+      <stop offset="1" stop-color="#E0EFFF"/>
+    </linearGradient>
+    <filter id="astra-soft" x="-.25" y="-.25" width="1.5" height="1.5">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <filter id="astra-lift" x="-.25" y="-.25" width="1.5" height="1.5">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+    <path id="astra-shape" d="M512 100C628 100 682 100 745 108C844 121 903 180 916 279C924 342 924 396 924 512C924 628 924 682 916 745C903 844 844 903 745 916C682 924 628 924 512 924C396 924 342 924 279 916C180 903 121 844 108 745C100 682 100 628 100 512C100 396 100 342 108 279C121 180 180 121 279 108C342 100 396 100 512 100Z"/>
+    <g id="astra-symbol">
+      <path id="astra-north" d="M50 2Q56 14 65.5 23.5L50 30L34.5 23.5Q44 14 50 2Z"/>
+      <path fill-rule="evenodd" d="M29 28.5L50 37L71 28.5Q81 41 96 48C70 57 60 69 50 98C40 69 30 57 4 48Q19 41 29 28.5ZM46 55L43 67H57L54 55A8 8 0 1 0 46 55Z"/>
+    </g>
+  </defs>
+  <use href="#astra-shape" transform="translate(0 22)" fill="#101126" opacity=".24" filter="url(#astra-soft)"/>
+  <use href="#astra-shape" transform="translate(0 7)" fill="#080F36"/>
+  <use href="#astra-shape" fill="url(#astra-tile)" stroke="url(#astra-edge)" stroke-width="7"/>
+  <g transform="translate(0 20)" filter="url(#astra-soft)" opacity=".28" fill="#080F36">
+    <use href="#astra-symbol" transform="translate(210 211) scale(6.04)"/>
+  </g>
+  <g transform="translate(0 7)" filter="url(#astra-lift)" opacity=".28" fill="#080F36">
+    <use href="#astra-symbol" transform="translate(210 211) scale(6.04)"/>
+  </g>
+  <use href="#astra-symbol" transform="translate(210 211) scale(6.04)" fill="url(#astra-porcelain)"/>
+  <use href="#astra-north" transform="translate(210 211) scale(6.04)" fill="#89FFE0"/>
+</svg>
