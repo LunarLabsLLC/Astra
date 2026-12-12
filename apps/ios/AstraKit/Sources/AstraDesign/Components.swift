@@ -3,27 +3,42 @@ import AstraFFI
 import SwiftUI
 import UIKit
 
+private func markTransform(in rect: CGRect) -> CGAffineTransform {
+    let s = min(rect.width, rect.height) / 100
+    return CGAffineTransform(a: s, b: 0, c: 0, d: s, tx: rect.minX, ty: rect.minY)
+}
+
 struct MarkBody: Shape {
     func path(in rect: CGRect) -> Path {
-        let s = min(rect.width, rect.height) / 24
         var path = Path()
-        let points: [(CGFloat, CGFloat)] = [(15.2, 8.6), (21, 12), (15.2, 15.4), (12, 22.5), (8.8, 15.4), (3, 12), (8.8, 8.6), (12, 12)]
-        path.move(to: CGPoint(x: rect.minX + points[0].0 * s, y: rect.minY + points[0].1 * s))
-        points.dropFirst().forEach { path.addLine(to: CGPoint(x: rect.minX + $0.0 * s, y: rect.minY + $0.1 * s)) }
+        path.move(to: CGPoint(x: 29, y: 28.5))
+        path.addLine(to: CGPoint(x: 50, y: 37))
+        path.addLine(to: CGPoint(x: 71, y: 28.5))
+        path.addQuadCurve(to: CGPoint(x: 96, y: 48), control: CGPoint(x: 81, y: 41))
+        path.addCurve(to: CGPoint(x: 50, y: 98), control1: CGPoint(x: 70, y: 57), control2: CGPoint(x: 60, y: 69))
+        path.addCurve(to: CGPoint(x: 4, y: 48), control1: CGPoint(x: 40, y: 69), control2: CGPoint(x: 30, y: 57))
+        path.addQuadCurve(to: CGPoint(x: 29, y: 28.5), control: CGPoint(x: 19, y: 41))
         path.closeSubpath()
-        return path
+        path.move(to: CGPoint(x: 46, y: 55))
+        path.addLine(to: CGPoint(x: 43, y: 67))
+        path.addLine(to: CGPoint(x: 57, y: 67))
+        path.addLine(to: CGPoint(x: 54, y: 55))
+        path.addRelativeArc(center: CGPoint(x: 50, y: 55 - 48.0.squareRoot()), radius: 8, startAngle: .degrees(60), delta: .degrees(-300))
+        path.closeSubpath()
+        return path.applying(markTransform(in: rect))
     }
 }
 
 struct MarkPoint: Shape {
     func path(in rect: CGRect) -> Path {
-        let s = min(rect.width, rect.height) / 24
         var path = Path()
-        let points: [(CGFloat, CGFloat)] = [(12, 1.5), (14.44, 6.92), (12, 9.52), (9.56, 6.92)]
-        path.move(to: CGPoint(x: rect.minX + points[0].0 * s, y: rect.minY + points[0].1 * s))
-        points.dropFirst().forEach { path.addLine(to: CGPoint(x: rect.minX + $0.0 * s, y: rect.minY + $0.1 * s)) }
+        path.move(to: CGPoint(x: 50, y: 2))
+        path.addQuadCurve(to: CGPoint(x: 65.5, y: 23.5), control: CGPoint(x: 56, y: 14))
+        path.addLine(to: CGPoint(x: 50, y: 30))
+        path.addLine(to: CGPoint(x: 34.5, y: 23.5))
+        path.addQuadCurve(to: CGPoint(x: 50, y: 2), control: CGPoint(x: 44, y: 14))
         path.closeSubpath()
-        return path
+        return path.applying(markTransform(in: rect))
     }
 }
 
@@ -42,7 +57,7 @@ package struct Mark: View {
 
     package var body: some View {
         ZStack {
-            MarkBody().fill(fill)
+            MarkBody().fill(fill, style: FillStyle(eoFill: true))
             MarkPoint().fill(point).offset(y: -lift)
         }
         .frame(width: size, height: size)

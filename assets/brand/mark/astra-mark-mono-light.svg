@@ -1,1 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M15.2 8.6L21 12L15.2 15.4L12 22.5L8.8 15.4L3 12L8.8 8.6L12 12Z" fill="#0A1128"/><path d="M12 1.5L14.44 6.92L12 9.52L9.56 6.92Z" fill="#0A1128"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100">
+  <title>Astra</title>
+  <g fill="#0A1128">
+    <path d="M50 2Q56 14 65.5 23.5L50 30L34.5 23.5Q44 14 50 2Z"/>
+    <path fill-rule="evenodd" d="M29 28.5L50 37L71 28.5Q81 41 96 48C70 57 60 69 50 98C40 69 30 57 4 48Q19 41 29 28.5ZM46 55L43 67H57L54 55A8 8 0 1 0 46 55Z"/>
+  </g>
+</svg>
