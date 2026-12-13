@@ -20,8 +20,8 @@ package struct UnlockView: View {
         } content: {
             VStack(spacing: Space.s4) {
                 Spacer(minLength: Space.s8)
-                Mark(size: 48)
-                Text("Vault locked").textStyle(.title2).foregroundStyle(Palette.textPrimary)
+                StarSlot(size: 88)
+                Text("Vault locked").textStyle(.display).foregroundStyle(Palette.textPrimary)
                     .accessibilityAddTraits(.isHeader)
                 Text(model.methods.password ? "Enter your master password to see your codes." : "Unlock with \(model.biometryName) to see your codes.")
                     .textStyle(.body)
@@ -43,7 +43,7 @@ package struct UnlockView: View {
         } bottom: {
             if model.methods.password {
                 Button("Unlock") { Task { await unlockWithPassword() } }
-                    .astraButton(.primary, busy: busy)
+                    .astraButton(.primary, busy: busy).forwardAction()
                     .disabled(password.isEmpty)
                 Button { Task { await unlockWithDevice() } } label: { Label("Use \(model.biometryName)", systemImage: "faceid") }
                     .astraButton(.secondary)
@@ -52,7 +52,7 @@ package struct UnlockView: View {
                 Button { Task { await unlockWithDevice() } } label: {
                     Label(model.unlockMethod == .biometry ? "Unlock with \(model.biometryName)" : "Unlock", systemImage: model.unlockMethod == .biometry ? "faceid" : "lock.open")
                 }
-                .astraButton(.primary, busy: busy)
+                .astraButton(.primary, busy: busy).forwardAction()
                 .accessibilityIdentifier("unlock-device")
                 if model.unlockMethod == .biometry {
                     Button("Use iPhone passcode") { Task { await unlockWithDevice(method: .passcode) } }.astraButton(.text)

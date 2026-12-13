@@ -53,8 +53,7 @@ package struct ServiceIcon: View {
                 .fill(tint(icon))
                 .frame(width: glyph, height: glyph)
                 .frame(width: size, height: size)
-                .background(Palette.surface, in: Circle())
-                .overlay(Circle().strokeBorder(Palette.borderSubtle, lineWidth: 1))
+                .background(tint(icon).opacity(scheme == .dark ? 0.12 : 0.07), in: RoundedRectangle(cornerRadius: Radius.md))
                 .accessibilityHidden(true)
         } else {
             Monogram(title: AccountText.title(entry), size: size)

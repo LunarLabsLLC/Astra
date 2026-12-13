@@ -2,10 +2,10 @@ package gg.scala.astra.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,15 +25,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -48,18 +51,24 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size as GeometrySize
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import gg.scala.astra.R
+import androidx.compose.ui.unit.Dp
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Path
 import gg.scala.astra.core.CodeText
 import gg.scala.astra.ui.theme.Palette
 import gg.scala.astra.ui.theme.Radius
@@ -77,6 +86,7 @@ fun AstraButton(
     kind: ButtonKind = ButtonKind.PRIMARY,
     enabled: Boolean = true,
     busy: Boolean = false,
+    forward: Boolean = false,
 ) {
     val shape = RoundedCornerShape(Radius.md)
     val content: @Composable () -> Unit = {
@@ -87,7 +97,7 @@ fun AstraButton(
         Text(text, style = Type.headline)
     }
     val full = if (kind == ButtonKind.TEXT || kind == ButtonKind.TEXT_DANGER) modifier else modifier.fillMaxWidth()
-    val sized = full.defaultMinSize(minHeight = Size.control)
+    val sized = full.defaultMinSize(minHeight = if (forward) 52.dp else Size.control)
     val active = enabled && !busy
     when (kind) {
         ButtonKind.PRIMARY, ButtonKind.DANGER -> Button(
@@ -95,13 +105,35 @@ fun AstraButton(
             modifier = sized,
             enabled = active,
             shape = shape,
+            contentPadding = if (forward) PaddingValues(start = Space.s5) else ButtonDefaults.ContentPadding,
             colors = ButtonDefaults.buttonColors(
-                containerColor = if (kind == ButtonKind.DANGER) Palette.danger else Palette.accent,
-                contentColor = Palette.onAccent,
+                containerColor = if (kind == ButtonKind.DANGER) Palette.danger else Palette.primaryFill,
+                contentColor = if (kind == ButtonKind.DANGER) Palette.onAccent else Color.White,
                 disabledContainerColor = Palette.sunken,
                 disabledContentColor = Palette.textDisabled,
             ),
-        ) { content() }
+        ) {
+            if (forward) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) { content() }
+                val ground = Palette.canvas
+                val tip = if (active) Palette.accentPressed else Palette.borderStrong
+                Box(Modifier.width(64.dp).height(52.dp), contentAlignment = Alignment.Center) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val cut = Path().apply {
+                            lineTo(size.width, 0f)
+                            lineTo(size.width, size.height)
+                            lineTo(0f, size.height)
+                            lineTo(10.dp.toPx(), size.height / 2)
+                            close()
+                        }
+                        drawPath(cut, ground)
+                        cut.translate(Offset(2.dp.toPx(), 0f))
+                        drawPath(cut, tip)
+                    }
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.padding(start = Space.s2))
+                }
+            } else content()
+        }
         ButtonKind.SECONDARY -> OutlinedButton(
             onClick = onClick,
             modifier = sized,
@@ -129,7 +161,8 @@ fun AstraButton(
 
 @Composable
 private fun LocalContentColorFor(kind: ButtonKind): Color = when (kind) {
-    ButtonKind.PRIMARY, ButtonKind.DANGER -> Palette.onAccent
+    ButtonKind.PRIMARY -> Color.White
+    ButtonKind.DANGER -> Palette.onAccent
     ButtonKind.SECONDARY -> Palette.text
     ButtonKind.TEXT -> Palette.accent
     ButtonKind.TEXT_DANGER -> Palette.danger
@@ -147,22 +180,37 @@ fun TextInput(
     placeholder: String? = null,
     keyboardType: KeyboardType = KeyboardType.Text,
     singleLine: Boolean = true,
+    search: Boolean = false,
+    imeAction: ImeAction = ImeAction.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
+    var revealed by remember { mutableStateOf(false) }
+    var capsLock by remember { mutableStateOf(false) }
+    val field = Modifier.fillMaxWidth().semantics { contentDescription = label }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.s2)) {
-        Text(label, style = Type.label, color = Palette.text)
+        if (!search) Text(label, style = Type.label, color = Palette.text)
         OutlinedTextField(
+            leadingIcon = if (search) ({ Icon(Icons.Filled.Search, null, tint = Palette.textSecondary) }) else null,
             value = value,
             onValueChange = onValueChange,
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+            modifier = if (secure) field.onFocusChanged { if (!it.isFocused) capsLock = false }
+                .onPreviewKeyEvent { capsLock = it.nativeKeyEvent.isCapsLockOn; false } else field,
             textStyle = if (mono) Type.codeKey.copy(color = Palette.text) else Type.body.copy(color = Palette.text),
             placeholder = placeholder?.let { { Text(it, style = Type.body, color = Palette.textTertiary) } },
             isError = error != null,
             singleLine = singleLine,
-            visualTransformation = if (secure) PasswordVisualTransformation() else VisualTransformation.None,
+            trailingIcon = if (secure) ({
+                TextButton(onClick = { revealed = !revealed }) {
+                    Text(if (revealed) "Hide" else "Show", style = Type.label)
+                }
+            }) else null,
+            visualTransformation = if (secure && !revealed) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(
                 keyboardType = if (secure) KeyboardType.Password else keyboardType,
                 autoCorrectEnabled = false,
+                imeAction = imeAction,
             ),
+            keyboardActions = keyboardActions,
             shape = RoundedCornerShape(Radius.md),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = Palette.accent,
@@ -174,6 +222,7 @@ fun TextInput(
                 cursorColor = Palette.accent,
             ),
         )
+        if (capsLock) Text("Caps Lock", style = Type.label, color = Palette.warning)
         error?.let { InlineError(it) }
     }
 }
@@ -236,19 +285,23 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun Mark(size: Dp, tint: Color = Palette.accent) {
-    Image(painterResource(R.drawable.mark), null, Modifier.size(size), colorFilter = ColorFilter.tint(tint))
-}
-
-@Composable
 fun Monogram(title: String, size: Dp = Size.monogram) {
+    val dark = isSystemInDarkTheme()
+    val tone = when (((title.firstOrNull()?.code ?: 0) + (title.getOrNull(1)?.code ?: 0) + title.length) % 6) {
+        1 -> if (dark) Color(0xFF7CE0CE) to Color(0xFF153B39) else Color(0xFF177366) to Color(0xFFDCF5EF)
+        2 -> if (dark) Color(0xFFFFBF91) to Color(0xFF46281C) else Color(0xFF9B3E17) to Color(0xFFFDEAD9)
+        3 -> if (dark) Color(0xFFCBAFFF) to Color(0xFF34264B) else Color(0xFF7141B1) to Color(0xFFEFE7FF)
+        4 -> if (dark) Color(0xFFFFA8C8) to Color(0xFF4A2437) else Color(0xFFB42C57) to Color(0xFFFDE1ED)
+        5 -> if (dark) Color(0xFF1C2943) to Color(0xFFDFE5F0) else Color(0xFFF8FAFF) to Color(0xFF293041)
+        else -> Palette.accent to Palette.accentSubtle
+    }
     Box(
         Modifier
             .size(size)
-            .background(Palette.accentSubtle, RoundedCornerShape(Radius.md)),
+            .background(tone.second, RoundedCornerShape(Radius.md)),
         contentAlignment = Alignment.Center,
     ) {
-        Text(title.firstOrNull()?.uppercase() ?: "?", style = Type.monogram, color = Palette.accent)
+        Text(title.firstOrNull()?.uppercase() ?: "?", style = Type.monogram, color = tone.first)
     }
 }
 
@@ -291,18 +344,38 @@ fun Screen(
     title: String? = null,
     onBack: (() -> Unit)? = null,
     bottom: (@Composable ColumnScope.() -> Unit)? = null,
+    step: Int? = null,
+    lift: Float = 0f,
+    background: Color = Palette.canvas,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(Palette.canvas)
+            .background(background)
             .systemBarsPadding()
             .imePadding(),
     ) {
-        if (title != null && onBack != null) BackBar(title, onBack)
+        if (step != null) {
+            Box(Modifier.fillMaxWidth().height(48.dp)) {
+                if (onBack != null) {
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Palette.text) }
+                }
+                Row(
+                    Modifier.align(Alignment.Center).semantics { contentDescription = "Step $step of 3" },
+                    horizontalArrangement = Arrangement.spacedBy(Space.s2),
+                ) {
+                    for (n in 1..3) {
+                        Spacer(Modifier.width(if (n == step) 24.dp else 8.dp).height(8.dp)
+                            .background(if (n == step) Palette.accent else Palette.borderControl, CircleShape))
+                    }
+                }
+            }
+            if (step > 1) Box(Modifier.align(Alignment.CenterHorizontally)) { StarSlot(48.dp, lift) }
+        } else if (title != null && onBack != null) BackBar(title, onBack)
         Column(
             Modifier
+                .fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Space.s4, vertical = Space.s4),
@@ -348,11 +421,12 @@ fun SettingRow(title: String, value: String? = null, onClick: (() -> Unit)? = nu
 fun Group(content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier
-            .fillMaxWidth()
-            .background(Palette.surface, RoundedCornerShape(Radius.md))
-            .border(1.dp, Palette.borderSubtle, RoundedCornerShape(Radius.md)),
-        content = content,
-    )
+            .fillMaxWidth(),
+    ) {
+        HorizontalDivider(color = Palette.borderSubtle)
+        content()
+        HorizontalDivider(color = Palette.borderSubtle)
+    }
 }
 
 @Composable

@@ -2,17 +2,26 @@ import { h, icon } from "./dom.js";
 
 export function passwordField(labelText, id) {
   const input = h("input", { id, type: "password", autocomplete: "off", spellcheck: "false" });
+  const caps = h("span", { class: "cap", role: "status", hidden: true, text: "Caps Lock" });
+  const detect = (event) => { caps.hidden = !event.getModifierState("CapsLock"); };
+  input.addEventListener("keydown", detect);
+  input.addEventListener("keyup", detect);
+  input.addEventListener("blur", () => { caps.hidden = true; });
   const reveal = h("button", { class: "reveal", type: "button", "aria-label": "Show password", "aria-pressed": "false" }, icon("i-eye"));
-  reveal.addEventListener("click", () => {
-    const shown = input.type === "password";
+  const show = (shown) => {
     input.type = shown ? "text" : "password";
     reveal.setAttribute("aria-pressed", String(shown));
+    reveal.setAttribute("aria-label", shown ? "Hide password" : "Show password");
+  };
+  reveal.addEventListener("click", () => {
+    show(input.type === "password");
     input.focus();
   });
   return {
     input,
+    hide: () => show(false),
     label: h("label", { class: "flabel", for: id, text: labelText }),
-    field: h("div", { class: "dfield" }, icon("i-lock"), input, reveal),
+    field: h("div", { class: "dfield" }, icon("i-lock"), input, caps, reveal),
   };
 }
 

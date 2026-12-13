@@ -18,35 +18,39 @@ public struct RootView: View {
     public init() {}
 
     public var body: some View {
-        ZStack {
-            switch model.phase {
-            case .welcome: WelcomeView()
-            case .creating: CreateVaultView()
-            case .recoveryKey: RecoveryKeyResumeView()
-            case .locked: UnlockView()
-            case .unlockFailed: UnlockFailedView()
-            case .keyMissing: KeyMissingView()
-            case .unsupportedVault: UnsupportedVaultView()
-            case .open:
-                MainTabs().sheet(isPresented: reentry) {
-                    if model.devices.asksForReentryRecoveryKey {
-                        RecoveryKeySheet(
-                            intro: ("Enter your Recovery Key", "Your encryption keys were updated. Use your Recovery Key to save your master password again."),
-                            error: model.devices.reentryRecoveryError,
-                            dismissOnSuccess: false
-                        ) { key in
-                            model.devices.stageReentryRecoveryKey(key)
-                            return nil
+        StarStage {
+            ZStack {
+                switch model.phase {
+                case .welcome: WelcomeView()
+                case .creating: CreateVaultView()
+                case .recoveryKey: RecoveryKeyResumeView()
+                case .locked: UnlockView()
+                case .unlockFailed: UnlockFailedView()
+                case .keyMissing: KeyMissingView()
+                case .unsupportedVault: UnsupportedVaultView()
+                case .open:
+                    MainTabs().sheet(isPresented: reentry) {
+                        if model.devices.asksForReentryRecoveryKey {
+                            RecoveryKeySheet(
+                                intro: ("Enter your Recovery Key", "Your encryption keys were updated. Use your Recovery Key to save your master password again."),
+                                error: model.devices.reentryRecoveryError,
+                                dismissOnSuccess: false
+                            ) { key in
+                                model.devices.stageReentryRecoveryKey(key)
+                                return nil
+                            }
+                        } else {
+                            PasswordSheet(
+                                intro: ("Enter your master password", model.devices.reentry ?? ""),
+                                button: "Continue",
+                                confirm: true
+                            ) { await model.devices.reenter($0) }
                         }
-                    } else {
-                        PasswordSheet(
-                            intro: ("Enter your master password", model.devices.reentry ?? ""),
-                            button: "Continue",
-                            confirm: true
-                        ) { await model.devices.reenter($0) }
                     }
                 }
             }
+        }
+        .overlay {
             if scenePhase != .active {
                 PrivacyCover()
             }

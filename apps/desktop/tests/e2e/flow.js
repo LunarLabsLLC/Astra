@@ -105,10 +105,18 @@
     await until(() => button("Create your vault"), "pairing cancelled");
     await report(!(await invoke("status")).exists ? "ok" : "fail", "cancelling pairing leaves the destination free for vault creation");
     (await until(() => button("Create your vault"), "welcome")).click();
+    const draft = document.getElementById("create-password");
+    const star = document.querySelector(".polaris");
+    type(draft, "short");
+    document.querySelector(".reveal").click();
+    press("Escape");
+    (await until(() => button("Create your vault"), "back to welcome")).click();
+    const resumed = document.getElementById("create-password");
+    await report(resumed.value === "short" && resumed.type === "password" && document.activeElement === resumed
+      && star && document.querySelector(".polaris") === star ? "ok" : "fail", "Back preserves a masked password draft, focus and the same star");
     if (config.mode !== "password") {
       await until(() => heading("Add a master password?"), "optional password step");
       await shot("create-optional");
-      type(document.getElementById("create-password"), "short");
       await until(() => !document.getElementById("create-weak").hidden, "weak refusal");
       await shot("create-weak");
       button("Skip").click();
@@ -164,12 +172,15 @@
     await report("wait", "nopendingslot");
     await shot("ready");
     button("Add your first account").click();
-    await until(() => document.getElementById("add-setup"), "add dialog");
-    press("Escape");
-    await until(() => !document.querySelector(".scrim") && heading("No accounts yet"), "empty list");
-    await shot("empty");
-    press("n", { ctrlKey: true });
-    const setup = await until(() => document.getElementById("add-setup"), "add dialog");
+    await until(() => document.querySelector(".first-account #add-setup"), "first account form");
+    await report(document.activeElement.id === "add-setup" && !document.querySelector(".scrim") ? "ok" : "fail", "first account opens in Codes with focus on the setup key");
+    if (config.mode !== "password") {
+      press("Escape");
+      await until(() => !document.querySelector(".scrim") && heading("No accounts yet"), "empty list");
+      await shot("empty");
+      press("n", { ctrlKey: true });
+    }
+    const setup = await until(() => document.getElementById("add-setup"), "add account");
     type(setup, `otpauth://totp/GitHub:mira%40scala.gg?secret=JBSWY3DPEHPK3PXP&issuer=GitHub`);
     await until(() => document.getElementById("add-service").value === "GitHub", "link fills the service");
     await shot("add-link");

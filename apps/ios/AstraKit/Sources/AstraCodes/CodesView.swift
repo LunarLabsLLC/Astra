@@ -62,7 +62,14 @@ package struct CodesView: View {
             .scrollDismissesKeyboard(.interactively)
             .background(Palette.canvas.ignoresSafeArea())
             .navigationTitle("Codes")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    StarSlot(size: 32)
+                }
+                ToolbarItem(placement: .principal) {
+                    Text("Codes").textStyle(.title2).accessibilityAddTraits(.isHeader)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { adding = .menu } label: { Image(systemName: "plus") }
                         .accessibilityLabel("Add account")
@@ -127,8 +134,8 @@ package struct CodesView: View {
                 .foregroundStyle(Palette.textPrimary)
                 .padding(.horizontal, Space.s3)
                 .frame(minHeight: 36)
-                .background(selected ? Palette.selected : Palette.surface, in: Capsule())
-                .overlay(Capsule().strokeBorder(selected ? Palette.accent : Palette.borderStrong, lineWidth: selected ? 2 : 1))
+                .background(selected ? Palette.selected : Palette.surface, in: RoundedRectangle(cornerRadius: Radius.md))
+                .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(selected ? Palette.accent : Palette.borderStrong, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .frame(minHeight: 48)
@@ -151,16 +158,13 @@ package struct CodesView: View {
             }
             ForEach(data.vaults, id: \.id) { vault in
                 HStack(spacing: Space.s2) {
-                    Image(systemName: "person").accessibilityHidden(true)
-                    Text(vault.name).textStyle(.label)
+                    Text(vault.name).textStyle(.headline)
                     Spacer()
                     Text(Messages.accounts((data.entries[vault.id] ?? []).count)).textStyle(.caption).foregroundStyle(Palette.textSecondary)
                 }
                 .foregroundStyle(Palette.textPrimary)
-                .padding(.horizontal, Space.s4)
                 .frame(minHeight: Size.vaultHeader)
-                .background(Palette.sunken)
-                .padding(.horizontal, -Space.s4)
+                .overlay(alignment: .bottom) { RowDivider(inset: 0) }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
                 vaultContent(vault, data: data)

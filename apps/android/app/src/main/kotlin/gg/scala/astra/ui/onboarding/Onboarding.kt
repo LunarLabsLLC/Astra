@@ -1,12 +1,21 @@
 package gg.scala.astra.ui.onboarding
 
-import androidx.activity.compose.BackHandler
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.input.ImeAction
+import gg.scala.astra.ui.theme.Radius
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -20,6 +29,7 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +39,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import gg.scala.astra.core.AppModel
@@ -47,7 +58,8 @@ import gg.scala.astra.ui.components.Body
 import gg.scala.astra.ui.components.ButtonKind
 import gg.scala.astra.ui.components.Heading
 import gg.scala.astra.ui.components.InlineError
-import gg.scala.astra.ui.components.Mark
+import gg.scala.astra.ui.components.Folds
+import gg.scala.astra.ui.components.StarSlot
 import gg.scala.astra.ui.components.Screen
 import gg.scala.astra.ui.components.StrengthMeter
 import gg.scala.astra.ui.components.TextInput
@@ -58,13 +70,26 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun WelcomeScreen(model: AppModel) {
-    Screen(bottom = {
-        AstraButton("Create a vault", { model.beginCreating() })
-    }) {
-        Spacer(Modifier.height(Space.s12))
-        Mark(48.dp)
-        Text("Your identity.\nWithout boundaries.", style = Type.display, color = Palette.text)
-        Body("Sign-in codes in one vault that stays on this phone. No account needed.")
+    Box(Modifier.fillMaxSize().background(Palette.canvas)) {
+        Folds()
+        Screen(background = Color.Transparent, bottom = {
+            AstraButton("Create a vault", { model.beginCreating() }, forward = true)
+            Text("Sign-in codes in one vault that stays on this phone. No account needed.",
+                style = Type.bodySmall, color = Palette.textSecondary, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth())
+        }) {
+            Spacer(Modifier.weight(1f).height(Space.s12))
+            Column(
+                Modifier.fillMaxWidth().padding(top = Space.s12),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Space.s2),
+            ) {
+                StarSlot(116.dp)
+                Text("Astra", style = Type.brand, color = Palette.text)
+                Text("Your identity. Without boundaries.", style = Type.body, color = Palette.textSecondary, textAlign = TextAlign.Center)
+            }
+            Spacer(Modifier.weight(1f))
+        }
     }
 }
 
@@ -75,15 +100,16 @@ private fun deviceSecure(context: Context): Boolean =
 fun CreateVaultScreen(model: AppModel) {
     var step by rememberSaveable { mutableStateOf(1) }
     var method by rememberSaveable { mutableStateOf(UnlockMethod.BIOMETRY) }
+    val password = remember { mutableStateOf("") }
+    val again = remember { mutableStateOf("") }
     BackHandler(enabled = step == 1) { model.cancelCreating() }
-    BackHandler(enabled = step == 2) { step = 1 }
     when (step) {
         1 -> MethodStep(onBack = { model.cancelCreating() }) { chosen ->
             method = chosen
             step = 2
         }
-        2 -> PasswordStep(model, method, onBack = { step = 1 }) { step = 3 }
-        3 -> RecoveryKeyStep(model, "Step 3 of 3") { step = 4 }
+        2 -> PasswordStep(model, method, password, again, onBack = { step = 1 }) { step = 3 }
+        3 -> RecoveryKeyStep(model, 3) { step = 4 }
         else -> ReadyStep(model)
     }
 }
@@ -93,9 +119,9 @@ private fun MethodStep(onBack: () -> Unit, chosen: (UnlockMethod) -> Unit) {
     val context = LocalContext.current
     var secure by remember { mutableStateOf(deviceSecure(context)) }
     LaunchedEffect(Unit) { secure = deviceSecure(context) }
-    Screen("Step 1 of 3", onBack, bottom = {
+    Screen(step = 1, onBack = onBack, bottom = {
         if (secure) {
-            AstraButton("Continue", { chosen(UnlockMethod.BIOMETRY) })
+            AstraButton("Continue", { chosen(UnlockMethod.BIOMETRY) }, forward = true)
             if (KeystoreDeviceKeys.screenLockOnlySupported) {
                 AstraButton("Use my screen lock only", { chosen(UnlockMethod.SCREEN_LOCK) }, kind = ButtonKind.SECONDARY)
             }
@@ -104,25 +130,38 @@ private fun MethodStep(onBack: () -> Unit, chosen: (UnlockMethod) -> Unit) {
             AstraButton("I've set one", { secure = deviceSecure(context) }, kind = ButtonKind.SECONDARY)
         }
     }) {
-        Heading("Unlock with your fingerprint or face", Type.display)
-        Body("Astra locks itself when you leave it. Your fingerprint or face opens it again, and your screen lock is the fallback.")
+        Spacer(Modifier.weight(1f))
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { StarSlot(56.dp) }
+        Text("Unlock with your fingerprint or face", style = Type.display, color = Palette.text, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+        Text("Astra locks itself when you leave it. Your fingerprint or face opens it again, and your screen lock is the fallback.",
+            style = Type.body, color = Palette.textSecondary, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
         if (!secure) {
             Banner("This phone has no screen lock", "Astra keeps its key behind your screen lock. Set a PIN, pattern or password first.", warning = true)
         }
+        Spacer(Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun PasswordStep(model: AppModel, method: UnlockMethod, onBack: () -> Unit, done: () -> Unit) {
+private fun PasswordStep(
+    model: AppModel,
+    method: UnlockMethod,
+    passwordInput: MutableState<String>,
+    confirmation: MutableState<String>,
+    onBack: () -> Unit,
+    done: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
-    var password by remember { mutableStateOf("") }
-    var again by remember { mutableStateOf("") }
+    var password by passwordInput
+    var again by confirmation
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     val strength = if (password.isEmpty()) null else passwordStrength(password.toByteArray())
     val mismatch = again.isNotEmpty() && again != password
+    val valid = strength != null && strength != PasswordStrength.WEAK && again == password
 
     fun create(withPassword: String?) {
+        if (busy) return
         busy = true
         failure = null
         scope.launch {
@@ -152,12 +191,15 @@ private fun PasswordStep(model: AppModel, method: UnlockMethod, onBack: () -> Un
         }
     }
 
-    Screen("Step 2 of 3", if (busy) ({}) else onBack, bottom = {
+    BackHandler { if (!busy) onBack() }
+    val lift = (4 - (strength?.let(PasswordText::bars) ?: 0)) * 3f
+    Screen(step = 2, lift = lift, onBack = if (busy) null else onBack, bottom = {
         AstraButton(
             "Set master password",
             { create(password) },
             busy = busy,
-            enabled = strength != null && strength != PasswordStrength.WEAK && again == password,
+            forward = true,
+            enabled = valid,
         )
         AstraButton("Skip", { create(null) }, kind = ButtonKind.TEXT, enabled = !busy)
     }) {
@@ -169,9 +211,15 @@ private fun PasswordStep(model: AppModel, method: UnlockMethod, onBack: () -> Un
             { password = it },
             secure = true,
             error = if (strength == PasswordStrength.WEAK) PasswordText.TOO_WEAK else null,
+            imeAction = ImeAction.Next,
         )
         strength?.let { StrengthMeter(PasswordText.bars(it), PasswordText.strength(it)) }
-        TextInput("Type it again", again, { again = it }, secure = true, error = if (mismatch) PasswordText.MISMATCH else null)
+        TextInput(
+            "Type it again", again, { again = it }, secure = true,
+            error = if (mismatch) PasswordText.MISMATCH else null,
+            imeAction = ImeAction.Done,
+            keyboardActions = KeyboardActions(onDone = { if (valid) create(password) }),
+        )
         Banner("Nobody can reset it", "Not Astra, not Scala Studios. It doesn't bring back a lost vault either.")
         failure?.let { InlineError(it) }
     }
@@ -180,7 +228,7 @@ private fun PasswordStep(model: AppModel, method: UnlockMethod, onBack: () -> Un
 @Composable
 fun RecoveryKeyStep(
     model: AppModel,
-    step: String?,
+    step: Int?,
     replacementKey: String? = null,
     cancel: (() -> Unit)? = null,
     done: () -> Unit,
@@ -216,24 +264,27 @@ fun RecoveryKeyStep(
 
     if (cancel != null) BackHandler { if (!busy) cancel() }
 
-    Screen(bottom = {
-        AstraButton("Continue", { finish(true) }, busy = busy,
+    Screen(step = step, bottom = {
+        AstraButton("Continue", { finish(true) }, busy = busy, forward = step != null,
             enabled = saved && (replacementKey == null || !model.methods.password || password.isNotEmpty()))
         if (cancel != null) AstraButton("Cancel", cancel, kind = ButtonKind.TEXT, enabled = !busy)
         if (!replacement && replacementKey == null) AstraButton("Skip", { confirmSkip = true }, kind = ButtonKind.TEXT)
     }) {
-        step?.let { Text(it, style = Type.labelSmall, color = Palette.textSecondary) }
         Heading("Save your Recovery Key", Type.display)
         Body(if (replacement) "Save this key to recover your vault. It replaces your previous Recovery Key." else Messages.RECOVERY_KEY_STEP)
         if (key != null) {
-            FlowRow(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Space.s3),
-                verticalArrangement = Arrangement.spacedBy(Space.s2),
-            ) {
-                RecoveryKeyText.groups(key).forEach { Text(it, style = Type.codeList, color = Palette.text) }
+            val shape = RoundedCornerShape(Radius.md)
+            Column(Modifier.fillMaxWidth().background(Palette.surface, shape).border(1.dp, Palette.borderStrong, shape)) {
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(Space.s4),
+                    horizontalArrangement = Arrangement.spacedBy(Space.s4),
+                    verticalArrangement = Arrangement.spacedBy(Space.s2),
+                ) {
+                    RecoveryKeyText.groups(key).forEach { Text(it, style = Type.codeKey, color = Palette.text) }
+                }
+                HorizontalDivider(color = Palette.borderStrong)
+                AstraButton("Copy", { model.copy(key) }, kind = ButtonKind.TEXT, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
-            AstraButton("Copy", { model.copy(key) }, kind = ButtonKind.SECONDARY)
         }
         if (!replacement) {
             Banner("It doesn't replace a lost phone", "This vault lives only on this phone. The key has nothing else to open.")
@@ -273,14 +324,16 @@ fun RecoveryKeyStep(
 
 @Composable
 private fun ReadyStep(model: AppModel) {
-    Screen(bottom = { AstraButton("Add your first account", { model.enterVault() }) }) {
-        Spacer(Modifier.height(Space.s8))
+    Screen(bottom = { AstraButton("Add your first account", { model.enterVault() }, forward = true) }) {
+        Spacer(Modifier.weight(1f))
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { StarSlot(64.dp) }
         Heading("Your vault is ready", Type.title2)
         Body("It lives only on this phone. No account was created.")
         Column(verticalArrangement = Arrangement.spacedBy(Space.s2)) {
             Text("Protection on this phone", style = Type.label, color = Palette.text)
             Body(model.protectionLabel)
         }
+        Spacer(Modifier.weight(1f))
     }
 }
 
@@ -316,7 +369,7 @@ fun UnlockScreen(model: AppModel) {
     val typed = if (useRecovery || !methods.password) recoveryKey.isNotBlank() else password.isNotEmpty()
     Screen(bottom = {
         when (phase) {
-            Phase.LOCKED -> if (methods.deviceKey) AstraButton("Unlock", { scope.launch { model.unlockWithDevice() } })
+            Phase.LOCKED -> if (methods.deviceKey) AstraButton("Unlock", { scope.launch { model.unlockWithDevice() } }, forward = true)
             Phase.UNLOCK_FAILED -> AstraButton("Try again", { model.retryUnlock() })
             else -> {}
         }
@@ -331,7 +384,7 @@ fun UnlockScreen(model: AppModel) {
         }
     }) {
         Spacer(Modifier.height(Space.s8))
-        Mark(40.dp)
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { StarSlot(88.dp) }
         when (phase) {
             Phase.KEY_MISSING -> {
                 Heading("This phone's key is missing", Type.display)

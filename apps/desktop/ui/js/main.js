@@ -1,4 +1,5 @@
-import { h, icon, kbd, mark, replace } from "./dom.js";
+import { h, icon, kbd, mark, replace, svg } from "./dom.js";
+import { present, progress, settle } from "./stage.js";
 import { applyTheme, invoke, listen, watchActivity } from "./ipc.js";
 import { Board, COPIED, codeNode, countdownNode, key, monogram, place, ref, rowNode, subtitle, title } from "./rows.js";
 import { passwordField, recoveryKeyField, strengthMeter, unlockErrors } from "./forms.js";
@@ -61,7 +62,9 @@ function announce(text) {
 }
 
 function column(...children) {
-  return h("div", { class: "stage" }, h("div", { class: "col" }, ...children));
+  const content = h("div", { class: "col" }, ...children);
+  content.prepend(h("span", { class: "dock" }));
+  return h("div", { class: "stage" }, content);
 }
 
 function show(...children) {
@@ -70,7 +73,7 @@ function show(...children) {
   main = null;
   closeMenu(false);
   closeDialog(false);
-  replace(root, h("div", { class: "wbody" }, ...children));
+  present(root, h("div", { class: "wbody" }, ...children));
 }
 
 function errorLine(id, text) {
@@ -211,7 +214,7 @@ async function route() {
   state.protection = status.protection;
   if (status.passwordReentry) {
     if (state.screen === "reentry" && dialog) return;
-    show(column(mark(48), h("h1", { class: "t1", text: "Set a master password" })));
+    show(column(h("h1", { class: "t1", text: "Set a master password" })));
     state.screen = "reentry";
     return openSetPassword(document.activeElement, true);
   }
@@ -246,7 +249,6 @@ function unsupportedVaultScreen() {
     }),
   }, "Erase vault and start over");
   show(column(
-    mark(48),
     h("h1", { class: "t1", text: "This vault uses an unsupported format" }),
     h("p", { text: "This vault was created with a different version of Astra and can't be opened by this build. Your vault file hasn't been changed." }),
     h("p", { class: "sub", text: "If this vault holds accounts you need, install the version of Astra that created it first. If it only has test accounts, you can erase it and start fresh." }),
@@ -270,18 +272,18 @@ function locked() {
   route();
 }
 
-function welcome() {
-  const create = h("button", { class: "btn pri d", type: "button", onclick: () => passwordStep() }, "Create your vault");
-  show(
-    column(
-      mark(48),
-      h("h1", { class: "display" }, "Your identity.", h("br"), "Without boundaries."),
-      h("p", { text: "Sign-in codes in an encrypted vault. Create a vault on this computer, or pair with a device that already uses Astra." }),
-      create,
-      button("Pair with another device", () => startPairing()),
-    ),
+function welcome(resume = null) {
+  const create = h("button", { class: "btn pri d", type: "button", onclick: resume ?? (() => passwordStep()) }, "Create your vault");
+  const stage = column(
+    h("h1", { class: "display", text: "Astra" }),
+    h("p", { class: "tagline", text: "Your identity. Without boundaries." }),
+    create,
+    button("Pair with another device", () => startPairing(), "txt"),
+    h("p", { class: "promise", text: "Sign-in codes in an encrypted vault. Create a vault on this computer, or pair with a device that already uses Astra." }),
   );
-  create.focus();
+  stage.classList.add("welcome");
+  show(stage);
+  create.focus({ focusVisible: false });
 }
 
 function passwordStep(receive = null) {
@@ -295,10 +297,28 @@ function passwordStep(receive = null) {
   again.input.setAttribute("aria-describedby", "create-mismatch");
   const submit = h("button", { class: "btn pri d", type: "button", disabled: true }, optional ? "Set master password" : receive ? "Save and continue" : "Create vault", kbd("Enter"));
   const skip = optional ? h("button", { class: "btn txt d skip", type: "button" }, "Skip") : null;
+  const back = button("Back", () => {
+    if (working) return;
+    if (receive) return cancelPairing();
+    first.hide();
+    again.hide();
+    welcome(() => {
+      show(stage);
+      check();
+      first.input.focus();
+    });
+  }, "txt");
+  back.classList.add("back");
+  const header = h("div", { class: "nbar" }, back, receive ? null : progress(1), skip);
   let strength = "weak";
   let working = false;
   const check = async () => {
-    strength = first.input.value ? await invoke("password_strength", { password: first.input.value }) : "weak";
+    const value = first.input.value;
+    submit.disabled = true;
+    const result = value ? await invoke("password_strength", { password: value }) : "weak";
+    if (value !== first.input.value || !first.input.isConnected) return;
+    strength = result;
+    settle(value ? strength : null);
     meter.paint(first.input.value ? strength : null);
     const isWeak = first.input.value.length > 0 && strength === "weak";
     weak.hidden = !isWeak;
@@ -321,6 +341,7 @@ function passwordStep(receive = null) {
     }
     working = true;
     submit.disabled = true;
+    back.disabled = true;
     if (skip) skip.disabled = true;
     const done = busy(button);
     try {
@@ -332,6 +353,7 @@ function passwordStep(receive = null) {
     } catch (error) {
       done();
       working = false;
+      back.disabled = false;
       if (skip) skip.disabled = false;
       if (error === "exists" || error === "locked") return route();
       weak.hidden = error !== "weakPassword";
@@ -342,33 +364,25 @@ function passwordStep(receive = null) {
   submit.addEventListener("click", () => create(first.input.value, submit));
   skip?.addEventListener("click", () => create(null, skip));
   const onEnter = (event) => {
-    if (event.key === "Enter" && !submit.disabled) create(first.input.value, submit);
+    if (event.key !== "Enter" || event.isComposing) return;
+    if (!submit.disabled) create(first.input.value, submit);
+    else if (event.target === first.input && !working) again.input.focus();
   };
   first.input.addEventListener("keydown", onEnter);
   again.input.addEventListener("keydown", onEnter);
-  if (optional) {
-    show(
-      column(
-        h("div", { class: "nbar" }, receive ? button("Back", () => cancelPairing()) : h("span", { class: "cap", text: "Step 1 of 2" }), skip),
-        h("h1", { class: "t1", text: "Add a master password?" }),
-        h("p", { text: "It's optional. With one, Astra asks for it every time you unlock on this computer. Without one, anyone signed in to this computer account can open Astra." }),
-        first.label, first.field, meter.node, weak, again.label, again.field, mismatch,
-        h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Nobody can reset it" }), "Not Astra, not Scala Studios. It doesn't bring back a lost vault either.")),
-        submit,
-      ),
-    );
-  } else {
-    show(
-      column(
-        receive ? button("Back", () => cancelPairing()) : h("span", { class: "cap", text: "Step 1 of 2" }),
-        h("h1", { class: "t1", text: "Set a master password" }),
-        h("p", { text: "This computer has no keyring Astra can use, so the vault is locked with a master password. You'll type it each time Astra opens." }),
-        first.label, first.field, meter.node, weak, again.label, again.field, mismatch,
-        submit,
-        h("span", { class: "cap", text: "Protection on this computer: Password only" }),
-      ),
-    );
-  }
+  const stage = column(
+    header,
+    h("h1", { class: "t1", text: optional ? "Add a master password?" : "Set a master password" }),
+    h("p", { text: optional
+      ? "It's optional. With one, Astra asks for it every time you unlock on this computer. Without one, anyone signed in to this computer account can open Astra."
+      : "This computer has no keyring Astra can use, so the vault is locked with a master password. You'll type it each time Astra opens." }),
+    first.label, first.field, meter.node, weak, again.label, again.field, mismatch,
+    optional ? h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Nobody can reset it" }), "Not Astra, not Scala Studios. It doesn't bring back a lost vault either.")) : null,
+    submit,
+    optional ? null : h("span", { class: "cap", text: "Protection on this computer: Password only" }),
+  );
+  stage.classList.add("password");
+  show(stage);
   first.input.focus();
 }
 
@@ -456,12 +470,10 @@ async function recoveryStep() {
   );
   show(
     column(
-      onboarding ? h("div", { class: "nbar" }, h("span", { class: "cap", text: "Step 2 of 2" }), skip) : null,
+      onboarding ? h("div", { class: "nbar" }, progress(2), skip) : null,
       h("h1", { class: "t1", text: revoked ? "Save your new Recovery Key" : "Save your Recovery Key" }),
       h("p", { text: revoked ? "Revoking a device replaced your Recovery Key. The previous key no longer opens this vault. Astra shows the new key each time you unlock, until you confirm you've saved it. Then Astra deletes its copy and can't show the key again." : replacement ? "Save this key to recover your vault. It replaces your previous Recovery Key." : "It opens this vault if this computer loses its key. Astra keeps a copy in this vault and shows it each time you unlock, until you confirm you've saved it or skip. Then Astra deletes its copy and can't show the key again." }),
-      keyNode,
-      copy,
-      copied,
+      h("div", { class: "paper" }, keyNode, h("div", { class: "stub" }, copy, copied)),
       onboarding ? h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "It doesn't replace a lost computer" }), "This vault lives only on this computer. The key has nothing else to open.")) : null,
       box,
       password?.label, password?.field, error, cancel,
@@ -480,13 +492,12 @@ function ready(kept) {
   const status = state.status;
   const add = h("button", { class: "btn pri d", type: "button" }, "Add your first account", kbd("Enter"));
   add.addEventListener("click", async () => {
-    await codes();
+    await codes("first");
     openAdd(null);
   });
   const fact = (term, value) => h("div", {}, h("dt", { text: term }), h("dd", { text: value }));
   show(
     column(
-      mark(48),
       h("h1", { class: "t1", text: "Your vault is ready" }),
       h("p", { text: "It lives only on this computer. No account was created." }),
       h(
@@ -552,19 +563,18 @@ function unlockScreen(error = null) {
   submit.addEventListener("click", run);
   field?.input.addEventListener("keydown", (event) => event.key === "Enter" && run());
   if (field) field.input.setAttribute("aria-describedby", "unlock-error");
-  show(
-    column(
-      mark(48),
-      h("h1", { class: "t1", text: "Vault locked" }),
-      notice,
-      notice ? null : h("p", { text: field ? "Enter your master password to see your codes." : "Unlock to see your codes." }),
-      field?.label,
-      field?.field,
-      message,
-      submit,
-      field ? h("button", { class: "btn txt d", type: "button", onclick: (event) => openForgot(event.currentTarget) }, "Forgot your master password?") : null,
-    ),
+  const stage = column(
+    h("h1", { class: "t1", text: "Vault locked" }),
+    notice,
+    notice ? null : h("p", { text: field ? "Enter your master password to see your codes." : "Unlock to see your codes." }),
+    field?.label,
+    field?.field,
+    message,
+    submit,
+    field ? h("button", { class: "btn txt d", type: "button", onclick: (event) => openForgot(event.currentTarget) }, "Forgot your master password?") : null,
   );
+  stage.classList.add("unlock");
+  show(stage);
   state.screen = "unlock";
   if (error) fail(error);
   (field?.input ?? submit).focus();
@@ -602,7 +612,6 @@ function keyMissingScreen() {
   key.input.addEventListener("keydown", (event) => event.key === "Enter" && run());
   show(
     column(
-      mark(48),
       h("h1", { class: "t1", text: "Vault locked" }),
       unlockErrors.keyMissing(),
       key.label,
@@ -642,7 +651,7 @@ function keyringScreen() {
       retry.focus();
     }
   });
-  show(column(mark(48), h("h1", { class: "t1", text: "Vault locked" }), unlockErrors.keyring(), retry));
+  show(column(h("h1", { class: "t1", text: "Vault locked" }), unlockErrors.keyring(), retry));
   state.screen = "unlock";
   retry.focus();
 }
@@ -651,7 +660,7 @@ function unreadableScreen() {
   const retry = h("button", { class: "btn pri d", type: "button", onclick: () => route() }, "Try again", kbd("Enter"));
   const quit = h("button", { class: "btn sec d start", type: "button", onclick: () => invoke("quit") }, "Quit Astra", kbd("Ctrl Q"));
   const notice = h("div", { class: "warnbox", role: "alert" }, icon("i-alert", false), unlockErrors.words("storage"));
-  show(column(mark(48), h("h1", { class: "t1", text: "Vault locked" }), notice, retry, quit));
+  show(column(h("h1", { class: "t1", text: "Vault locked" }), notice, retry, quit));
   retry.focus();
 }
 
@@ -660,7 +669,7 @@ function damagedScreen(error = "damaged") {
   const notice = error === "rollback"
     ? h("div", { class: "warnbox bad", role: "alert" }, icon("i-alert", false), "This vault file doesn’t match Astra’s last saved check. Astra didn’t open it.")
     : unlockErrors.damaged();
-  show(column(mark(48), h("h1", { class: "t1", text: "Vault locked" }), notice, quit));
+  show(column(h("h1", { class: "t1", text: "Vault locked" }), notice, quit));
   quit.focus();
 }
 
@@ -752,15 +761,16 @@ function sidebar() {
   return h(
     "nav",
     { class: "side", "aria-label": "Vaults", "data-pane": "side" },
+    h("div", { class: "brand" }, h("span", { class: "dock" }), h("span", { text: "Astra" })),
     h("span", { id: "nav-actions", hidden: true, text: "Actions available" }),
     navButton("All vaults", "i-all", library.all, { kind: "all" }),
     navButton("Favourites", "i-mark", library.favourites, { kind: "favourites" }),
     h("span", { class: "slabel", text: "Your vaults" }),
     vaults,
     h("span", { class: "sep" }),
+    h("span", { class: "grow" }),
     navButton("Trash", "i-trash", library.trash, { kind: "trash" }),
     h("button", { class: settingsOn ? "nav on" : "nav", type: "button", "aria-current": settingsOn ? "page" : null, onclick: () => openSettings() }, icon("i-tune"), h("span", { class: "l", text: "Settings" })),
-    h("span", { class: "grow" }),
     h("button", { class: "nav", type: "button", onclick: () => invoke("lock") }, icon("i-lock"), h("span", { class: "l", text: "Lock" }), kbd("Ctrl L")),
   );
 }
@@ -870,6 +880,7 @@ async function codes(focus = "search") {
   const lpane = h(
     "section",
     { class: "lpane", "aria-label": "Account list", "data-pane": "list" },
+    h("header", { class: "list-head" }, h("h1", { class: "t1", text: state.filter.kind === "trash" ? "Trash" : "Codes" }), state.filter.kind === "trash" ? null : add),
     syncNotice,
     h("label", { class: "dsearch" }, icon("i-search"), search, kbd("Ctrl K")),
     meta,
@@ -878,10 +889,9 @@ async function codes(focus = "search") {
       : null,
     empty,
     list,
-    state.filter.kind === "trash" ? null : add,
   );
   const bar = hints([]);
-  replace(root, h("div", { class: "wbody" }, sidebar(), lpane, detail), bar);
+  present(root, h("div", { class: "wbody" }, sidebar(), lpane, detail), bar);
   main = { search, meta, empty, list, detail, toast: null, hints: bar };
   paintSyncNotice();
   paintList();
@@ -901,11 +911,6 @@ async function renderList() {
 }
 
 function constellation() {
-  const svg = (tag, attributes) => {
-    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
-    return node;
-  };
   const drawing = svg("svg", { class: "sky", viewBox: "0 0 160 104", width: "160", height: "104", "aria-hidden": "true" });
   drawing.append(
     svg("path", { class: "k1", d: "M22 78L58 60M104 44L138 78", "stroke-dasharray": "2 6" }),
@@ -954,6 +959,7 @@ function paintList() {
     board.track(row, parts);
     return parts.node;
   });
+  main.detail.classList.toggle("vacant", !nodes.length);
   main.list.hidden = !nodes.length;
   main.empty.hidden = Boolean(nodes.length);
   replace(main.list, nodes);
@@ -1054,7 +1060,7 @@ function paintDetail() {
     h(
       "div",
       { class: "dhead" },
-      h("span", { class: "mono", "aria-hidden": "true", text: monogram(row) }),
+      monogram(row),
       h("span", {}, h("h2", { class: "t2", text: title(row) }), subtitle(row) ? h("span", { class: "rsub", text: subtitle(row) }) : null),
     ),
     row.trashed ? null : h("div", { class: "dcode" }, code, countdown),
@@ -1062,8 +1068,8 @@ function paintDetail() {
     h(
       "dl",
       { class: "meta" },
-      h("div", {}, h("dt", { text: "Name" }), h("dd", { text: title(row) })),
-      h("div", {}, h("dt", { text: "Account" }), h("dd", { text: row.account })),
+      row.trashed ? h("div", {}, h("dt", { text: "Name" }), h("dd", { text: title(row) })) : null,
+      row.trashed || row.account !== subtitle(row) ? h("div", {}, h("dt", { text: "Account" }), h("dd", { text: row.account })) : null,
       row.differentKey ? h("div", {}, h("dt", { text: "Marker" }), h("dd", { class: "flag" }, "Same account, different key")) : null,
       row.trashed
         ? [
@@ -1214,7 +1220,8 @@ function defaultPlace() {
 
 function openAdd(opener) {
   if (!main || dialog) return;
-  openDialog(opener, (close) => {
+  const inline = !opener && !state.library.all;
+  const build = (close) => {
     const setup = h("input", { id: "add-setup", type: "text", spellcheck: "false", autocomplete: "off", "aria-describedby": "add-help add-error" });
     const setupField = h("div", { class: "dfield keyf" }, setup);
     const error = h("div", { class: "err", id: "add-error", role: "alert", hidden: true });
@@ -1223,7 +1230,7 @@ function openAdd(opener) {
     const help = h("span", { class: "help", id: "add-help", text: "Paste the key or the link the site shows near its QR code." });
     const where = defaultPlace();
     const saveTo = h("select", { id: "add-place" }, placeOptions(where.vault, where.folder));
-    const submit = h("button", { type: "button" }, kbd("Enter"), "Add account");
+    const submit = h("button", { type: "button", class: inline ? "btn pri d" : null }, inline ? "Add account" : [kbd("Enter"), "Add account"]);
     let valid = false;
     let timer = null;
     const say = (words) => {
@@ -1261,12 +1268,14 @@ function openAdd(opener) {
       timer = setTimeout(inspect, 250);
     });
     const finish = () => {
+      clearTimeout(timer);
       setup.value = "";
       close();
     };
     const send = async (secondAccount = false) => {
       clearTimeout(timer);
       await inspect();
+      if (!setup.isConnected) return;
       if (!valid) return setup.focus();
       if (!account.input.value.trim()) {
         say("Add the account, such as your email address or username on the site.");
@@ -1289,6 +1298,7 @@ function openAdd(opener) {
         if (held(code, say)) return;
         return say(code === "invalidAccount" ? "The service or account has characters Astra can't keep." : "Nothing was added.");
       }
+      if (!setup.isConnected) return;
       const label = [request.issuer, request.account].filter(Boolean).join(" · ");
       if (outcome.outcome === "added") {
         setup.value = "";
@@ -1310,8 +1320,8 @@ function openAdd(opener) {
     submit.addEventListener("click", () => send());
     const node = h(
       "div",
-      { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "add-title" },
-      titleBar("add-title", "Add account", () => finish()),
+      { class: inline ? "first-account" : "pop", role: inline ? "form" : "dialog", "aria-modal": inline ? null : "true", "aria-labelledby": "add-title" },
+      inline ? h("h2", { id: "add-title", class: "t1", text: "Add your first account" }) : titleBar("add-title", "Add account", finish),
       h(
         "div",
         { class: "pbody" },
@@ -1332,8 +1342,16 @@ function openAdd(opener) {
       }
     });
     node.cancel = finish;
-    return { node, focus: setup };
+    return { node, focus: setup, cleanup: () => { clearTimeout(timer); setup.value = ""; } };
+  };
+  if (!inline) return openDialog(opener, build);
+  const { node, focus } = build((restore = true) => {
+    if (!restore) return;
+    paintList();
+    main.search.focus();
   });
+  replace(main.empty, node);
+  focus.focus();
 }
 
 function inTrash(label, existing, finish) {
@@ -2025,13 +2043,13 @@ async function openSettings(pane = state.pane) {
   const panels = { security: ["Security", securityPane], sync: ["Sync", syncPane], app: ["App settings", appPane] };
   const [label, render] = panels[pane];
   const detail = h("section", { class: "dpane", "aria-label": label, "data-pane": "detail" }, render());
-  replace(
+  present(
     root,
     h(
       "div",
       { class: "wbody" },
       sidebar(),
-      h("nav", { class: "lpane cat", "aria-label": "Settings", "data-pane": "list" }, category("security", "i-shield", "Security"), category("sync", "i-sync", "Sync"), category("app", "i-tune", "App settings")),
+      h("nav", { class: "lpane cat", "aria-label": "Settings", "data-pane": "list" }, h("h1", { class: "t1", text: "Settings" }), category("security", "i-shield", "Security"), category("sync", "i-sync", "Sync"), category("app", "i-tune", "App settings")),
       detail,
     ),
     hints([
@@ -2265,7 +2283,6 @@ async function receivePairing(current, password) {
     state.protection = protection;
     const open = button("Open your codes", () => codes(), "pri");
     show(column(
-      mark(48),
       h("h1", { class: "t1", text: "This computer is paired" }),
       h("dl", { class: "meta w" },
         syncFact("Synced vaults", state.sync?.vaults.map((vault) => vault.name).join(", ")),
@@ -3229,6 +3246,16 @@ function onKey(event) {
     return;
   }
   if (dialog) return;
+  const firstAccount = main?.empty.querySelector(".first-account");
+  if (firstAccount && !UNLOCKED_KEYS[name]) {
+    if (event.key === "Escape") firstAccount.cancel();
+    if (name === "Ctrl N" || name === "Ctrl K") event.preventDefault();
+    return;
+  }
+  if (!pairing && event.key === "Escape" && root.querySelector(".password .back")) {
+    root.querySelector(".password .back").click();
+    return;
+  }
   if (pairing && event.key === "Escape") {
     event.preventDefault();
     cancelPairing();
