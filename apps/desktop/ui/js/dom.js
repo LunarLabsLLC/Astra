@@ -48,3 +48,9 @@ export function replace(node, ...children) {
   node.replaceChildren();
   return append(node, children);
 }
+
+export function svg(tag, attributes) {
+  const node = document.createElementNS(SVG, tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  return node;
+}

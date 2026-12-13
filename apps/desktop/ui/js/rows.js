@@ -17,7 +17,11 @@ const SHORT_DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "sho
 
 export const deletedLine = (row) => `${place(row)} · deleted ${SHORT_DAY.format(new Date(row.trashedAt * 1000))}`;
 
-export const monogram = (row) => Array.from(title(row).trim())[0]?.toLocaleUpperCase() ?? "?";
+export function monogram(row) {
+  const name = title(row).trim();
+  const tone = ((name.codePointAt(0) ?? 0) + (name.codePointAt(1) ?? 0) + name.length) % 6;
+  return h("span", { class: `mono tone-${tone}`, "aria-hidden": "true", text: Array.from(name)[0]?.toLocaleUpperCase() ?? "?" });
+}
 
 export const ref = (row) => ({ vault: row.vault, id: row.id });
 
@@ -98,7 +102,7 @@ export function rowNode(row, query, { onSelect, onCopy, onFocus, onMenu }) {
         onMenu?.(row, node);
       },
     },
-    h("span", { class: "mono", "aria-hidden": "true", text: monogram(row) }),
+    monogram(row),
     h(
       "span",
       { class: "rtext", "aria-hidden": "true" },

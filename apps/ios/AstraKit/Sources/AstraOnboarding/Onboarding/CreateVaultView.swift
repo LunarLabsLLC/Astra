@@ -10,73 +10,30 @@ package struct WelcomeView: View {
     package init() {}
 
     package var body: some View {
-        Scaffold {
+        Scaffold(folds: true) {
             EmptyView()
         } content: {
-            VStack(alignment: .leading, spacing: 0) {
-                Spacer(minLength: Space.s3)
-                WelcomeConstellation()
-                    .frame(maxWidth: .infinity)
-                    .padding(.bottom, Space.s6)
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    Text("Your identity.\nWithout boundaries.").textStyle(.display).foregroundStyle(Palette.textPrimary)
-                        .accessibilityAddTraits(.isHeader)
-                    Text("Sign-in codes in one vault that stays on this iPhone. No account needed.")
-                        .textStyle(.body)
-                        .foregroundStyle(Palette.textSecondary)
-                }
-                Spacer(minLength: Space.s3)
+            VStack(spacing: Space.s2) {
+                Spacer(minLength: Space.s12)
+                StarSlot(size: 116).padding(.bottom, Space.s1)
+                Text("Astra").textStyle(.brand).foregroundStyle(Palette.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Your identity. Without boundaries.")
+                    .textStyle(.body).foregroundStyle(Palette.textSecondary)
+                Spacer(minLength: Space.s8)
             }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.top, Space.s12)
         } bottom: {
             Button("Create your vault") { model.beginCreating() }
                 .astraButton(.primary)
+                .forwardAction()
                 .accessibilityIdentifier("create-vault")
-        }
-    }
-}
-
-struct WelcomeConstellation: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var revealed = false
-
-    private var settled: Bool { reduceMotion || revealed }
-
-    var body: some View {
-        ZStack {
-            Path { path in
-                path.move(to: CGPoint(x: 20, y: 10))
-                path.addLine(to: CGPoint(x: 78, y: 92))
-                path.addLine(to: CGPoint(x: 150, y: 46))
-                path.move(to: CGPoint(x: 78, y: 92))
-                path.addLine(to: CGPoint(x: 14, y: 160))
-                path.move(to: CGPoint(x: 194, y: 52))
-                path.addLine(to: CGPoint(x: 262, y: 84))
-                path.addLine(to: CGPoint(x: 226, y: 154))
-            }
-            .trim(from: 0, to: settled ? 1 : 0)
-            .stroke(Palette.borderControl, lineWidth: 1)
-            .opacity(settled ? 1 : 0)
-            .animation(reduceMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: Motion.slow).delay(0.06), value: settled)
-            ForEach([CGPoint(x: 20, y: 10), CGPoint(x: 78, y: 92), CGPoint(x: 14, y: 160), CGPoint(x: 262, y: 84), CGPoint(x: 226, y: 154)], id: \.x) { point in
-                Circle()
-                    .fill(Palette.borderControl)
-                    .frame(width: 7, height: 7)
-                    .scaleEffect(settled ? 1 : 0.6)
-                    .opacity(settled ? 1 : 0)
-                    .position(point)
-                    .animation(reduceMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: Motion.base), value: settled)
-            }
-            Mark(size: 64)
-                .scaleEffect(settled ? 1 : 0.92)
-                .opacity(settled ? 1 : 0)
-                .position(x: 172, y: 44)
-                .animation(reduceMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: Motion.slow).delay(Motion.fast), value: settled)
-        }
-        .frame(width: 280, height: 170)
-        .accessibilityHidden(true)
-        .onAppear {
-            guard !reduceMotion, !revealed else { return }
-            revealed = true
+            Text("Sign-in codes in one vault that stays on this iPhone. No account needed.")
+                .textStyle(.bodySmall)
+                .foregroundStyle(Palette.textSecondary)
+                .multilineTextAlignment(.center)
         }
     }
 }
@@ -91,6 +48,7 @@ package struct CreateVaultView: View {
     @State private var busy = false
     @State private var failure: String?
     @State private var keptKey = true
+    @FocusState private var confirming: Bool
 
     package init() {}
 
@@ -100,14 +58,14 @@ package struct CreateVaultView: View {
             case 1: unlockStep
             case 2: passwordStep
             case 3:
-                RecoveryKeyStep(step: "Step 3 of 3") { saved in
+                RecoveryKeyStep(step: 3) { saved in
                     keptKey = saved
                     step = 4
                 }
             default: ReadyView(keptKey: keptKey)
             }
         }
-        .animation(reduceMotion ? Motion.reduced : .default, value: step)
+        .animation(reduceMotion ? Motion.reduced : .easeOut(duration: 0.24), value: step)
         .onChange(of: model.scrub) {
             password = ""
             again = ""
@@ -116,20 +74,26 @@ package struct CreateVaultView: View {
 
     private var unlockStep: some View {
         Scaffold {
-            StepHeader(step: "Step 1 of 3", back: { model.cancelCreating() })
+            StepHeader(step: 1, back: { model.cancelCreating() })
         } content: {
-            VStack(alignment: .leading, spacing: Space.s4) {
+            VStack(spacing: Space.s4) {
+                Spacer(minLength: Space.s4)
+                StarSlot(size: 56)
                 Text("Unlock with \(model.biometryName)").textStyle(.display).foregroundStyle(Palette.textPrimary)
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity)
                     .accessibilityAddTraits(.isHeader)
                 Text("Astra locks itself when you leave it. \(model.biometryName) opens it again, and your iPhone passcode is the fallback.")
                     .textStyle(.body).foregroundStyle(Palette.textSecondary)
+                Spacer(minLength: Space.s4)
             }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
         } bottom: {
             Button {
                 method = .biometry
                 step = 2
             } label: { Label("Use \(model.biometryName)", systemImage: "faceid") }
-                .astraButton(.primary)
+                .astraButton(.primary).forwardAction()
                 .accessibilityIdentifier("use-biometry")
             Button("Use my passcode only") {
                 method = .passcode
@@ -142,31 +106,39 @@ package struct CreateVaultView: View {
     private var passwordStep: some View {
         let strength: PasswordStrength? = password.isEmpty ? nil : passwordStrength(password: Data(password.utf8))
         let mismatch = !again.isEmpty && again != password
+        let valid = strength != nil && strength != .weak && again == password
         return Scaffold {
-            StepHeader(step: "Step 2 of 3", back: busy || model.vaultCreated ? nil : { step = 1 }, skip: busy ? nil : { Task { await create(password: nil) } })
+            StepHeader(step: 2, back: busy || model.vaultCreated ? nil : { step = 1 }, skip: busy ? nil : { Task { await create(password: nil) } })
+            StarSlot(size: 48, lift: CGFloat(4 - (strength.map(PasswordText.bars) ?? 0)) * 3)
         } content: {
             VStack(alignment: .leading, spacing: Space.s4) {
                 Text("Add a master password?").textStyle(.display).foregroundStyle(Palette.textPrimary)
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity)
                     .accessibilityAddTraits(.isHeader)
                 Text("It's optional. It opens Astra if this iPhone loses its key.")
                     .textStyle(.body).foregroundStyle(Palette.textSecondary)
                 SecureInput(label: "Master password", text: $password, invalid: strength == .weak, newPassword: true)
                     .accessibilityIdentifier("master-password")
+                    .submitLabel(.next)
+                    .onSubmit { confirming = true }
                 StrengthMeter(strength: strength)
                 if strength == .weak { InlineError(text: PasswordText.tooWeak) }
-                SecureInput(label: "Type it again", text: $again, invalid: mismatch, newPassword: true)
+                SecureInput(label: "Type it again", text: $again, invalid: mismatch, newPassword: true, focus: $confirming)
+                    .submitLabel(.done)
+                    .onSubmit { if valid { Task { await create(password: password) } } }
                 if mismatch { InlineError(text: PasswordText.mismatch) }
                 InfoBox(title: "Nobody can reset it", text: "Not Astra, not Scala Studios. It doesn't bring back a lost vault either.")
                 if let failure { InlineError(text: failure) }
             }
         } bottom: {
             Button("Set master password") { Task { await create(password: password) } }
-                .astraButton(.primary, busy: busy)
-                .disabled(strength == nil || strength == .weak || again != password)
+                .astraButton(.primary, busy: busy).forwardAction()
+                .disabled(!valid)
         }
     }
 
     private func create(password: String?) async {
+        guard !busy else { return }
         busy = true
         failure = nil
         defer { busy = false }
@@ -191,7 +163,7 @@ package struct CreateVaultView: View {
 }
 
 package struct RecoveryKeyStep: View {
-    let step: String?
+    let step: Int?
     let done: (Bool) -> Void
     @EnvironmentObject private var model: AppModel
     @State private var saved = false
@@ -205,7 +177,7 @@ package struct RecoveryKeyStep: View {
     private let confirmReplacement: ((Data?) async -> String?)?
     private let cancelReplacement: (() -> Void)?
 
-    init(step: String?, done: @escaping (Bool) -> Void) {
+    init(step: Int?, done: @escaping (Bool) -> Void) {
         self.step = step
         self.done = done
         replacementKey = nil
@@ -226,23 +198,33 @@ package struct RecoveryKeyStep: View {
 
     package var body: some View {
         Scaffold {
-            StepHeader(step: step ?? "", skip: replacement || confirmReplacement != nil ? nil : { confirmSkip = true })
+            StepHeader(step: step, skip: replacement || confirmReplacement != nil ? nil : { confirmSkip = true })
+            if step != nil { StarSlot(size: 48) }
         } content: {
             VStack(alignment: .leading, spacing: Space.s4) {
                 Text("Save your Recovery Key").textStyle(.display).foregroundStyle(Palette.textPrimary)
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity)
                     .accessibilityAddTraits(.isHeader)
                 Text(replacement ? "Save this key to recover your vault. It replaces your previous Recovery Key." : Messages.recoveryKeyStep).textStyle(.body).foregroundStyle(Palette.textSecondary)
-                CaptureHidden {
-                    RecoveryKeyBox(groups: RecoveryKeyText.groups(recoveryKey))
-                }
-                HStack(spacing: Space.s3) {
-                    Button { model.copy(recoveryKey.replacingOccurrences(of: "-", with: " ")) } label: {
-                        Label("Copy", systemImage: "doc.on.doc")
+                VStack(spacing: 0) {
+                    CaptureHidden {
+                        RecoveryKeyBox(groups: RecoveryKeyText.groups(recoveryKey))
                     }
-                    .astraButton(.secondary)
-                    Button { exporting = true } label: { Label("Save as a file", systemImage: "doc") }
-                        .astraButton(.secondary)
+                    Rectangle().stroke(Palette.borderStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                        .frame(height: 1)
+                    HStack(spacing: Space.s2) {
+                        Button { model.copy(recoveryKey.replacingOccurrences(of: "-", with: " ")) } label: {
+                            Label("Copy", systemImage: "doc.on.doc")
+                        }
+                        .astraButton(.text, compact: true)
+                        Spacer()
+                        Button { exporting = true } label: { Label("Save as a file", systemImage: "doc") }
+                            .astraButton(.text, compact: true)
+                    }
+                    .padding(.horizontal, Space.s2)
                 }
+                .background(Palette.surface, in: RoundedRectangle(cornerRadius: Radius.md))
+                .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(Palette.borderStrong, lineWidth: 1))
                 if !replacement {
                     InfoBox(title: "It doesn't replace a lost iPhone", text: "This vault lives only on this iPhone. The key has nothing else to open.")
                 }
@@ -258,7 +240,7 @@ package struct RecoveryKeyStep: View {
             }
         } bottom: {
             Button("Continue") { finish(saved: true) }
-                .astraButton(.primary, busy: busy)
+                .astraButton(.primary, busy: busy).forwardAction()
                 .disabled(!saved || (confirmReplacement != nil && model.methods.password && currentPassword.isEmpty))
                 .accessibilityIdentifier("continue")
             if let cancelReplacement {
@@ -327,8 +309,6 @@ struct RecoveryKeyBox: View {
             }
         }
         .padding(Space.s4)
-        .background(Palette.surface, in: RoundedRectangle(cornerRadius: Radius.md))
-        .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(Palette.borderStrong, lineWidth: 1))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Recovery Key")
         .accessibilityValue(groups.map { $0.map(String.init).joined(separator: " ") }.joined(separator: ", "))
@@ -363,7 +343,7 @@ struct ReadyView: View {
         } content: {
             VStack(spacing: Space.s4) {
                 Spacer(minLength: Space.s8)
-                Mark(size: 48)
+                StarSlot(size: 64)
                 Text("Your vault is ready").textStyle(.title2).foregroundStyle(Palette.textPrimary)
                     .accessibilityAddTraits(.isHeader)
                 Text("It lives only on this iPhone. No account was created.")
@@ -383,7 +363,7 @@ struct ReadyView: View {
             }
         } bottom: {
             Button { model.enterVault() } label: { Text("Add your first account") }
-                .astraButton(.primary)
+                .astraButton(.primary).forwardAction()
                 .accessibilityIdentifier("first-account")
         }
     }

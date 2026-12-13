@@ -74,6 +74,7 @@ struct AstraButtonStyle: ButtonStyle {
     var busy = false
     var compact = false
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.forwardAction) private var advance
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
@@ -82,12 +83,25 @@ struct AstraButtonStyle: ButtonStyle {
                 ProgressView().tint(foreground).controlSize(.small)
             }
             configuration.label
+            if advance && kind == .primary {
+                Spacer(minLength: Space.s2)
+                Image(systemName: "arrow.right").frame(width: 28).accessibilityHidden(true)
+            }
         }
         .textStyle(compact ? .label : .headline)
         .foregroundStyle(foreground)
         .frame(maxWidth: kind == .text || kind == .textDanger || compact ? nil : .infinity, minHeight: compact ? Size.touch : Size.control)
         .padding(.horizontal, kind == .text || kind == .textDanger ? Space.s2 : Space.s4)
-        .background(background(pressed: configuration.isPressed), in: RoundedRectangle(cornerRadius: Radius.md))
+        .background {
+            ZStack(alignment: .trailing) {
+                background(pressed: configuration.isPressed)
+                if advance && kind == .primary {
+                    PointCut().fill(Palette.canvas).frame(width: 64)
+                    PointCut().fill(enabled ? Palette.accentPressed : Palette.borderStrong).frame(width: 62)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: Radius.md))
+        }
         .overlay {
             if kind == .secondary {
                 RoundedRectangle(cornerRadius: Radius.md).strokeBorder(enabled ? Palette.borderControl : Palette.borderSubtle, lineWidth: 1)
@@ -100,7 +114,8 @@ struct AstraButtonStyle: ButtonStyle {
     private var foreground: Color {
         guard enabled else { return Palette.textDisabled }
         switch kind {
-        case .primary, .danger: return Palette.textOnAccent
+        case .primary: return .white
+        case .danger: return Palette.textOnAccent
         case .secondary: return Palette.textPrimary
         case .text: return Palette.accent
         case .textDanger: return Palette.danger
@@ -109,7 +124,7 @@ struct AstraButtonStyle: ButtonStyle {
 
     private func background(pressed: Bool) -> Color {
         switch kind {
-        case .primary: enabled ? (pressed ? Palette.accentPressed : Palette.accent) : Palette.sunken
+        case .primary: enabled ? (pressed ? Palette.accentPressed : Palette.primaryFill) : Palette.sunken
         case .danger: enabled ? Palette.danger : Palette.sunken
         case .secondary: pressed ? Palette.sunken : Palette.surface
         case .text: pressed ? Palette.accentSubtle : .clear
@@ -202,22 +217,24 @@ package struct SecureInput: View {
     var newPassword = false
     var mono = false
     var autofill = true
+    var focus: FocusState<Bool>.Binding?
     @State private var revealed = false
     @FocusState private var focused: Bool
 
-    package init(label: String, text: Binding<String>, invalid: Bool = false, newPassword: Bool = false, mono: Bool = false, autofill: Bool = true) {
+    package init(label: String, text: Binding<String>, invalid: Bool = false, newPassword: Bool = false, mono: Bool = false, autofill: Bool = true, focus: FocusState<Bool>.Binding? = nil) {
         self.label = label
         _text = text
         self.invalid = invalid
         self.newPassword = newPassword
         self.mono = mono
         self.autofill = autofill
+        self.focus = focus
     }
 
     package var body: some View {
         VStack(alignment: .leading, spacing: Space.s1) {
             FieldLabel(text: label)
-            FieldBox(invalid: invalid, focused: focused) {
+            FieldBox(invalid: invalid, focused: focus?.wrappedValue ?? focused) {
                 Image(systemName: "lock").foregroundStyle(Palette.textSecondary).accessibilityHidden(true)
                 Group {
                     if revealed {
@@ -231,7 +248,7 @@ package struct SecureInput: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .textContentType(!autofill || mono ? nil : newPassword ? .newPassword : .password)
-                .focused($focused)
+                .focused(focus ?? $focused)
                 .accessibilityLabel(label)
                 Button {
                     revealed.toggle()
@@ -302,14 +319,23 @@ package struct Monogram: View {
     }
 
     package var body: some View {
+        let pair = Self.tones[title.utf16.prefix(2).reduce(title.utf16.count) { $0 + Int($1) } % Self.tones.count]
         Text(AccountText.monogram(title))
             .textStyle(size > Size.monogram ? .monogram : .monogramSmall)
-            .foregroundStyle(Palette.textSecondary)
+            .foregroundStyle(pair.0)
             .frame(width: size, height: size)
-            .background(Palette.surface, in: Circle())
-            .overlay(Circle().strokeBorder(Palette.borderSubtle, lineWidth: 1))
+            .background(pair.1, in: RoundedRectangle(cornerRadius: Radius.md))
             .accessibilityHidden(true)
     }
+
+    private static let tones: [(Color, Color)] = [
+        (Palette.accent, Palette.accentSubtle),
+        (Color(light: 0x177366, dark: 0x7CE0CE), Color(light: 0xDCF5EF, dark: 0x153B39)),
+        (Color(light: 0x9B3E17, dark: 0xFFBF91), Color(light: 0xFDEAD9, dark: 0x46281C)),
+        (Color(light: 0x7141B1, dark: 0xCBAFFF), Color(light: 0xEFE7FF, dark: 0x34264B)),
+        (Color(light: 0xB42C57, dark: 0xFFA8C8), Color(light: 0xFDE1ED, dark: 0x4A2437)),
+        (Color(light: 0xF8FAFF, dark: 0x1C2943), Color(light: 0x293041, dark: 0xDFE5F0))
+    ]
 }
 
 package struct InfoBox: View {
@@ -387,11 +413,11 @@ package struct SectionLabel: View {
 }
 
 package struct StepHeader: View {
-    let step: String
+    let step: Int?
     var back: (() -> Void)?
     var skip: (() -> Void)?
 
-    package init(step: String, back: (() -> Void)? = nil, skip: (() -> Void)? = nil) {
+    package init(step: Int?, back: (() -> Void)? = nil, skip: (() -> Void)? = nil) {
         self.step = step
         self.back = back
         self.skip = skip
@@ -406,13 +432,24 @@ package struct StepHeader: View {
                 .foregroundStyle(Palette.textPrimary)
                 .accessibilityLabel("Back")
             }
-            Text(step).textStyle(.caption).foregroundStyle(Palette.textSecondary)
             Spacer()
             if let skip {
                 Button("Skip", action: skip).astraButton(.text, compact: true)
             }
         }
         .frame(minHeight: Size.touch)
+        .overlay {
+            if let step {
+                HStack(spacing: Space.s2) {
+                    ForEach(1...3, id: \.self) { index in
+                        Capsule().fill(step == index ? Palette.accent : Palette.borderControl)
+                            .frame(width: step == index ? 24 : 8, height: 8)
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Step \(step) of 3")
+            }
+        }
     }
 }
 
@@ -484,8 +521,8 @@ package struct Card<Content: View>: View {
 
     package var body: some View {
         VStack(spacing: 0) { content }
-            .background(Palette.surface, in: RoundedRectangle(cornerRadius: Radius.md))
-            .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(Palette.borderSubtle, lineWidth: 1))
+            .overlay(alignment: .top) { RowDivider(inset: 0) }
+            .overlay(alignment: .bottom) { RowDivider(inset: 0) }
     }
 }
 
@@ -617,11 +654,13 @@ private struct SecureCanvas<Content: View>: UIViewRepresentable {
 }
 
 package struct Scaffold<Header: View, Content: View, Bottom: View>: View {
+    let folds: Bool
     @ViewBuilder let header: Header
     @ViewBuilder let content: Content
     @ViewBuilder let bottom: Bottom
 
-    package init(@ViewBuilder header: () -> Header, @ViewBuilder content: () -> Content, @ViewBuilder bottom: () -> Bottom) {
+    package init(folds: Bool = false, @ViewBuilder header: () -> Header, @ViewBuilder content: () -> Content, @ViewBuilder bottom: () -> Bottom) {
+        self.folds = folds
         self.header = header()
         self.content = content()
         self.bottom = bottom()
@@ -645,6 +684,7 @@ package struct Scaffold<Header: View, Content: View, Bottom: View>: View {
                 .background(Palette.canvas)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { if folds { Folds() } }
         .background(Palette.canvas.ignoresSafeArea())
     }
 }

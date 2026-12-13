@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 package enum TypeStyle {
-    case display, title1, title2, monogram, monogramSmall, numeral
+    case brand, display, title1, title2, monogram, monogramSmall, numeral
     case headline, body, bodySmall, label, control, labelSmall, caption, captionRegular
     case codeHero, codeList, codeCompact, codeKey
 
@@ -11,9 +11,10 @@ package enum TypeStyle {
 
     private var spec: (family: Family, weight: CGFloat, size: CGFloat, line: CGFloat, tracking: CGFloat) {
         switch self {
-        case .display: (.heading, 600, 28, 36, -0.02)
-        case .title1: (.heading, 600, 24, 32, -0.015)
-        case .title2: (.heading, 600, 20, 28, -0.01)
+        case .brand: (.heading, 800, 56, 60, -0.04)
+        case .display: (.heading, 700, 32, 36, -0.03)
+        case .title1: (.heading, 700, 28, 32, -0.03)
+        case .title2: (.heading, 700, 22, 28, -0.02)
         case .monogram: (.heading, 600, 16, 24, 0)
         case .monogramSmall: (.heading, 600, 14, 20, 0)
         case .numeral: (.heading, 600, 28, 32, 0)
@@ -34,7 +35,7 @@ package enum TypeStyle {
 
     private var textStyle: UIFont.TextStyle {
         switch self {
-        case .display, .numeral, .codeHero: .largeTitle
+        case .brand, .display, .numeral, .codeHero: .largeTitle
         case .title1: .title1
         case .title2: .title2
         case .headline, .monogram: .headline

@@ -23,25 +23,26 @@ extension UIColor {
 }
 
 public enum Palette {
-    package static let canvas = Color(light: 0xF3F5FA, dark: 0x0A1128)
-    package static let surface = Color(light: 0xFFFFFF, dark: 0x101936)
-    package static let raised = Color(light: 0xFFFFFF, dark: 0x172244)
-    package static let sunken = Color(light: 0xE8ECF5, dark: 0x070C1E)
-    package static let selected = Color(light: 0x08695F, dark: 0x7CE0CE, lightAlpha: 0x1F / 255, darkAlpha: 0x29 / 255)
+    package static let canvas = Color(light: 0xFFFFFF, dark: 0x1C2943)
+    package static let surface = Color(light: 0xFFFFFF, dark: 0x243451)
+    package static let raised = Color(light: 0xFFFFFF, dark: 0x2C4061)
+    package static let sunken = Color(light: 0xF1F4F9, dark: 0x17233B)
+    package static let selected = Color(light: 0x2055CE, dark: 0xA3C7FF, lightAlpha: 0x1F / 255, darkAlpha: 0x29 / 255)
 
-    package static let textPrimary = Color(light: 0x0A1128, dark: 0xEEF1F8)
-    package static let textSecondary = Color(light: 0x3F4868, dark: 0xB7C0DC)
-    package static let textTertiary = Color(light: 0x556080, dark: 0x9AA6CB)
-    package static let textDisabled = Color(light: 0xA0A9C4, dark: 0x56628C)
-    static let textOnAccent = Color(light: 0xFFFFFF, dark: 0x0A1128)
+    package static let textPrimary = Color(light: 0x10131C, dark: 0xF7F8FC)
+    package static let textSecondary = Color(light: 0x454C5E, dark: 0xCCD9EE)
+    package static let textTertiary = Color(light: 0x60697B, dark: 0xB3C4E0)
+    package static let textDisabled = Color(light: 0x616B7E, dark: 0xA1B4D0)
+    static let textOnAccent = Color(light: 0xFFFFFF, dark: 0x10131C)
 
-    package static let borderSubtle = Color(light: 0xDDE2EE, dark: 0x1E2A50)
-    package static let borderStrong = Color(light: 0xC3CADD, dark: 0x33416F)
-    package static let borderControl = Color(light: 0x747E9E, dark: 0x6C7AAB)
+    package static let borderSubtle = Color(light: 0xE5E8F0, dark: 0x354866)
+    package static let borderStrong = Color(light: 0xCED4E1, dark: 0x4A6185)
+    package static let borderControl = Color(light: 0x818A9C, dark: 0x90A5C9)
 
-    public static let accent = Color(light: 0x08695F, dark: 0x7CE0CE)
-    static let accentPressed = Color(light: 0x054840, dark: 0x63CDB9)
-    static let accentSubtle = Color(light: 0x08695F, dark: 0x7CE0CE, lightAlpha: 0x14 / 255, darkAlpha: 0x1F / 255)
+    public static let accent = Color(light: 0x2055CE, dark: 0xA3C7FF)
+    static let primaryFill = Color(light: 0x2055CE, dark: 0x396CE6)
+    static let accentPressed = Color(light: 0x123EA3, dark: 0x234FC0)
+    static let accentSubtle = Color(light: 0x2055CE, dark: 0xA3C7FF, lightAlpha: 0x14 / 255, darkAlpha: 0x1F / 255)
 
     package static let success = Color(light: 0x256F2B, dark: 0x8BDB8F)
     package static let warning = Color(light: 0x8A5300, dark: 0xF0BC6E)
@@ -49,9 +50,9 @@ public enum Palette {
     package static let danger = Color(light: 0xB5223A, dark: 0xFF8F8F)
     static let dangerSubtle = Color(light: 0xB5223A, dark: 0xFF8F8F, lightAlpha: 0x14 / 255, darkAlpha: 0x1F / 255)
 
-    static let countdownTrack = Color(light: 0xC3CADD, dark: 0x33416F)
+    static let countdownTrack = Color(light: 0xCED4E1, dark: 0x4A6185)
 
-    package static let night = Color(light: 0x0A1128, dark: 0x0A1128)
+    package static let night = Color(light: 0x1C2943, dark: 0x1C2943)
     package static let starlight = Color(light: 0xEEF1F8, dark: 0xEEF1F8)
     static let markBody = Color(light: 0x0A1128, dark: 0xEEF1F8)
     static let markPoint = Color(light: 0x08695F, dark: 0x7CE0CE)
