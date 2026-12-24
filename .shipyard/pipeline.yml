@@ -10,6 +10,10 @@ on:
     - cron: "17 3 * * *"
       branch: main
 
+concurrency:
+  group: "{event}:{ref}"
+  cancel-in-progress: true
+
 jobs:
   conventional-commits:
     events:
