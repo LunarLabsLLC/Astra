@@ -1,4 +1,4 @@
-use astra_crypto::{SealingKey, SigningKey};
+use astra_crypto::{SealingKey, SigningKey, Suite};
 use serde_bytes::ByteBuf;
 
 use super::rotation::{Stage, open_rotation_blob};
@@ -12,6 +12,10 @@ fn password() -> Protection<'static> {
 }
 
 fn pair(store: &mut VaultStore) -> (DeviceId, SigningKey, SymmetricKey) {
+    pair_with(store, Suite::SEALING)
+}
+
+fn pair_with(store: &mut VaultStore, suite: Suite) -> (DeviceId, SigningKey, SymmetricKey) {
     let device = DeviceId(crate::envelope::random_id().unwrap());
     let key = SigningKey::generate().unwrap();
     let seed = SymmetricKey::generate().unwrap();
@@ -22,7 +26,11 @@ fn pair(store: &mut VaultStore) -> (DeviceId, SigningKey, SymmetricKey) {
             EntryKind::AddDevice {
                 device,
                 key: key.verifying_key(),
-                encryption: public_of(&seed),
+                encryption: Some(
+                    SealingKey::from_seed_for_suite(suite, &seed)
+                        .unwrap()
+                        .public_key(),
+                ),
                 via: Via::Pairing,
             },
             Signer::Device(store.device),
@@ -254,11 +262,15 @@ fn a_fallback_device_that_wrote_is_revoked_at_the_next_rotation() {
 }
 
 #[test]
-fn a_rotation_seals_the_new_user_key_to_every_other_active_device() {
+fn a_rotation_seals_the_new_user_key_to_every_other_active_device_in_its_own_suite() {
     let fixture = fixture();
     let mut store = VaultStore::create(&fixture.path, password()).unwrap();
     let recovery_key = confirmed_recovery_key(&mut store);
-    let (other, _, seed) = pair(&mut store);
+    let others = [Suite::One, Suite::Two].map(|suite| {
+        let (device, _, seed) = pair_with(&mut store, suite);
+        (device, (suite, seed))
+    });
+    let others = BTreeMap::from(others);
     store
         .rotate_keys(Rotation {
             recovery: RotationRecovery::Entered(&recovery_key),
@@ -284,30 +296,79 @@ fn a_rotation_seals_the_new_user_key_to_every_other_active_device() {
         .unwrap();
     let (user_key, uek, ask, sealed) = epoch;
     assert_eq!(user_key, store.user_key.user_key_id());
-    assert_eq!(Ok((uek, ask)), store.keyring.public_keys());
-    assert_eq!(sealed.keys().copied().collect::<Vec<_>>(), [other]);
+    assert_eq!(Ok((uek, ask)), store.keyring.public_keys(Suite::SEALING));
+    assert!(sealed.keys().eq(others.keys()));
     let slot = db::slot(&store.connection, ROTATION_BLOBS_SLOT)
         .unwrap()
         .unwrap();
     let blobs: Vec<ByteBuf> = crate::cbor::decode_canonical(&slot, 4096).unwrap();
-    assert_eq!(blobs.len(), 1);
-    assert_eq!(Some(&sha256(&blobs[0])), sealed.get(&other));
-    let recipient = SealingKey::from_seed(&seed).unwrap();
-    let opened = open_rotation_blob(
-        &recipient,
-        &blobs[0],
-        &super::rotation::ExpectedRotationBlob {
+    assert_eq!(blobs.len(), others.len());
+    for (device, (suite, seed)) in &others {
+        let blob_hash = sealed[device];
+        let blob = blobs.iter().find(|blob| sha256(blob) == blob_hash).unwrap();
+        let expected = super::rotation::ExpectedRotationBlob {
             account: store.registry.account(),
             epoch: store.epoch(),
-            device: other,
-            blob_hash: sha256(&blobs[0]),
+            device: *device,
+            blob_hash,
             user_key_id: store.user_key.user_key_id(),
-        },
-    )
-    .unwrap();
-    assert_eq!(opened.user_key_id(), store.user_key.user_key_id());
+        };
+        let open = |suite| {
+            let recipient = SealingKey::from_seed_for_suite(suite, seed).unwrap();
+            open_rotation_blob(&recipient, blob, &expected).map(|key| key.user_key_id())
+        };
+        for other in [Suite::One, Suite::Two] {
+            assert_eq!(open(other).is_ok(), other == *suite);
+        }
+        assert_eq!(open(*suite), Ok(store.user_key.user_key_id()));
+    }
     drop(store);
     assert!(VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).is_ok());
+}
+
+#[test]
+fn a_recovery_key_works_in_either_sealing_suite() {
+    for suite in [Suite::One, Suite::Two] {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let recovery_key = RecoveryKey::generate().unwrap();
+        let mut registry = store.registry.clone();
+        let (changes, _, public) = store
+            .recovery_changes(
+                &mut registry,
+                &store.keyring,
+                &recovery_key,
+                true,
+                false,
+                suite,
+            )
+            .unwrap();
+        assert_eq!(public.suite(), suite);
+        store.apply(changes).unwrap();
+        drop(store);
+
+        VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+        let mut store = VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
+        assert!(store.recovery_key_displayed());
+        assert_eq!(store.recovery_public(), Some(public));
+        let backup = store
+            .create_backup(crate::BackupProtection::RecoveryKey, None)
+            .unwrap();
+        let backup = crate::BackupFile::from_bytes(&backup).unwrap();
+        backup
+            .open(crate::BackupUnlock::RecoveryKey(&recovery_key))
+            .unwrap();
+        store
+            .rotate_keys(Rotation {
+                recovery: RotationRecovery::Entered(&recovery_key),
+                device_key: None,
+                password: Some(RotationPassword::Current(PASSWORD)),
+            })
+            .unwrap();
+        drop(store);
+        VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
+        VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+    }
 }
 
 #[test]
@@ -322,8 +383,14 @@ fn a_keyring_entry_that_changes_the_account_keys_is_refused_and_the_store_still_
             password: Some(RotationPassword::Current(PASSWORD)),
         })
         .unwrap();
-    let swapped =
-        Keyring::generate(store.keyring.recovery.zip(store.keyring.backup_auth())).unwrap();
+    let swapped = Keyring::generate(
+        store
+            .keyring
+            .recovery
+            .clone()
+            .zip(store.keyring.backup_auth()),
+    )
+    .unwrap();
     let entry = store
         .registry
         .clone()
@@ -389,7 +456,10 @@ fn a_set_recovery_this_store_did_not_write_is_refused_and_the_store_still_opens(
         .keyring
         .with_recovery(
             Some(RecoveryPublic {
-                seal: replacement.sealing_key().unwrap().public_key(),
+                seal: replacement
+                    .sealing_key_for_suite(Suite::SEALING)
+                    .unwrap()
+                    .public_key(),
                 sign: replacement_signer.verifying_key(),
             }),
             Some(crate::backup::derive_backup_auth(&replacement)),

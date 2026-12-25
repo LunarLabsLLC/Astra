@@ -3544,7 +3544,11 @@ fn pairing_refuses_missing_capability_and_wrong_reveal() {
         assert!(matches!(request.method, SyncMethod::Get));
         Ok(SyncResponse {
             status: 200,
-            body: PairingRevealRequest { nonce: [0x55; 32] }.to_cbor(),
+            body: PairingRevealRequest {
+                nonce: [0x55; 32],
+                dek_pub: None,
+            }
+            .to_cbor(),
         })
     }));
     let scan = store

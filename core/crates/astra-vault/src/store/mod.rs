@@ -199,7 +199,7 @@ pub(crate) enum Fallback {
     Recovery(
         Box<SigningKey>,
         Hash,
-        SealingPublicKey,
+        [SealingPublicKey; 2],
         Zeroizing<[u8; astra_crypto::KEY_LEN]>,
     ),
     Password,
@@ -454,7 +454,7 @@ impl VaultStore {
                 Some(Fallback::Recovery(
                     Box::new(recovery_key.signing_key()),
                     *recovery_key.recovery_id().as_bytes(),
-                    recovery_key.sealing_key()?.public_key(),
+                    recovery_sealing_publics(recovery_key)?,
                     crate::backup::derive_backup_auth(recovery_key),
                 )),
             ),
@@ -508,7 +508,10 @@ impl VaultStore {
 
     fn needs_identity_upgrade(&self) -> bool {
         self.needs_device_enrolment()
-            || self.registry.encryption_key(self.device) != public_of(&self.encryption)
+            || !self
+                .registry
+                .encryption_key(self.device)
+                .is_some_and(|key| key.belongs_to(&self.encryption))
     }
 
     fn upgrade_identity(&mut self, seals: Seals<'_>) -> Result<(), VaultError> {
@@ -579,7 +582,11 @@ impl VaultStore {
         if let Some(error) = self.read_only {
             return Err(error);
         }
-        if !rotate && registry.encryption_key(self.device) == public_of(&self.encryption) {
+        if !rotate
+            && registry
+                .encryption_key(self.device)
+                .is_some_and(|key| key.belongs_to(&self.encryption))
+        {
             return Ok((None, Vec::new()));
         }
         let fresh = Identity::generate()?;
@@ -681,12 +688,12 @@ impl VaultStore {
         )?;
         check_account_keys(&registry, &keyring)?;
         let recovery_public = db::slot(&connection, RECOVERY_PUBLIC_SLOT)?
-            .map(|slot| open_recovery_public(&user_key, &slot))
+            .map(|slot| open_recovery_public(&user_key, &keyring, &slot))
             .transpose()?;
         check_recovery(
             &registry,
             &keyring,
-            recovery_public,
+            recovery_public.clone(),
             db::slot(&connection, RECOVERY_SLOT)?.as_deref(),
             fallback.as_ref(),
         )?;
@@ -713,7 +720,7 @@ impl VaultStore {
             (device, signer, encryption)
         };
         let recovery_displayed = match (
-            recovery_public,
+            recovery_public.as_ref(),
             db::slot(&connection, RECOVERY_DISPLAYED_SLOT)?,
         ) {
             (Some(public), Some(slot)) => WrappedKey::from_cbor(&slot)
@@ -723,7 +730,7 @@ impl VaultStore {
                         &WrapContext::RecoveryKeyDisplayed,
                     )
                 })
-                .is_ok_and(|shown| *shown == public.to_bytes()),
+                .is_ok_and(|shown| *shown == public.fingerprint()),
             _ => false,
         };
         let argon2 = password_slot
@@ -1169,7 +1176,7 @@ impl VaultStore {
         let Some(slot) = db::slot(&self.connection, RECOVERY_PENDING_SLOT)? else {
             return Ok(None);
         };
-        let public = self.recovery_public.ok_or(VaultError::Tampered)?;
+        let public = self.recovery_public.clone().ok_or(VaultError::Tampered)?;
         let recovery_key = RecoveryKey::from_key(WrappedKey::from_cbor(&slot)?.unwrap(
             &self.user_key.derive(Purpose::KeyWrap),
             &WrapContext::RecoveryKeyPending,
@@ -1179,14 +1186,22 @@ impl VaultStore {
             .keyring
             .backup_auth()
             .is_some_and(|auth| bool::from(auth.as_slice().ct_eq(expected_auth.as_slice())));
-        if recovery_key.sealing_key()?.public_key() != public || !auth_matches {
+        if recovery_key
+            .sealing_key_for_suite(public.suite())?
+            .public_key()
+            != public
+            || !auth_matches
+        {
             return Err(VaultError::Tampered);
         }
         Ok(Some(recovery_key))
     }
 
     pub fn confirm_recovery_key(&mut self) -> Result<(), VaultError> {
-        let public = self.recovery_public.ok_or(VaultError::NoRecoveryKey)?;
+        let public = self
+            .recovery_public
+            .clone()
+            .ok_or(VaultError::NoRecoveryKey)?;
         if db::slot(&self.connection, RECOVERY_PENDING_SLOT)?.is_none() {
             return Err(VaultError::NotFound);
         }
@@ -1213,6 +1228,7 @@ impl VaultStore {
             recovery_key,
             displayed,
             pending,
+            Suite::SEALING,
         )?;
         let anchored = self.apply_committed(changes)?;
         self.keyring = keyring;
@@ -1228,8 +1244,9 @@ impl VaultStore {
         recovery_key: &RecoveryKey,
         displayed: bool,
         pending: bool,
+        suite: Suite,
     ) -> Result<(Vec<Change>, Keyring, SealingPublicKey), VaultError> {
-        let public = recovery_key.sealing_key()?.public_key();
+        let public = recovery_key.sealing_key_for_suite(suite)?.public_key();
         let backup_auth = crate::backup::derive_backup_auth(recovery_key);
         let recovery_slot = RecoveryBlob::seal(
             &public,
@@ -1242,14 +1259,14 @@ impl VaultStore {
         let sealed_public = WrappedKey::seal_bytes(
             &wrapping,
             &WrapContext::RecoveryPublicKey,
-            &public.to_bytes(),
+            &public.fingerprint(),
         )?;
         let sealed_auth =
             WrappedKey::seal_bytes(&wrapping, &WrapContext::BackupAuth, &backup_auth)?;
         let recovery_signer = recovery_key.signing_key();
         let keyring = keyring.with_recovery(
             Some(RecoveryPublic {
-                seal: public,
+                seal: public.clone(),
                 sign: recovery_signer.verifying_key(),
             }),
             Some(backup_auth),
@@ -1296,7 +1313,10 @@ impl VaultStore {
     }
 
     pub fn mark_recovery_key_displayed(&mut self) -> Result<(), VaultError> {
-        let public = self.recovery_public.ok_or(VaultError::NoRecoveryKey)?;
+        let public = self
+            .recovery_public
+            .clone()
+            .ok_or(VaultError::NoRecoveryKey)?;
         let slot = self.displayed_slot(&public)?;
         self.apply(vec![slot])?;
         self.recovery_displayed = true;
@@ -1321,13 +1341,13 @@ impl VaultStore {
         let sealed = WrappedKey::seal_bytes(
             &self.user_key.derive(Purpose::KeyWrap),
             &WrapContext::RecoveryKeyDisplayed,
-            &public.to_bytes(),
+            &public.fingerprint(),
         )?;
         Ok(Change::Slot(RECOVERY_DISPLAYED_SLOT, sealed.to_cbor()))
     }
 
     pub(crate) fn recovery_public(&self) -> Option<SealingPublicKey> {
-        self.recovery_public
+        self.recovery_public.clone()
     }
 
     pub(crate) fn backup_auth(&self) -> Option<Zeroizing<[u8; astra_crypto::KEY_LEN]>> {
@@ -2938,7 +2958,9 @@ pub(super) fn pinned_counters(
 
 fn check_account_keys(registry: &Registry, keyring: &Keyring) -> Result<(), VaultError> {
     match registry.account_keys() {
-        Some(published) if published != keyring.public_keys()? => Err(VaultError::Tampered),
+        Some(published) if published != keyring.public_keys(published.0.suite())? => {
+            Err(VaultError::Tampered)
+        }
         _ => Ok(()),
     }
 }
@@ -3011,7 +3033,7 @@ fn fallback_enrolment(
 }
 
 fn public_of(encryption: &SymmetricKey) -> Option<SealingPublicKey> {
-    SealingKey::from_seed(encryption)
+    SealingKey::from_seed_for_suite(Suite::SEALING, encryption)
         .ok()
         .map(|key| key.public_key())
 }
@@ -3055,23 +3077,28 @@ fn check_recovery(
     recovery_slot: Option<&[u8]>,
     fallback: Option<&Fallback>,
 ) -> Result<(), VaultError> {
-    if let Some(Fallback::Recovery(signer, id, seal, _)) = fallback
-        && (recovery_public.is_some_and(|public| public != *seal)
-            || keyring.recovery.is_some_and(|public| public.seal != *seal)
+    if let Some(Fallback::Recovery(signer, id, seals, _)) = fallback
+        && (recovery_public
+            .as_ref()
+            .is_some_and(|public| !seals.contains(public))
+            || keyring
+                .recovery
+                .as_ref()
+                .is_some_and(|public| !seals.contains(&public.seal))
             || registry
                 .recovery()
                 .is_some_and(|info| info.id != *id || info.sign != signer.verifying_key()))
     {
         return Err(VaultError::Tampered);
     }
-    let consistent = match (registry.recovery(), keyring.recovery) {
+    let consistent = match (registry.recovery(), keyring.recovery.as_ref()) {
         (Some(info), Some(public)) => {
             recovery_slot.map(sha256) == Some(info.blob)
                 && recovery_slot
                     .and_then(|slot| RecoverySlot::from_cbor(slot).ok())
                     .is_some_and(|slot| slot.binds(registry.account(), registry.epoch()))
                 && public.sign == info.sign
-                && recovery_public == Some(public.seal)
+                && recovery_public.as_ref() == Some(&public.seal)
         }
         (None, None) => true,
         _ => false,
@@ -3388,15 +3415,28 @@ fn damage(error: VaultError) -> VaultError {
     }
 }
 
+fn recovery_sealing_publics(
+    recovery_key: &RecoveryKey,
+) -> Result<[SealingPublicKey; 2], VaultError> {
+    Ok([
+        recovery_key.sealing_key_for_suite(Suite::One)?.public_key(),
+        recovery_key.sealing_key_for_suite(Suite::Two)?.public_key(),
+    ])
+}
+
 fn open_recovery_public(
     user_key: &SymmetricKey,
+    keyring: &Keyring,
     bytes: &[u8],
 ) -> Result<SealingPublicKey, VaultError> {
-    let public = WrappedKey::from_cbor(bytes)?.open_bytes(
+    let fingerprint = WrappedKey::from_cbor(bytes)?.open_bytes(
         &user_key.derive(Purpose::KeyWrap),
         &WrapContext::RecoveryPublicKey,
     )?;
-    Ok(SealingPublicKey::from_bytes(*public)?)
+    match &keyring.recovery {
+        Some(recovery) if recovery.seal.fingerprint() == *fingerprint => Ok(recovery.seal.clone()),
+        _ => Ok(SealingPublicKey::from_bytes(*fingerprint)?),
+    }
 }
 
 fn open_user_key(
@@ -4490,18 +4530,18 @@ mod tests {
         let epoch = store.registry.epoch() + 1;
         let account = store.registry.account();
         let info = store.registry.recovery().unwrap();
-        let public = store.recovery_public.unwrap();
+        let public = store.recovery_public.clone().unwrap();
         let recovery = Some((
             RecoveryPublic {
-                seal: public,
+                seal: public.clone(),
                 sign: info.sign,
             },
             store.backup_auth().unwrap(),
         ));
         let real = Keyring::generate(recovery.clone()).unwrap();
         let junk = Keyring::generate(recovery).unwrap();
-        let (real_uek, real_ask) = real.public_keys().unwrap();
-        let (junk_uek, junk_ask) = junk.public_keys().unwrap();
+        let (real_uek, real_ask) = real.public_keys(Suite::SEALING).unwrap();
+        let (junk_uek, junk_ask) = junk.public_keys(Suite::SEALING).unwrap();
         let blob = super::rotation::seal_rotation_blob(
             &other_key.public_key(),
             account,
@@ -4566,10 +4606,10 @@ mod tests {
         let epoch = store.registry.epoch() + 1;
         let account = store.registry.account();
         let info = store.registry.recovery().unwrap();
-        let public = store.recovery_public.unwrap();
+        let public = store.recovery_public.clone().unwrap();
         let recovery = Some((
             RecoveryPublic {
-                seal: public,
+                seal: public.clone(),
                 sign: info.sign,
             },
             store.backup_auth().unwrap(),
@@ -4581,7 +4621,7 @@ mod tests {
                          signing: &SigningKey,
                          ring: &Keyring,
                          sealed: BTreeMap<DeviceId, [u8; 32]>| {
-            let (uek, ask) = ring.public_keys().unwrap();
+            let (uek, ask) = ring.public_keys(Suite::SEALING).unwrap();
             registry
                 .append(
                     EntryKind::Epoch {
@@ -4626,7 +4666,7 @@ mod tests {
         );
         let unopenable = Keyring::generate(recovery).unwrap();
         let wrong = SymmetricKey::generate().unwrap();
-        let (uek, ask) = unopenable.public_keys().unwrap();
+        let (uek, ask) = unopenable.public_keys(Suite::SEALING).unwrap();
         let mut junk_registry = store.registry.clone();
         let junk = junk_registry
             .append(
@@ -4867,7 +4907,7 @@ mod tests {
             .keyring
             .with_recovery(
                 Some(RecoveryPublic {
-                    seal: store.keyring.recovery.unwrap().seal,
+                    seal: store.keyring.recovery.clone().unwrap().seal,
                     sign: other.verifying_key(),
                 }),
                 store.keyring.backup_auth(),
@@ -4902,14 +4942,14 @@ mod tests {
             let fallback = Fallback::Recovery(
                 Box::new(recovery_key.signing_key()),
                 *recovery_key.recovery_id().as_bytes(),
-                recovery_key.sealing_key().unwrap().public_key(),
+                recovery_sealing_publics(&recovery_key).unwrap(),
                 crate::backup::derive_backup_auth(&recovery_key),
             );
             assert_eq!(
                 check_recovery(
                     &registry,
                     &keyring,
-                    store.recovery_public,
+                    store.recovery_public.clone(),
                     slot.as_deref(),
                     Some(&fallback),
                 ),
@@ -4936,11 +4976,11 @@ mod tests {
         let sealed = WrappedKey::seal_bytes(
             &store.user_key.derive(Purpose::KeyWrap),
             &WrapContext::RecoveryPublicKey,
-            &planted.to_bytes(),
+            &planted.fingerprint(),
         )
         .unwrap();
         let mut changes = vec![Change::Slot(RECOVERY_PUBLIC_SLOT, sealed.to_cbor())];
-        if let Some(public) = store.keyring.recovery {
+        if let Some(public) = store.keyring.recovery.as_ref() {
             let keyring = store
                 .keyring
                 .with_recovery(
@@ -4983,7 +5023,7 @@ mod tests {
         .unwrap();
         let keyring = store
             .keyring
-            .with_recovery(store.keyring.recovery, Some(Zeroizing::new(bogus)))
+            .with_recovery(store.keyring.recovery.clone(), Some(Zeroizing::new(bogus)))
             .unwrap();
         vec![
             Change::Slot(BACKUP_AUTH_SLOT, sealed.to_cbor()),

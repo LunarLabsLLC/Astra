@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use astra_crypto::{
-    PUBLIC_KEY_LEN, SealingKey, SigningKey, SymmetricKey, VerifyingKey, random_bytes,
+    PUBLIC_KEY_LEN, SealingKey, SigningKey, Suite, SymmetricKey, VerifyingKey, random_bytes,
 };
 use astra_vault::{
     DeviceId, FreshnessAnchor, Protection, SyncRecord, SyncScope, SyncState, Unlock, VaultError,
@@ -47,7 +47,7 @@ impl PairingOffer {
         let qr = PairingQr::new(
             random_bytes()?,
             Zeroizing::new(random_bytes()?),
-            SealingKey::from_seed(&sealing_seed)?.public_key(),
+            SealingKey::from_seed_for_suite(Suite::SEALING, &sealing_seed)?.public_key(),
             signing.verifying_key(),
             server,
             now_ms
@@ -117,10 +117,14 @@ impl PairingOffer {
         let code = pairing_verification_code(&self.qr, &self.nonce_new, &mailbox.blob)?;
         self.revealed = Some((code, approver));
         let target = self.reveal_target(now_ms)?;
+        let dek_pub = (self.qr.version() == crate::PAIRING_VERSION_XWING)
+            .then(|| self.qr.dek_pub().map(|key| key.as_bytes().to_vec()))
+            .transpose()?;
         Ok((
             target,
             PairingRevealRequest {
                 nonce: *self.nonce_new,
+                dek_pub,
             }
             .to_cbor(),
             code,
@@ -162,8 +166,10 @@ impl PairingOffer {
     ) -> Result<PendingPairing, SyncError> {
         check_code(&self.qr, self.code()?, confirmed_code, now_ms)?;
         let mailbox = MailboxReadResponse::from_cbor(response)?;
-        let payload = SealedPairingPayload::from_cbor(&mailbox.blob)?
-            .open(&SealingKey::from_seed(&self.sealing_seed)?, &self.qr)?;
+        let payload = SealedPairingPayload::from_cbor(&mailbox.blob)?.open(
+            &SealingKey::from_seed_for_suite(self.qr.dek_suite(), &self.sealing_seed)?,
+            &self.qr,
+        )?;
         let approver = self.revealed.ok_or(SyncError::InvalidField)?.1;
         Ok(PendingPairing {
             offer: self,
@@ -277,6 +283,12 @@ impl PairingScan {
             return Err(SyncError::InvalidField);
         }
         let reveal = PairingRevealRequest::from_cbor(body)?;
+        if self.qr.version() == crate::PAIRING_VERSION_XWING {
+            let dek_bytes = reveal.dek_pub.as_deref().ok_or(SyncError::Tampered)?;
+            self.qr.set_revealed_dek_pub(dek_bytes)?;
+        } else if reveal.dek_pub.is_some() {
+            return Err(SyncError::Malformed);
+        }
         self.code = Some(pairing_verification_code(
             &self.qr,
             &reveal.nonce,
@@ -339,7 +351,7 @@ impl PairingScan {
                     &mut candidate,
                     DeviceId(*qr.pairing_id()),
                     qr.dsk_pub(),
-                    qr.dek_pub(),
+                    qr.dek_pub()?.clone(),
                     credential,
                 )
                 .map_err(|error| match error {
@@ -555,7 +567,11 @@ impl PendingPairing {
             entries,
             (pin.seq, pin.hash),
             self.payload.account(),
-            (DeviceId(*qr.pairing_id()), qr.dsk_pub(), qr.dek_pub()),
+            (
+                DeviceId(*qr.pairing_id()),
+                qr.dsk_pub(),
+                qr.dek_pub()?.clone(),
+            ),
             self.approver,
             self.payload.epoch(),
             &self.payload.user_key(),

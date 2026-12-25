@@ -879,7 +879,7 @@ fn pairing_refuses_a_payload_from_an_account_other_than_the_verified_approver() 
             &mut candidate,
             DeviceId(*qr.pairing_id()),
             qr.dsk_pub(),
-            qr.dek_pub(),
+            qr.dek_pub().unwrap().clone(),
             Unlock::Password(b"correct horse battery"),
         )
         .unwrap();

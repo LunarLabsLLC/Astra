@@ -23,7 +23,7 @@ pub const MAX_ACCOUNT_LINK_REQUEST_LEN: usize = 1024;
 const MAX_ACCOUNT_LINK_RESPONSE_LEN: usize = MAX_RECEIPT_LEN + 128;
 pub const MAX_MAILBOX_BLOB_LEN: usize = 64 * 1024;
 pub const MAX_PAIRING_CHALLENGE_LEN: usize = 256;
-pub const MAX_PAIRING_REVEAL_LEN: usize = 128;
+pub const MAX_PAIRING_REVEAL_LEN: usize = 2048;
 pub const MAX_REGISTRY_BATCH_ENTRIES: usize = 256;
 pub const MAX_COMMIT_BATCH: usize = 1000;
 pub const MAX_PAGE_TOKEN_LEN: usize = 256;
@@ -1057,16 +1057,18 @@ impl MailboxCreateResponse {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingRevealRequest {
     pub nonce: Hash,
+    pub dek_pub: Option<Vec<u8>>,
 }
 
 impl PairingRevealRequest {
-    pub fn to_cbor(self) -> Vec<u8> {
+    pub fn to_cbor(&self) -> Vec<u8> {
         encode(&WirePairingRevealRequest {
             v: WIRE_VERSION,
             nonce: ByteArray::new(self.nonce),
+            dek_pub: self.dek_pub.clone().map(ByteBuf::from),
         })
     }
 
@@ -1077,6 +1079,7 @@ impl PairingRevealRequest {
         }
         Ok(Self {
             nonce: wire.nonce.into_array(),
+            dek_pub: wire.dek_pub.map(ByteBuf::into_vec),
         })
     }
 }
@@ -1661,6 +1664,8 @@ struct WireMailboxReadResponse {
 struct WirePairingRevealRequest {
     v: u64,
     nonce: ByteArray<KEY_LEN>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dek_pub: Option<ByteBuf>,
 }
 
 #[derive(Serialize, Deserialize)]

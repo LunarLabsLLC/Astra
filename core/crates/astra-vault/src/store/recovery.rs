@@ -1,16 +1,16 @@
 use astra_crypto::{
-    ENCAPPED_KEY_LEN, KEY_LEN, RecoveryKey, SealedKey, SealingPublicKey, Suite, SymmetricKey,
-    WRAPPED_KEY_LEN, seal_key,
+    KEY_LEN, RecoveryKey, SealedKey, SealingPublicKey, Suite, SymmetricKey, WRAPPED_KEY_LEN,
+    seal_key,
 };
 use serde::{Deserialize, Serialize};
-use serde_bytes::ByteArray;
+use serde_bytes::{ByteArray, ByteBuf};
 
 use crate::cbor::{decode_canonical, encode};
 use crate::registry::Hash;
 use crate::{AccountId, FORMAT_VERSION, ID_LEN, VaultError, WrapContext, WrappedKey};
 
 pub(crate) const RECOVERY_BLOB_INFO: &[u8] = b"astra/v1/recovery-blob";
-const MAX_BLOB_LEN: usize = 256;
+const MAX_BLOB_LEN: usize = 2048;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoveryBlob {
@@ -42,24 +42,26 @@ impl RecoveryBlob {
     }
 
     pub(crate) fn open(&self, recovery_key: &RecoveryKey) -> Result<SymmetricKey, VaultError> {
-        Ok(recovery_key.sealing_key()?.open_key(
-            RECOVERY_BLOB_INFO,
-            &aad(
-                self.account,
-                recovery_key.recovery_id().as_bytes(),
-                self.epoch,
-            ),
-            &self.sealed,
-        )?)
+        Ok(recovery_key
+            .sealing_key_for_suite(self.sealed.suite)?
+            .open_key(
+                RECOVERY_BLOB_INFO,
+                &aad(
+                    self.account,
+                    recovery_key.recovery_id().as_bytes(),
+                    self.epoch,
+                ),
+                &self.sealed,
+            )?)
     }
 
     pub(crate) fn to_cbor(&self) -> Vec<u8> {
         encode(&WireBlob {
             v: FORMAT_VERSION,
             ct: ByteArray::new(self.sealed.ciphertext),
-            enc: ByteArray::new(self.sealed.encapped),
+            enc: ByteBuf::from(self.sealed.encapped.clone()),
             epoch: self.epoch,
-            suite: Suite::One.id(),
+            suite: self.sealed.suite.id(),
             account: ByteArray::new(self.account.0),
         })
     }
@@ -69,12 +71,15 @@ impl RecoveryBlob {
         if wire.v != FORMAT_VERSION {
             return Err(VaultError::UnsupportedVersion);
         }
-        Suite::from_id(wire.suite).ok_or(VaultError::UnsupportedSuite)?;
+        let suite =
+            Suite::from_sealed(wire.suite, &wire.enc).ok_or(VaultError::UnsupportedSuite)?;
+        let encapped = wire.enc.into_vec();
         Ok(Self {
             account: AccountId(wire.account.into_array()),
             epoch: wire.epoch,
             sealed: SealedKey {
-                encapped: wire.enc.into_array(),
+                suite,
+                encapped,
                 ciphertext: wire.ct.into_array(),
             },
         })
@@ -126,7 +131,7 @@ pub(crate) fn aad(account: AccountId, recovery_id: &Hash, epoch: u64) -> Vec<u8>
 struct WireBlob {
     v: u64,
     ct: ByteArray<WRAPPED_KEY_LEN>,
-    enc: ByteArray<ENCAPPED_KEY_LEN>,
+    enc: ByteBuf,
     epoch: u64,
     suite: u64,
     account: ByteArray<ID_LEN>,
@@ -226,7 +231,7 @@ mod tests {
         for moved in [
             RecoveryBlob {
                 epoch: vectors.epoch + 1,
-                ..blob
+                ..blob.clone()
             },
             RecoveryBlob {
                 account: AccountId([0x0b; ID_LEN]),
@@ -247,5 +252,31 @@ mod tests {
         let mut extended = Vec::new();
         ciborium::into_writer(&extra, &mut extended).unwrap();
         assert!(RecoverySlot::from_cbor(&extended).is_err());
+    }
+
+    #[test]
+    fn xwing_recovery_blob_round_trips_and_suite_one_still_opens() {
+        let recovery_key = RecoveryKey::from_key(SymmetricKey::from_bytes([0x61; KEY_LEN]));
+        let account = AccountId([0x0c; ID_LEN]);
+        let user_key = SymmetricKey::from_bytes([0x77; KEY_LEN]);
+        let id = *recovery_key.recovery_id().as_bytes();
+        for suite in [Suite::One, Suite::Two] {
+            let public = recovery_key
+                .sealing_key_for_suite(suite)
+                .unwrap()
+                .public_key();
+            let bytes = RecoveryBlob::seal(&public, account, &id, 5, &user_key).unwrap();
+            let blob = RecoveryBlob::from_cbor(&bytes).unwrap();
+            assert_eq!(blob.sealed.suite, suite);
+            assert_eq!(blob.to_cbor(), bytes);
+            let opened = blob.open(&recovery_key).unwrap();
+            assert_eq!(opened.user_key_id(), user_key.user_key_id());
+            assert!(
+                blob.open(&RecoveryKey::from_key(SymmetricKey::from_bytes(
+                    [0x62; KEY_LEN]
+                )))
+                .is_err()
+            );
+        }
     }
 }

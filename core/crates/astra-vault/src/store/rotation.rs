@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use astra_crypto::{
-    Argon2Profile, CryptoError, DeviceWrappingKey, ENCAPPED_KEY_LEN, Purpose, RecoveryKey,
-    SealingKey, SealingPublicKey, SigningKey, Suite, SymmetricKey, VerifyingKey, WRAPPED_KEY_LEN,
-    seal_key, sha256,
+    Argon2Profile, CryptoError, DeviceWrappingKey, Purpose, RecoveryKey, SealingKey,
+    SealingPublicKey, SigningKey, Suite, SymmetricKey, VerifyingKey, WRAPPED_KEY_LEN, seal_key,
+    sha256,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -141,9 +141,9 @@ pub(crate) fn seal_rotation_blob(
     Ok(encode(&WireRotationBlob {
         v: FORMAT_VERSION,
         ct: ByteArray::new(sealed.ciphertext),
-        enc: ByteArray::new(sealed.encapped),
+        enc: ByteBuf::from(sealed.encapped),
         epoch,
-        suite: Suite::One.id(),
+        suite: sealed.suite.id(),
         device: ByteArray::new(device.0),
         account: ByteArray::new(account.0),
     }))
@@ -166,12 +166,14 @@ pub(crate) fn open_rotation_blob(
     if sha256(bytes) != expected.blob_hash {
         return Err(VaultError::Tampered);
     }
-    let wire: WireRotationBlob = decode_canonical(bytes, 256)?;
+    let wire: WireRotationBlob = decode_canonical(bytes, 2048)?;
     if wire.v != FORMAT_VERSION {
         return Err(VaultError::UnsupportedVersion);
     }
-    if wire.suite != Suite::One.id() {
-        return Err(VaultError::UnsupportedSuite);
+    let suite = Suite::from_sealed(wire.suite, &wire.enc).ok_or(VaultError::UnsupportedSuite)?;
+    let encapped = wire.enc.into_vec();
+    if key.suite() != suite {
+        return Err(VaultError::Malformed);
     }
     let device = DeviceId(wire.device.into_array());
     let account = AccountId(wire.account.into_array());
@@ -182,7 +184,8 @@ pub(crate) fn open_rotation_blob(
         ROTATION_BLOB_INFO,
         &rotation_blob_aad(expected.account, expected.epoch, expected.device),
         &astra_crypto::SealedKey {
-            encapped: wire.enc.into_array(),
+            suite,
+            encapped,
             ciphertext: wire.ct.into_array(),
         },
     )?;
@@ -238,7 +241,7 @@ fn rotation_blob_aad(account: AccountId, epoch: u64, device: DeviceId) -> Vec<u8
 struct WireRotationBlob {
     v: u64,
     ct: ByteArray<WRAPPED_KEY_LEN>,
-    enc: ByteArray<ENCAPPED_KEY_LEN>,
+    enc: ByteBuf,
     epoch: u64,
     suite: u64,
     device: ByteArray<ID_LEN>,
@@ -627,7 +630,12 @@ impl VaultStore {
     fn check_entered(&self, recovery_key: &RecoveryKey) -> Result<(), VaultError> {
         self.require_confirmed_recovery_key()?;
         let info = self.registry.recovery().ok_or(VaultError::NoRecoveryKey)?;
-        let public = recovery_key.sealing_key()?.public_key();
+        let suite = self
+            .recovery_public
+            .as_ref()
+            .ok_or(VaultError::NoRecoveryKey)?
+            .suite();
+        let public = recovery_key.sealing_key_for_suite(suite)?.public_key();
         let slot = db::slot(&self.connection, RECOVERY_SLOT)?.ok_or(VaultError::Tampered)?;
         let opens = RecoverySlot::from_cbor(&slot)
             .and_then(|slot| slot.open(recovery_key))
@@ -639,8 +647,13 @@ impl VaultStore {
             .is_some_and(|auth| bool::from(auth.as_slice().ct_eq(expected_auth.as_slice())));
         let named = info.id == *recovery_key.recovery_id().as_bytes()
             && info.sign == recovery_key.signing_key().verifying_key()
-            && self.keyring.recovery.map(|recovery| recovery.seal) == Some(public)
-            && self.recovery_public == Some(public)
+            && self
+                .keyring
+                .recovery
+                .as_ref()
+                .map(|recovery| &recovery.seal)
+                == Some(&public)
+            && self.recovery_public.as_ref() == Some(&public)
             && auth_matches;
         if opens && named {
             Ok(())
@@ -838,10 +851,12 @@ impl VaultStore {
                 &[&self.signer],
             )?);
         }
-        let mut recovery_public = self.recovery_public;
+        let mut recovery_public = self.recovery_public.clone();
         let mut recovery_displayed = self.recovery_displayed;
         if let Some(recovery_key) = replacement {
-            let public = recovery_key.sealing_key()?.public_key();
+            let public = recovery_key
+                .sealing_key_for_suite(Suite::SEALING)?
+                .public_key();
             let signing = recovery_key.signing_key();
             let recovery_slot = RecoveryBlob::seal(
                 &public,
@@ -861,7 +876,7 @@ impl VaultStore {
                 Signer::Device(self.device),
                 &[&self.signer, &signing],
             )?);
-            recovery_public = Some(public);
+            recovery_public = Some(public.clone());
             recovery_displayed = true;
         }
         let (fresh, identity) = self.identity_changes(&mut registry, seals.via, true)?;
@@ -873,12 +888,14 @@ impl VaultStore {
         let epoch_material = match replacement {
             Some(recovery_key) => Some((
                 RecoveryPublic {
-                    seal: recovery_key.sealing_key()?.public_key(),
+                    seal: recovery_key
+                        .sealing_key_for_suite(Suite::SEALING)?
+                        .public_key(),
                     sign: recovery_key.signing_key().verifying_key(),
                 },
                 crate::backup::derive_backup_auth(recovery_key),
             )),
-            None => match (self.keyring.recovery, self.keyring.backup_auth()) {
+            None => match (self.keyring.recovery.clone(), self.keyring.backup_auth()) {
                 (Some(recovery), Some(auth)) => Some((recovery, auth)),
                 (None, None) => None,
                 _ => return Err(VaultError::Tampered),
@@ -898,11 +915,11 @@ impl VaultStore {
                 seal_rotation_blob(&recipient, account, epoch, device, &next)?,
             );
         }
-        let (uek, ask) = keyring.public_keys()?;
-        let blob = match (registry.recovery(), recovery_public) {
-            (Some(info), Some(public)) => Some(RecoveryBlob::seal(
-                &public, account, &info.id, epoch, &next,
-            )?),
+        let (uek, ask) = keyring.public_keys(Suite::SEALING)?;
+        let blob = match (registry.recovery(), recovery_public.as_ref()) {
+            (Some(info), Some(public)) => {
+                Some(RecoveryBlob::seal(public, account, &info.id, epoch, &next)?)
+            }
             (None, _) => None,
             (Some(_), None) => return Err(VaultError::Tampered),
         };
@@ -993,7 +1010,7 @@ impl VaultStore {
             &next,
             EpochRecovery {
                 blob,
-                public: recovery_public,
+                public: recovery_public.clone(),
                 displayed: recovery_displayed,
                 backup_auth: keyring.backup_auth(),
             },
@@ -1183,7 +1200,7 @@ impl VaultStore {
                     WrappedKey::seal_bytes(
                         &wrapping,
                         &WrapContext::RecoveryPublicKey,
-                        &public.to_bytes(),
+                        &public.fingerprint(),
                     )?
                     .to_cbor(),
                 ));
@@ -1197,7 +1214,7 @@ impl VaultStore {
                         WrappedKey::seal_bytes(
                             &wrapping,
                             &WrapContext::RecoveryKeyDisplayed,
-                            &public.to_bytes(),
+                            &public.fingerprint(),
                         )?
                         .to_cbor(),
                     )
@@ -1269,7 +1286,7 @@ impl VaultStore {
         )?;
         check_account_keys(&registry, &keyring)?;
         let recovery_public = db::slot(connection, RECOVERY_PUBLIC_SLOT)?
-            .map(|slot| open_recovery_public(&self.user_key, &slot))
+            .map(|slot| open_recovery_public(&self.user_key, &keyring, &slot))
             .transpose()?;
         check_recovery(
             &registry,
