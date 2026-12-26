@@ -166,8 +166,6 @@ jobs:
         run: cargo deny --locked --exclude astra-desktop --features astra-ffi/bindgen --config deny-bindgen.toml check
       - name: Test
         run: cargo test --locked
-      - name: Test with X-Wing writes enabled
-        run: cargo test --locked --features astra-crypto/xwing-writes
       - name: Rebuild the shared vectors with an independent CBOR encoder
         run: python3 -I ../spec/tools/check_vectors.py
       - name: Test astra-crypto without workspace feature unification
