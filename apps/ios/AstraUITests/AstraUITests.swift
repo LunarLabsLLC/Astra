@@ -295,6 +295,11 @@ final class AstraUITests: XCTestCase {
         tour.shot("55-codes-keys-replaced")
 
         createVault(password: Self.demoPassword, arguments: size + ["-astra-devices-demo", "reentry"])
+        let key = app.textViews["Recovery Key"]
+        XCTAssertTrue(key.waitForExistence(timeout: 10))
+        key.tap()
+        key.typeText("demo recovery key")
+        app.buttons["Use your Recovery Key"].tap()
         let hint = app.staticTexts["Your encryption keys were updated on another device. Enter your master password to continue."]
         XCTAssertTrue(hint.waitForExistence(timeout: 10))
         tour.shot("56-password-reentry")

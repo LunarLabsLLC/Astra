@@ -40,6 +40,14 @@ final class PresentationTests: XCTestCase {
         XCTAssertNil(AccountText.subtitle(entry(issuer: nil)))
     }
 
+    func testListKeepsDistinctLabelsAndSkipsRepeatedNames() {
+        XCTAssertNil(AccountText.subtitle(entry(label: "GitHub")))
+        XCTAssertEqual(AccountText.subtitle(entry(label: "mira+team@example.com", custom: "GitHub")), "mira+team@example.com")
+        XCTAssertEqual(AccountText.subtitle(entry(custom: "mira-okafor")), "GitHub")
+        XCTAssertEqual(AccountText.monogram("Calder Works"), "CW")
+        XCTAssertEqual(AccountText.monogram("Local"), "L")
+    }
+
     func testPlaceJoinsVaultAndFolder() {
         XCTAssertEqual(AccountText.place(vault: "Personal", folder: "Dev tools"), "Personal › Dev tools")
         XCTAssertEqual(AccountText.place(vault: "Personal", folder: nil), "Personal")

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +19,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Lock
@@ -45,7 +45,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import gg.scala.astra.R
 import gg.scala.astra.core.AccountText
 import gg.scala.astra.core.AppModel
@@ -59,7 +61,7 @@ import gg.scala.astra.ui.components.ButtonKind
 import gg.scala.astra.ui.components.Countdown
 import gg.scala.astra.ui.components.Heading
 import gg.scala.astra.ui.components.InlineError
-import gg.scala.astra.ui.components.Monogram
+import gg.scala.astra.ui.components.ServiceIcon
 import gg.scala.astra.ui.components.StarSlot
 import gg.scala.astra.ui.components.Screen
 import gg.scala.astra.ui.components.TextInput
@@ -86,7 +88,7 @@ fun CodesScreen(model: AppModel, now: Long, open: (EntryView) -> Unit, add: () -
             .background(Palette.canvas)
             .systemBarsPadding(),
     ) {
-        val compact = maxWidth < 360.dp || LocalDensity.current.fontScale > 1.2f
+        val textWidth = maxWidth / LocalDensity.current.fontScale.coerceAtLeast(1f)
         Column(Modifier.fillMaxSize()) {
             Row(
                 Modifier
@@ -100,8 +102,8 @@ fun CodesScreen(model: AppModel, now: Long, open: (EntryView) -> Unit, add: () -
                 if (all.isNotEmpty()) {
                     IconButton(onClick = add) { Icon(Icons.Filled.Add, "Add an account", tint = Palette.accent) }
                 }
-                IconButton(onClick = { model.lock() }) { Icon(Icons.Filled.Lock, "Lock", tint = Palette.text) }
-                IconButton(onClick = settings) { Icon(Icons.Filled.Settings, "Settings", tint = Palette.text) }
+                IconButton(onClick = { model.lock() }) { Icon(Icons.Filled.Lock, "Lock", tint = Palette.textSecondary) }
+                IconButton(onClick = settings) { Icon(Icons.Filled.Settings, "Settings", tint = Palette.textSecondary) }
             }
             if (all.isNotEmpty()) {
                 Box(Modifier.padding(horizontal = Space.s4, vertical = Space.s2)) {
@@ -124,7 +126,7 @@ fun CodesScreen(model: AppModel, now: Long, open: (EntryView) -> Unit, add: () -
                 }
                 LazyColumn(contentPadding = PaddingValues(bottom = Space.s4)) {
                     items(shown, key = { it.vaultId + it.id }) { entry ->
-                        CodeRow(model, entry, now, compact) { open(entry) }
+                        CodeRow(model, entry, now, textWidth) { open(entry) }
                         HorizontalDivider(Modifier.padding(start = Space.s4 + Size.monogram + Space.s3), color = Palette.borderSubtle)
                     }
                 }
@@ -134,52 +136,77 @@ fun CodesScreen(model: AppModel, now: Long, open: (EntryView) -> Unit, add: () -
 }
 
 @Composable
-private fun CodeRow(model: AppModel, entry: EntryView, now: Long, compact: Boolean, open: () -> Unit) {
+private fun CodeRow(model: AppModel, entry: EntryView, now: Long, textWidth: Dp, open: () -> Unit) {
     val code = remember(now, model.revision) { model.code(entry) }
     val title = AccountText.title(entry)
+    val compact = textWidth < 332.dp || entry.digits.toInt() > 6 || entry.kind is EntryKind.Hotp
     val row = Modifier
         .fillMaxWidth()
         .defaultMinSize(minHeight = Size.row)
         .clickable(onClick = open)
         .padding(start = Space.s4, end = Space.s1, top = Space.s3, bottom = Space.s3)
         .semantics(mergeDescendants = true) {}
-    val identity: @Composable RowScope.() -> Unit = {
-        Monogram(title)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = Type.headline, color = Palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            AccountText.subtitle(entry)?.let {
-                Text(it, style = Type.bodySmall, color = Palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+    val subtitle = AccountText.subtitle(entry)
+    val seconds = code?.secondsRemaining?.toInt()
+    val heading: @Composable (Modifier) -> Unit = {
+        Text(title, it, style = Type.headline, color = Palette.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+    val label: @Composable () -> Unit = {
+        subtitle?.let {
+            Text(it, style = Type.bodySmall, color = Palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
     val digits: @Composable () -> Unit = {
-        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                code?.code?.let(CodeText::grouped) ?: "••• •••",
-                style = Type.codeList,
-                color = Palette.text,
-            )
-            val kind = entry.kind
-            if (kind is EntryKind.Totp && code?.secondsRemaining != null) {
-                Countdown(code.secondsRemaining!!.toInt(), kind.periodSeconds.toInt())
-            }
+        val kind = entry.kind
+        if (kind is EntryKind.Totp && seconds != null) {
+            Countdown(seconds, kind.periodSeconds.toInt(), compact = true)
         }
+        Text(
+            code?.code?.let(CodeText::grouped) ?: "••• •••",
+            style = Type.codeList,
+            color = if (seconds != null && seconds <= CodeText.EXPIRING_SECONDS) Palette.warning else Palette.text,
+            maxLines = 1,
+            autoSize = TextAutoSize.StepBased(
+                minFontSize = 12.sp,
+                maxFontSize = if (!compact && textWidth < 360.dp) 18.sp else Type.codeList.fontSize,
+            ),
+        )
+    }
+    val actions: @Composable () -> Unit = {
         if (entry.kind is EntryKind.Hotp) {
             IconButton(onClick = { model.nextCode(entry) }) { Icon(Icons.Filled.Refresh, "Next code", tint = Palette.accent) }
         }
         IconButton(onClick = { model.copy(entry) }, modifier = Modifier.semantics { contentDescription = "Copy code for $title" }) {
-            Icon(painterResource(R.drawable.ic_copy), null, Modifier.size(20.dp), tint = Palette.accent)
+            Icon(painterResource(R.drawable.ic_copy), null, Modifier.size(16.dp), tint = Palette.textTertiary)
         }
     }
-    if (compact || entry.kind is EntryKind.Hotp) {
+    if (compact) {
         Column(row, verticalArrangement = Arrangement.spacedBy(Space.s1)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s3), content = identity)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) { digits() }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s3)) {
+                ServiceIcon(entry)
+                Column(Modifier.weight(1f).padding(end = Space.s3)) {
+                    heading(Modifier)
+                    label()
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s2, Alignment.End)) {
+                    digits()
+                }
+                actions()
+            }
         }
     } else {
-        Row(row, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s3)) {
-            identity()
-            digits()
+        Row(row, verticalAlignment = Alignment.CenterVertically) {
+            ServiceIcon(entry)
+            Column(Modifier.weight(1f).padding(start = Space.s3), verticalArrangement = Arrangement.spacedBy(Space.s1)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s2)) {
+                    heading(Modifier.weight(1f))
+                    digits()
+                }
+                label()
+            }
+            actions()
         }
     }
 }
@@ -221,7 +248,7 @@ fun AccountScreen(model: AppModel, entry: EntryView, now: Long, back: () -> Unit
         if (entry.kind is EntryKind.Hotp) AstraButton("Next code", { model.nextCode(entry) }, kind = ButtonKind.SECONDARY)
     }) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s3)) {
-            Monogram(title, Size.monogramDetail)
+            ServiceIcon(entry, Size.monogramDetail)
             Column {
                 Text(title, style = Type.title2, color = Palette.text)
                 AccountText.subtitle(entry)?.let { Text(it, style = Type.bodySmall, color = Palette.textSecondary) }

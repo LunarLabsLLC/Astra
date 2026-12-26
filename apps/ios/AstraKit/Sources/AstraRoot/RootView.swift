@@ -96,10 +96,15 @@ struct MainTabs: View {
             CodesView()
                 .tabItem { Label { Text("Codes") } icon: { Image("Mark") } }
                 .tag(AppModel.Tab.codes)
+                .toolbarBackground(Palette.canvas, for: .tabBar)
+                .toolbarBackground(.visible, for: .tabBar)
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "slider.horizontal.3") }
                 .tag(AppModel.Tab.settings)
+                .toolbarBackground(Palette.canvas, for: .tabBar)
+                .toolbarBackground(.visible, for: .tabBar)
         }
+        .tint(Palette.accent)
     }
 }
 

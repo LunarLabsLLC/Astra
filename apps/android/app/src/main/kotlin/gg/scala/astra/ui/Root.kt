@@ -23,6 +23,7 @@ import gg.scala.astra.ffi.EntryView
 import gg.scala.astra.ui.add.AddScreen
 import gg.scala.astra.ui.codes.AccountScreen
 import gg.scala.astra.ui.codes.CodesScreen
+import gg.scala.astra.ui.components.ServiceIcons
 import gg.scala.astra.ui.components.StarStage
 import gg.scala.astra.ui.components.ToastView
 import gg.scala.astra.ui.onboarding.CreateVaultScreen
@@ -61,7 +62,7 @@ fun Root(model: AppModel) {
                 Phase.CREATING -> CreateVaultScreen(model)
                 Phase.RECOVERY_KEY -> RecoveryKeyStep(model, null) { model.enterVault() }
                 Phase.LOCKED, Phase.UNLOCK_FAILED, Phase.KEY_MISSING, Phase.UNSUPPORTED -> UnlockScreen(model)
-                Phase.OPEN -> OpenVault(model, now)
+                Phase.OPEN -> ServiceIcons { OpenVault(model, now) }
             }
         }
         model.toast?.let { toast ->

@@ -25,6 +25,7 @@ public final class CodeClock: ObservableObject {
 struct Countdown: View {
     let period: UInt32
     let now: Date
+    var compact = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var fraction = 1.0
@@ -32,12 +33,30 @@ struct Countdown: View {
     var body: some View {
         let seconds = Self.seconds(at: now, period: period)
         let expiring = seconds <= CodeText.expiringSeconds
-        HStack(spacing: Space.s2) {
-            Text("\(seconds)")
-                .textStyle(.labelSmall)
-                .monospacedDigit()
-                .foregroundStyle(expiring ? Palette.warning : Palette.textTertiary)
-            TrackBar(fraction: fraction, tone: expiring ? Palette.warning : Palette.accent)
+        let tone = expiring ? Palette.warning : Palette.accent
+        let label = Text("\(seconds)")
+            .textStyle(.labelSmall)
+            .monospacedDigit()
+            .foregroundStyle(expiring ? Palette.warning : Palette.textSecondary)
+        Group {
+            if compact {
+                label
+                    .padding(Space.s1)
+                    .frame(minWidth: 28, minHeight: 28)
+                    .aspectRatio(1, contentMode: .fit)
+                    .fixedSize()
+                    .background {
+                        Circle().stroke(Palette.borderSubtle, lineWidth: 2)
+                        Circle().trim(from: 0, to: fraction)
+                            .stroke(tone, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+            } else {
+                HStack(spacing: Space.s2) {
+                    label
+                    TrackBar(fraction: fraction, tone: tone)
+                }
+            }
         }
         .animation(.linear(duration: Motion.fast), value: expiring)
         .accessibilityHidden(true)
