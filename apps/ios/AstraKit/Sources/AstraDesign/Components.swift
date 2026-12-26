@@ -155,11 +155,13 @@ package struct FieldLabel: View {
 package struct FieldBox<Content: View>: View {
     var invalid = false
     var focused = false
+    var search = false
     @ViewBuilder let content: Content
 
-    package init(invalid: Bool = false, focused: Bool = false, @ViewBuilder content: () -> Content) {
+    package init(invalid: Bool = false, focused: Bool = false, search: Bool = false, @ViewBuilder content: () -> Content) {
         self.invalid = invalid
         self.focused = focused
+        self.search = search
         self.content = content()
     }
 
@@ -167,10 +169,10 @@ package struct FieldBox<Content: View>: View {
         HStack(spacing: Space.s3) { content }
             .padding(.horizontal, Space.s4)
             .frame(minHeight: Size.control)
-            .background(Palette.surface, in: RoundedRectangle(cornerRadius: Radius.md))
+            .background(search ? Palette.sunken : Palette.surface, in: RoundedRectangle(cornerRadius: Radius.md))
             .overlay(
                 RoundedRectangle(cornerRadius: Radius.md)
-                    .strokeBorder(invalid ? Palette.danger : focused ? Palette.accent : Palette.borderControl, lineWidth: invalid || focused ? 2 : 1)
+                    .strokeBorder(invalid ? Palette.danger : focused ? Palette.accent : search ? Palette.borderSubtle : Palette.borderControl, lineWidth: invalid || focused ? 2 : 1)
             )
     }
 }
@@ -319,9 +321,11 @@ package struct Monogram: View {
     }
 
     package var body: some View {
-        let pair = Self.tones[title.utf16.prefix(2).reduce(title.utf16.count) { $0 + Int($1) } % Self.tones.count]
+        let pair = Self.tones[title.lowercased().utf16.reduce(0) { ($0 * 31 + Int($1)) % Self.tones.count }]
         Text(AccountText.monogram(title))
             .textStyle(size > Size.monogram ? .monogram : .monogramSmall)
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
             .foregroundStyle(pair.0)
             .frame(width: size, height: size)
             .background(pair.1, in: RoundedRectangle(cornerRadius: Radius.md))
@@ -334,7 +338,7 @@ package struct Monogram: View {
         (Color(light: 0x9B3E17, dark: 0xFFBF91), Color(light: 0xFDEAD9, dark: 0x46281C)),
         (Color(light: 0x7141B1, dark: 0xCBAFFF), Color(light: 0xEFE7FF, dark: 0x34264B)),
         (Color(light: 0xB42C57, dark: 0xFFA8C8), Color(light: 0xFDE1ED, dark: 0x4A2437)),
-        (Color(light: 0xF8FAFF, dark: 0x1C2943), Color(light: 0x293041, dark: 0xDFE5F0))
+        (Color(light: 0x335B83, dark: 0xA4DFFF), Color(light: 0xE2F1FB, dark: 0x1C3C56))
     ]
 }
 

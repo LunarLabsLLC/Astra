@@ -16,7 +16,7 @@ struct HiddenCode: View {
 }
 
 struct CodeRow: View {
-    static let dividerInset = Size.touch + Space.s3
+    static let dividerInset = Size.touch + Space.s2
 
     let entry: EntryView
     var place: String?
@@ -27,12 +27,17 @@ struct CodeRow: View {
     @EnvironmentObject private var clock: CodeClock
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private var stackActions: Bool {
+        if case .hotp = entry.kind { return typeSize >= .xLarge }
+        return typeSize.isAccessibilitySize
+    }
+
     var body: some View {
         let now = clock.now
         let code = model.code(for: entry)
-        let layout = typeSize.isAccessibilitySize
+        let layout = stackActions
             ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
-            : AnyLayout(HStackLayout(spacing: Space.s2))
+            : AnyLayout(HStackLayout(spacing: 0))
         layout {
             Button(action: open) {
                 content(code: code, now: now)
@@ -70,11 +75,12 @@ struct CodeRow: View {
 
                 Button { model.copy(entry) } label: {
                     Image(systemName: "doc.on.doc")
+                        .font(.system(size: 16, weight: .medium))
                         .frame(width: Size.touch, height: Size.touch)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Palette.accent)
+                .foregroundStyle(Palette.textTertiary)
                 .accessibilityLabel("Copy code")
                 .accessibilityIdentifier("quick-copy-\(AccountText.title(entry))")
             }
@@ -88,50 +94,47 @@ struct CodeRow: View {
 
     @ViewBuilder
     private func content(code: CurrentCode?, now: Date) -> some View {
+        let subtitle = AccountText.subtitle(entry)
+        let reading = HStack(spacing: Space.s2) {
+            if case .totp(let period) = entry.kind {
+                Countdown(period: period, now: now, compact: true)
+            }
+            codeText(code: code, now: now)
+        }
         if typeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: Space.s1) {
                 avatar
                 title
-                if let subtitle = AccountText.subtitle(entry) {
-                    subtitleText(subtitle)
-                }
+                if let subtitle { subtitleText(subtitle) }
                 placeLine
-                Grid(alignment: .leading, verticalSpacing: Space.s1) {
-                    GridRow { codeText(code: code, now: now) }
-                    GridRow { secondLine(now: now).gridCellUnsizedAxes(.horizontal) }
-                }
+                reading.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             }
-            .padding(.vertical, Space.s3)
+            .padding(.top, Space.s3)
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            HStack(alignment: .center, spacing: Space.s3) {
+            HStack(spacing: Space.s2) {
                 avatar
-                Grid(alignment: .leading, horizontalSpacing: Space.s2, verticalSpacing: 2) {
-                    GridRow(alignment: .firstTextBaseline) {
-                        title
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        codeText(code: code, now: now)
-                            .gridColumnAlignment(.trailing)
-                    }
-                    GridRow(alignment: .center) {
-                        Group {
-                            if let subtitle = AccountText.subtitle(entry) {
-                                subtitleText(subtitle).lineLimit(1)
-                            } else {
-                                Color.clear.frame(height: 0)
-                            }
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Space.s2) {
+                            title.fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 0)
+                            reading
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        secondLine(now: now).gridCellUnsizedAxes(.horizontal)
-                    }
-                    if sameAccount || place != nil {
-                        GridRow {
-                            placeLine.lineLimit(1)
-                            Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            title.lineLimit(2)
+                            reading
                         }
                     }
+                    if let subtitle {
+                        subtitleText(subtitle)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
+                    placeLine
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .multilineTextAlignment(.leading)
             }
             .padding(.vertical, Space.s3)
             .frame(minHeight: place == nil ? Size.row : Size.rowWithLocation)
@@ -170,13 +173,6 @@ struct CodeRow: View {
             } else {
                 HiddenCode().frame(height: 28)
             }
-        }
-    }
-
-    @ViewBuilder
-    private func secondLine(now: Date) -> some View {
-        if case .totp(let period) = entry.kind {
-            Countdown(period: period, now: now)
         }
     }
 

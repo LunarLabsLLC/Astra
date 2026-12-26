@@ -195,6 +195,17 @@ class AppModelTest {
     }
 
     @Test
+    fun skipsRepeatedNamesButKeepsDistinctAccountLabels() = runTest(dispatcher) {
+        val model = created()
+        model.addGithub()
+        val entry = model.entries.single()
+        assertNull(AccountText.subtitle(entry.copy(label = "GitHub")))
+        assertEquals("work@example.com", AccountText.subtitle(entry.copy(label = "work@example.com", customName = "GitHub")))
+        assertEquals("CW", AccountText.monogram("Calder Works"))
+        assertEquals("L", AccountText.monogram("Local"))
+    }
+
+    @Test
     fun editsTheAccount() = runTest(dispatcher) {
         val model = created()
         model.addGithub()

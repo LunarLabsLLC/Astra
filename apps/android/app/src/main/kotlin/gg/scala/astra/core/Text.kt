@@ -8,13 +8,15 @@ import gg.scala.astra.ffi.PasswordStrength
 object AccountText {
     fun title(entry: EntryView): String = entry.customName ?: entry.issuer ?: entry.label
 
-    fun subtitle(entry: EntryView): String? = when {
-        entry.customName != null -> listOfNotNull(entry.issuer, entry.label).joinToString(" · ")
-        entry.issuer == null -> null
-        else -> entry.label
+    fun subtitle(entry: EntryView): String? {
+        val title = title(entry)
+        return listOfNotNull(entry.issuer, entry.label).filterNot { it == title }.joinToString(" · ").ifEmpty { null }
     }
 
-    fun monogram(title: String): String = title.firstOrNull()?.uppercase() ?: "?"
+    fun monogram(title: String): String {
+        val words = title.trim().split(Regex("\\s+"), limit = 3).filter { it.isNotBlank() }
+        return words.take(2).joinToString("") { it.substring(0, it.offsetByCodePoints(0, 1)) }.uppercase().ifEmpty { "?" }
+    }
 
     fun codeSettings(entry: EntryView): String = when (val kind = entry.kind) {
         is EntryKind.Totp -> "Time-based, ${entry.digits} digits, ${kind.periodSeconds} seconds"

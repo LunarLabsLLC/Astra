@@ -63,12 +63,18 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import gg.scala.astra.core.AccountText
 import gg.scala.astra.core.CodeText
 import gg.scala.astra.ui.theme.Palette
 import gg.scala.astra.ui.theme.Radius
@@ -214,10 +220,10 @@ fun TextInput(
             shape = RoundedCornerShape(Radius.md),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = Palette.accent,
-                unfocusedBorderColor = Palette.borderControl,
+                unfocusedBorderColor = if (search) Palette.borderSubtle else Palette.borderControl,
                 errorBorderColor = Palette.danger,
                 focusedContainerColor = Palette.surface,
-                unfocusedContainerColor = Palette.surface,
+                unfocusedContainerColor = if (search) Palette.sunken else Palette.surface,
                 errorContainerColor = Palette.surface,
                 cursorColor = Palette.accent,
             ),
@@ -287,12 +293,12 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 @Composable
 fun Monogram(title: String, size: Dp = Size.monogram) {
     val dark = isSystemInDarkTheme()
-    val tone = when (((title.firstOrNull()?.code ?: 0) + (title.getOrNull(1)?.code ?: 0) + title.length) % 6) {
+    val tone = when (title.lowercase().fold(0) { hash, char -> (hash * 31 + char.code) % 6 }) {
         1 -> if (dark) Color(0xFF7CE0CE) to Color(0xFF153B39) else Color(0xFF177366) to Color(0xFFDCF5EF)
         2 -> if (dark) Color(0xFFFFBF91) to Color(0xFF46281C) else Color(0xFF9B3E17) to Color(0xFFFDEAD9)
         3 -> if (dark) Color(0xFFCBAFFF) to Color(0xFF34264B) else Color(0xFF7141B1) to Color(0xFFEFE7FF)
         4 -> if (dark) Color(0xFFFFA8C8) to Color(0xFF4A2437) else Color(0xFFB42C57) to Color(0xFFFDE1ED)
-        5 -> if (dark) Color(0xFF1C2943) to Color(0xFFDFE5F0) else Color(0xFFF8FAFF) to Color(0xFF293041)
+        5 -> if (dark) Color(0xFFA4DFFF) to Color(0xFF1C3C56) else Color(0xFF335B83) to Color(0xFFE2F1FB)
         else -> Palette.accent to Palette.accentSubtle
     }
     Box(
@@ -301,22 +307,40 @@ fun Monogram(title: String, size: Dp = Size.monogram) {
             .background(tone.second, RoundedCornerShape(Radius.md)),
         contentAlignment = Alignment.Center,
     ) {
-        Text(title.firstOrNull()?.uppercase() ?: "?", style = Type.monogram, color = tone.first)
+        Text(remember(title) { AccountText.monogram(title) }, style = Type.monogram, color = tone.first, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
 @Composable
-fun Countdown(seconds: Int, period: Int, modifier: Modifier = Modifier) {
+fun Countdown(seconds: Int, period: Int, modifier: Modifier = Modifier, compact: Boolean = false) {
     val expiring = seconds <= CodeText.EXPIRING_SECONDS
     val tone = if (expiring) Palette.warning else Palette.accent
-    val track = Palette.countdownTrack
+    val fraction = (seconds.toFloat() / period.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val track = if (compact) Palette.borderSubtle else Palette.countdownTrack
+    if (compact) {
+        val diameter = with(LocalDensity.current) { (if (seconds > 99) 36.sp else 28.sp).toDp() }
+        Box(modifier.size(diameter).clearAndSetSemantics { contentDescription = "$seconds seconds left" }, contentAlignment = Alignment.Center) {
+            Canvas(Modifier.matchParentSize()) {
+                val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                val radius = size.minDimension / 2
+                drawCircle(track, radius, style = stroke)
+                drawArc(tone, -90f, 360 * fraction, false, center - Offset(radius, radius), GeometrySize(radius * 2, radius * 2), style = stroke)
+            }
+            Text(
+                "$seconds",
+                style = Type.labelSmall,
+                color = if (expiring) Palette.warning else Palette.textSecondary,
+                modifier = Modifier.padding(Space.s1),
+            )
+        }
+        return
+    }
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s2)) {
         Text("$seconds", style = Type.labelSmall, color = if (expiring) Palette.warning else Palette.textTertiary)
         Canvas(Modifier.width(48.dp).height(16.dp)) {
             val line = 2.dp.toPx()
             val y = (size.height - line) / 2
             drawRoundRect(track, Offset(0f, y), GeometrySize(size.width, line), CornerRadius(line))
-            val fraction = (seconds.toFloat() / period.coerceAtLeast(1)).coerceIn(0f, 1f)
             drawRoundRect(tone, Offset(0f, y), GeometrySize(size.width * fraction, line), CornerRadius(line))
         }
     }

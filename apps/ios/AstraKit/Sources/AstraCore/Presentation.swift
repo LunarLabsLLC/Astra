@@ -7,10 +7,9 @@ package enum AccountText {
     }
 
     package static func subtitle(_ entry: EntryView) -> String? {
-        if entry.customName != nil {
-            return [entry.issuer, entry.label].compactMap { $0 }.joined(separator: " · ")
-        }
-        return entry.issuer == nil ? nil : entry.label
+        let title = title(entry)
+        let fields = [entry.issuer, entry.label].compactMap { $0 }.filter { $0 != title }
+        return fields.isEmpty ? nil : fields.joined(separator: " · ")
     }
 
     package static func place(vault: String, folder: String?) -> String {
@@ -26,7 +25,8 @@ package enum AccountText {
     }
 
     package static func monogram(_ title: String) -> String {
-        title.first.map { String($0).uppercased() } ?? "?"
+        let initials = title.split(whereSeparator: { $0.isWhitespace }).prefix(2).compactMap(\.first)
+        return initials.isEmpty ? "?" : String(String(initials).uppercased().prefix(2))
     }
 
     package static func codeSettings(_ entry: EntryView) -> String {

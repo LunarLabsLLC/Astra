@@ -64,16 +64,10 @@ package struct CodesView: View {
             .navigationTitle("Codes")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    StarSlot(size: 32)
-                }
-                ToolbarItem(placement: .principal) {
-                    Text("Codes").textStyle(.title2).accessibilityAddTraits(.isHeader)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { adding = .menu } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("Add account")
-                        .accessibilityIdentifier("add-account")
+                if #available(iOS 26, *) {
+                    header.sharedBackgroundVisibility(.hidden)
+                } else {
+                    header
                 }
             }
             .navigationDestination(item: $detail) { entry in
@@ -91,8 +85,23 @@ package struct CodesView: View {
         .confirmTrash($trashing)
     }
 
+    @ToolbarContentBuilder
+    private var header: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            StarSlot(size: 28)
+        }
+        ToolbarItem(placement: .principal) {
+            Text("Codes").textStyle(.title2).accessibilityAddTraits(.isHeader)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button { adding = .menu } label: { Image(systemName: "plus") }
+                .accessibilityLabel("Add account")
+                .accessibilityIdentifier("add-account")
+        }
+    }
+
     private func searchField(_ data: VaultData) -> some View {
-        FieldBox(focused: searching) {
+        FieldBox(focused: searching, search: true) {
             Image(systemName: "magnifyingglass").foregroundStyle(Palette.textSecondary).accessibilityHidden(true)
             TextField("", text: $query, prompt: Text(filter.flatMap { data.vault($0)?.name }.map { "Search \($0)" } ?? "Search all vaults").foregroundStyle(Palette.textTertiary))
                 .textStyle(.body)
@@ -101,6 +110,7 @@ package struct CodesView: View {
                 .autocorrectionDisabled()
                 .focused($searching)
                 .submitLabel(.search)
+                .accessibilityLabel("Search accounts")
                 .accessibilityIdentifier("search")
             if !query.isEmpty {
                 Button { query = "" } label: { Image(systemName: "xmark").foregroundStyle(Palette.textSecondary) }
