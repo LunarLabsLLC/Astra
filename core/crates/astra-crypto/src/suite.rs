@@ -7,11 +7,7 @@ pub enum Suite {
 }
 
 impl Suite {
-    pub const SEALING: Self = if cfg!(feature = "xwing-writes") {
-        Self::Two
-    } else {
-        Self::One
-    };
+    pub const SEALING: Self = Self::Two;
 
     pub const fn id(self) -> u64 {
         match self {

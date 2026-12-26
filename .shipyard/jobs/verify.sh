@@ -20,7 +20,6 @@ cargo deny --locked --exclude astra-desktop --features astra-ffi/bindgen --confi
 useradd --create-home --uid 1001 ci 2>/dev/null || true
 chown -R ci: /w "${CARGO_HOME:-/usr/local/cargo}" "${RUSTUP_HOME:-/usr/local/rustup}"
 runuser -u ci -- env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-/usr/local/cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-/usr/local/rustup}" CARGO_TERM_COLOR=always RUSTUP_AUTO_INSTALL=0 cargo test --locked
-runuser -u ci -- env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-/usr/local/cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-/usr/local/rustup}" CARGO_TERM_COLOR=always RUSTUP_AUTO_INSTALL=0 cargo test --locked --features astra-crypto/xwing-writes
 python3 -I ../spec/tools/check_vectors.py
 cargo test -p astra-crypto --locked --test secret_types
 cargo build --release --locked

@@ -12,7 +12,6 @@ argon2-rustcrypto = ["dep:argon2"]
 argon2-libsodium = []
 hpke-rustcrypto = ["dep:hpke", "dep:x25519-dalek"]
 hpke-libsodium = []
-xwing-writes = []
 
 [dependencies]
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"], optional = true }
