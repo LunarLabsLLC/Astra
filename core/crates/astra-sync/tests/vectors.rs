@@ -862,7 +862,7 @@ fn qr_json(qr: &PairingQr) -> Value {
         "pairing_id_hex": hex::encode(qr.pairing_id()),
         "read_secret_hex": hex::encode(qr.read_secret()),
         "read_secret_hash_hex": hex::encode(qr.read_secret_hash()),
-        "dek_pub_hex": hex::encode(qr.dek_pub().to_bytes()),
+        "dek_pub_hex": hex::encode(qr.dek_pub().unwrap().as_bytes()),
         "dsk_pub_hex": hex::encode(qr.dsk_pub().to_bytes()),
         "server": qr.server(),
         "expiry": qr.expiry(),
@@ -941,7 +941,7 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         commit: ByteArray::new(astra_sync::pairing_commitment(&[0x91; 32])),
         expiry: 1_700_000_600_000,
         server: "http://sync.scala.gg/astra".to_owned(),
-        dek_pub: ByteArray::new(dek.public_key().to_bytes()),
+        dek_pub: ByteArray::new(dek.public_key().fingerprint()),
         dsk_pub: ByteArray::new(dsk.verifying_key().to_bytes()),
         pairing_id: ByteArray::new([0x88; ID_LEN]),
         read_secret: ByteArray::new([0x99; 32]),
@@ -951,7 +951,7 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         commit: ByteArray::new(astra_sync::pairing_commitment(&[0x91; 32])),
         expiry: 1_700_000_600_000,
         server: SERVER.to_owned(),
-        dek_pub: ByteArray::new(dek.public_key().to_bytes()),
+        dek_pub: ByteArray::new(dek.public_key().fingerprint()),
         dsk_pub: ByteArray::new(dsk.verifying_key().to_bytes()),
         pairing_id: ByteArray::new([0x88; ID_LEN]),
         read_secret: ByteArray::new([0x99; 32]),
@@ -962,7 +962,7 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         commit: ByteArray::new(astra_sync::pairing_commitment(&[0x91; 32])),
         expiry: 1_700_000_600_000,
         server: SERVER.to_owned(),
-        dek_pub: ByteArray::new(dek.public_key().to_bytes()),
+        dek_pub: ByteArray::new(dek.public_key().fingerprint()),
         dsk_pub: ByteArray::new(dsk.verifying_key().to_bytes()),
         pairing_id: ByteArray::new([0x88; ID_LEN]),
     });
@@ -1027,21 +1027,21 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
     let bad_suite_sealed = cbor::encode(&RawSealedPairing {
         v: astra_sync::PAIRING_VERSION,
         ct: ByteBuf::from(sealed.ciphertext.clone()),
-        enc: ByteArray::new(sealed.encapped),
+        enc: ByteArray::new(sealed.encapped.as_slice().try_into().unwrap()),
         suite: 99,
         pairing_id: ByteArray::new(sealed.pairing_id),
     });
     let bad_ver_sealed = cbor::encode(&RawSealedPairing {
         v: 1,
         ct: ByteBuf::from(sealed.ciphertext.clone()),
-        enc: ByteArray::new(sealed.encapped),
+        enc: ByteArray::new(sealed.encapped.as_slice().try_into().unwrap()),
         suite: 1,
         pairing_id: ByteArray::new(sealed.pairing_id),
     });
     let short_ct_sealed = cbor::encode(&RawSealedPairing {
         v: astra_sync::PAIRING_VERSION,
         ct: ByteBuf::from(vec![0u8; 15]),
-        enc: ByteArray::new(sealed.encapped),
+        enc: ByteArray::new(sealed.encapped.as_slice().try_into().unwrap()),
         suite: 1,
         pairing_id: ByteArray::new(sealed.pairing_id),
     });
@@ -1067,11 +1067,11 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         "keys": {
             "dek": {
                 "seed_hex": hex::encode([0x41u8; 32]),
-                "public_hex": hex::encode(dek.public_key().to_bytes()),
+                "public_hex": hex::encode(dek.public_key().as_bytes()),
             },
             "other_dek": {
                 "seed_hex": hex::encode([0x42u8; 32]),
-                "public_hex": hex::encode(other_dek.public_key().to_bytes()),
+                "public_hex": hex::encode(other_dek.public_key().as_bytes()),
             },
             "dsk": {
                 "seed_hex": hex::encode([0x43u8; 32]),

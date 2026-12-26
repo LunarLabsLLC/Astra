@@ -1128,11 +1128,13 @@ fn pairing_retries_registry_without_consuming_the_mailbox_again() {
     .unwrap();
     let (_, _, code) = session.reveal(&challenge, now).unwrap();
     session.accept_reveal(204, code).unwrap();
+    let dek_pub = session.qr().dek_pub().unwrap().clone();
     let offer = PairingOffer {
         state: Mutex::new(Some(ReceiverPairing::Offered(session))),
     };
     let code = code.formatted();
-    let qr = PairingQr::from_cbor(offer.qr().unwrap().bytes()).unwrap();
+    let mut qr = PairingQr::from_cbor(offer.qr().unwrap().bytes()).unwrap();
+    qr.set_revealed_dek_pub(dek_pub.as_bytes()).unwrap();
     let payload = PairingPayload::new(
         Zeroizing::new([0x44; 32]),
         0,

@@ -590,7 +590,10 @@ impl SyncState {
             encryption,
         };
         if self.registry.active(self.device) != Some(identity.signer.verifying_key())
-            || self.registry.encryption_key(self.device) != Some(identity.encryption_public()?)
+            || !self
+                .registry
+                .encryption_key(self.device)
+                .is_some_and(|key| key.belongs_to(&identity.encryption))
             || !self.vault_ids().eq(self.receipts.keys().copied())
             || !self.vault_ids().eq(self.received.keys().copied())
         {
@@ -630,25 +633,25 @@ impl SyncState {
             self.epoch(),
             self.registry.keyring().ok_or(VaultError::Tampered)?,
         )?;
-        let recovery_public = keyring.recovery.map(|public| public.seal);
+        let recovery_public = keyring.recovery.as_ref().map(|public| public.seal.clone());
         if recovery_public.is_some() != recovery_blob.is_some() {
             return Err(VaultError::Tampered);
         }
         check_recovery(
             &self.registry,
             &keyring,
-            recovery_public,
+            recovery_public.clone(),
             recovery_blob,
             None,
         )?;
         let wrapping = user_key.derive(Purpose::KeyWrap);
-        if let (Some(public), Some(blob)) = (recovery_public, recovery_blob) {
+        if let (Some(public), Some(blob)) = (recovery_public.as_ref(), recovery_blob) {
             slots.push(Change::Slot(RECOVERY_SLOT, blob.to_vec()));
             for (name, context) in [
                 (RECOVERY_PUBLIC_SLOT, WrapContext::RecoveryPublicKey),
                 (RECOVERY_DISPLAYED_SLOT, WrapContext::RecoveryKeyDisplayed),
             ] {
-                let sealed = WrappedKey::seal_bytes(&wrapping, &context, &public.to_bytes())?;
+                let sealed = WrappedKey::seal_bytes(&wrapping, &context, &public.fingerprint())?;
                 slots.push(Change::Slot(name, sealed.to_cbor()));
             }
         }
@@ -1355,7 +1358,8 @@ impl VaultStore {
         let new_account = AccountId(crate::envelope::random_id()?);
         let mut keyring = Keyring::generate(None)?;
         let personal = self.registry.personal();
-        let encryption = SealingKey::from_seed(&self.encryption)?.public_key();
+        let encryption =
+            SealingKey::from_seed_for_suite(Suite::SEALING, &self.encryption)?.public_key();
         let (mut registry, mut entries) = new_registry(
             new_account,
             &self.user_key,
@@ -1381,8 +1385,14 @@ impl VaultStore {
         let mut recovery_public = None;
         if self.recovery_public.is_some() {
             let recovery_key = RecoveryKey::generate()?;
-            let (changes, recovery_keyring, public) =
-                self.recovery_changes(&mut registry, &keyring, &recovery_key, false, true)?;
+            let (changes, recovery_keyring, public) = self.recovery_changes(
+                &mut registry,
+                &keyring,
+                &recovery_key,
+                false,
+                true,
+                Suite::SEALING,
+            )?;
             for change in changes {
                 match change {
                     Change::Registry(entry) => entries.push(entry),
@@ -1730,8 +1740,12 @@ impl VaultStore {
         else {
             return Err(VaultError::InvalidField);
         };
+        let suite = registry
+            .encryption_key(self.device)
+            .ok_or(VaultError::KeyUpdateRequired)?
+            .suite();
         let opened = open_rotation_blob(
-            &SealingKey::from_seed(&self.encryption)?,
+            &SealingKey::from_seed_for_suite(suite, &self.encryption)?,
             keys.blob,
             &ExpectedRotationBlob {
                 account: registry.account(),
@@ -1755,14 +1769,14 @@ impl VaultStore {
         let replaced =
             registry.recovery().map(|info| info.id) != base.registry.recovery().map(|info| info.id);
         let recovery_public = if replaced {
-            keyring.recovery.map(|public| public.seal)
+            keyring.recovery.as_ref().map(|public| public.seal.clone())
         } else {
-            self.recovery_public
+            self.recovery_public.clone()
         };
         check_recovery(
             registry,
             &keyring,
-            recovery_public,
+            recovery_public.clone(),
             keys.recovery_blob,
             None,
         )?;
@@ -1795,7 +1809,7 @@ impl VaultStore {
             &self.user_key,
             EpochRecovery {
                 blob: install.recovery_blob.clone(),
-                public: install.recovery_public,
+                public: install.recovery_public.clone(),
                 displayed: self.recovery_displayed,
                 backup_auth: install.keyring.backup_auth(),
             },

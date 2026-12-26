@@ -1,6 +1,6 @@
 use astra_crypto::{
-    Argon2Profile, ENCAPPED_KEY_LEN, KEY_LEN, NONCE_LEN, Nonce, Purpose, RecoveryKey, SealedKey,
-    SealingPublicKey, SubKey, Suite, SymmetricKey, TAG_LEN, WRAPPED_KEY_LEN, seal_key,
+    Argon2Profile, KEY_LEN, NONCE_LEN, Nonce, Purpose, RecoveryKey, SealedKey, SealingPublicKey,
+    SubKey, Suite, SymmetricKey, TAG_LEN, WRAPPED_KEY_LEN, seal_key,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -128,7 +128,8 @@ impl BackupFile {
             return Err(VaultError::InvalidField);
         }
         let backup_key = SymmetricKey::generate()?;
-        let aad = header_aad(created);
+        let suite = recovery.map_or(Suite::One, SealingPublicKey::suite);
+        let aad = header_aad(suite, created);
         let recovery = recovery
             .map(|public| seal_key(public, BACKUP_SEAL_INFO, &aad, &backup_key))
             .transpose()?;
@@ -160,6 +161,12 @@ impl BackupFile {
         })
     }
 
+    fn suite(&self) -> Suite {
+        self.recovery
+            .as_ref()
+            .map_or(Suite::One, |sealed| sealed.suite)
+    }
+
     pub fn created(&self) -> u64 {
         self.created
     }
@@ -178,12 +185,12 @@ impl BackupFile {
             ct: ByteBuf::from(self.ciphertext.clone()),
             mac: self.mac.map(ByteArray::new),
             nonce: ByteArray::new(*self.nonce.as_bytes()),
-            suite: Suite::One.id(),
+            suite: self.suite().id(),
             created: self.created,
             password: self.password.map(|slot| ByteBuf::from(slot.to_cbor())),
-            recovery: self.recovery.map(|sealed| WireRecoverySlot {
+            recovery: self.recovery.as_ref().map(|sealed| WireRecoverySlot {
                 ct: ByteArray::new(sealed.ciphertext),
-                enc: ByteArray::new(sealed.encapped),
+                enc: ByteBuf::from(sealed.encapped.clone()),
             }),
         })
     }
@@ -193,7 +200,11 @@ impl BackupFile {
         if wire.v != FORMAT_VERSION {
             return Err(VaultError::UnsupportedVersion);
         }
-        Suite::from_id(wire.suite).ok_or(VaultError::UnsupportedSuite)?;
+        let suite = match &wire.recovery {
+            Some(slot) => Suite::from_sealed(wire.suite, &slot.enc),
+            None => Suite::from_id(wire.suite),
+        }
+        .ok_or(VaultError::UnsupportedSuite)?;
         if wire.ct.len() < TAG_LEN
             || (wire.password.is_none() && wire.recovery.is_none())
             || wire.recovery.is_some() != wire.mac.is_some()
@@ -203,7 +214,8 @@ impl BackupFile {
         Ok(Self {
             created: wire.created,
             recovery: wire.recovery.map(|slot| SealedKey {
-                encapped: slot.enc.into_array(),
+                suite,
+                encapped: slot.enc.into_vec(),
                 ciphertext: slot.ct.into_array(),
             }),
             password: wire
@@ -217,10 +229,10 @@ impl BackupFile {
     }
 
     pub fn open(&self, unlock: BackupUnlock<'_>) -> Result<BackupContents, VaultError> {
-        let aad = header_aad(self.created);
+        let aad = header_aad(self.suite(), self.created);
         let (backup_key, recovery_key) = match unlock {
             BackupUnlock::RecoveryKey(recovery_key) => (
-                recovery_key.sealing_key()?.open_key(
+                recovery_key.sealing_key_for_suite(self.suite())?.open_key(
                     BACKUP_SEAL_INFO,
                     &aad,
                     self.recovery.as_ref().ok_or(VaultError::NotFound)?,
@@ -710,8 +722,8 @@ pub(crate) fn derive_restored_vault_id(
     }
 }
 
-fn header_aad(created: u64) -> Vec<u8> {
-    encode(&(BACKUP_LABEL, FORMAT_VERSION, Suite::One.id(), created))
+fn header_aad(suite: Suite, created: u64) -> Vec<u8> {
+    encode(&(BACKUP_LABEL, FORMAT_VERSION, suite.id(), created))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -732,7 +744,7 @@ struct WireBackup {
 #[derive(Serialize, Deserialize)]
 struct WireRecoverySlot {
     ct: ByteArray<WRAPPED_KEY_LEN>,
-    enc: ByteArray<ENCAPPED_KEY_LEN>,
+    enc: ByteBuf,
 }
 
 #[derive(Serialize, Deserialize)]

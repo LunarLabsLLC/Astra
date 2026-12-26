@@ -7,6 +7,7 @@ use crate::{
 };
 
 pub const RK_CHECK_LABEL: &str = "astra/v1/rk-check";
+pub const RK_XWING_SEAL_LABEL: &str = "astra/v2/recovery-seal";
 pub const RK_CHECK_LEN: usize = 3;
 pub const RK_SYMBOLS: usize = 56;
 pub const RK_GROUP_LEN: usize = 4;
@@ -93,6 +94,15 @@ impl RecoveryKey {
 
     pub fn sealing_key(&self) -> Result<SealingKey, CryptoError> {
         SealingKey::from_subkey(&self.0.derive(Purpose::RecoverySeal))
+    }
+
+    pub fn sealing_key_for_suite(&self, suite: crate::Suite) -> Result<SealingKey, CryptoError> {
+        match suite {
+            crate::Suite::One => self.sealing_key(),
+            crate::Suite::Two => {
+                SealingKey::from_seed_for_suite(suite, &self.0.derive_labelled(RK_XWING_SEAL_LABEL))
+            }
+        }
     }
 
     pub fn wrapping_key(&self) -> SubKey {
@@ -184,7 +194,7 @@ mod tests {
             vectors.recovery_signing_public_key_hex
         );
         assert_eq!(
-            hex::encode(key.sealing_key().unwrap().public_key().to_bytes()),
+            hex::encode(key.sealing_key().unwrap().public_key().as_bytes()),
             vectors.recovery_sealing_public_key_hex
         );
         assert_eq!(

@@ -151,10 +151,16 @@ impl SymmetricKey {
         bytes
     }
 
-    fn expand(&self, label: &str, output: &mut [u8; KEY_LEN]) {
+    pub(crate) fn expand(&self, label: &str, output: &mut [u8; KEY_LEN]) {
         Hkdf::<Sha256>::new(None, self.0.as_slice())
             .expand(label.as_bytes(), output)
             .expect("32 bytes is a valid HKDF-SHA-256 output length");
+    }
+
+    pub(crate) fn derive_labelled(&self, label: &str) -> Self {
+        let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
+        self.expand(label, &mut bytes);
+        Self(bytes)
     }
 }
 

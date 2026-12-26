@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use astra_crypto::{
-    KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SIGNATURE_LEN,
-    SealingPublicKey, Signature, SigningKey, TAG_LEN, VerifyingKey, sha256,
+    KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, SIGNATURE_LEN, SealingPublicKey, Signature,
+    SigningKey, Suite, TAG_LEN, VerifyingKey, sha256,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -12,6 +12,7 @@ use crate::{AccountId, DeviceId, ID_LEN, VaultError, VaultId, VaultKind};
 
 pub(crate) const ENTRY_SIGNATURE_LABEL: &[u8] = b"astra/v1/registry-entry";
 pub(crate) const REGISTRY_VERSION: u64 = 3;
+pub(crate) const REGISTRY_VERSION_XWING: u64 = 4;
 pub const MAX_ENTRY_LEN: usize = 16 * 1024;
 pub const MAX_ACTIVE_DEVICES: usize = 50;
 pub const MAX_VAULTS: usize = 100;
@@ -149,7 +150,9 @@ impl EntryKind {
             } => {
                 wire.device = Some(ByteArray::new(device.0));
                 wire.dsk_pub = Some(ByteArray::new(key.to_bytes()));
-                wire.dek_pub = encryption.map(|key| ByteArray::new(key.to_bytes()));
+                wire.dek_pub = encryption
+                    .as_ref()
+                    .map(|key| ByteBuf::from(key.as_bytes().to_vec()));
                 wire.personal = Some(ByteArray::new(personal.0));
                 wire.server = Some(server.clone());
                 wire.recovery = recovery.as_deref().map(WireRecovery::from_info);
@@ -162,7 +165,9 @@ impl EntryKind {
             } => {
                 wire.device = Some(ByteArray::new(device.0));
                 wire.dsk_pub = Some(ByteArray::new(key.to_bytes()));
-                wire.dek_pub = encryption.map(|key| ByteArray::new(key.to_bytes()));
+                wire.dek_pub = encryption
+                    .as_ref()
+                    .map(|key| ByteBuf::from(key.as_bytes().to_vec()));
                 wire.via = Some(via.name().to_owned());
             }
             Self::RevokeDevice { device, last } => {
@@ -187,7 +192,7 @@ impl EntryKind {
                 recovery_blob,
             } => {
                 wire.uk_id = Some(ByteArray::new(*user_key));
-                wire.uek_pub = Some(ByteArray::new(uek.to_bytes()));
+                wire.uek_pub = Some(ByteBuf::from(uek.as_bytes().to_vec()));
                 wire.ask_pub = Some(ByteArray::new(ask.to_bytes()));
                 wire.sealed = Some(
                     sealed
@@ -225,10 +230,11 @@ impl EntryKind {
             VerifyingKey::from_bytes(&wire.dsk_pub.ok_or(VaultError::Malformed)?.into_array())
                 .map_err(VaultError::from)
         };
-        let encryption = || {
-            let key = wire.dek_pub.ok_or(VaultError::Malformed)?.into_array();
-            Ok::<_, VaultError>(Some(SealingPublicKey::from_bytes(key)?))
+        let sealing = |field: &Option<ByteBuf>| -> Result<SealingPublicKey, VaultError> {
+            let bytes = field.as_ref().ok_or(VaultError::Malformed)?;
+            Ok(SealingPublicKey::from_bytes_auto(bytes.as_slice())?)
         };
+        let encryption = || Ok::<_, VaultError>(Some(sealing(&wire.dek_pub)?));
         let recovery = || {
             wire.recovery
                 .as_ref()
@@ -268,9 +274,7 @@ impl EntryKind {
             },
             "epoch" => Self::Epoch {
                 user_key: wire.uk_id.ok_or(VaultError::Malformed)?.into_array(),
-                uek: SealingPublicKey::from_bytes(
-                    wire.uek_pub.ok_or(VaultError::Malformed)?.into_array(),
-                )?,
+                uek: sealing(&wire.uek_pub)?,
                 ask: VerifyingKey::from_bytes(
                     &wire.ask_pub.ok_or(VaultError::Malformed)?.into_array(),
                 )?,
@@ -356,11 +360,15 @@ impl Entry {
     pub(crate) fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
         let signed: WireEntry = decode_canonical(bytes, MAX_ENTRY_LEN)?;
         let wire: WireBody = decode_canonical(&signed.body, MAX_ENTRY_LEN)?;
-        if wire.v != REGISTRY_VERSION {
+        if wire.v != REGISTRY_VERSION && wire.v != REGISTRY_VERSION_XWING {
             return Err(VaultError::UnsupportedVersion);
         }
         if signed.sigs.is_empty() || signed.sigs.len() > 2 {
             return Err(VaultError::Malformed);
+        }
+        let kind = EntryKind::from_wire(&wire.kind, &wire.body)?;
+        if wire.v != entry_version(&kind) {
+            return Err(VaultError::UnsupportedVersion);
         }
         Ok(Self {
             version: wire.v,
@@ -368,7 +376,7 @@ impl Entry {
             seq: wire.seq,
             prev: wire.prev.into_array(),
             epoch: wire.epoch,
-            kind: EntryKind::from_wire(&wire.kind, &wire.body)?,
+            kind,
             signer: wire.signer.to_signer()?,
             body: signed.body.into_vec(),
             signatures: signed
@@ -445,16 +453,8 @@ impl Registry {
             EntryKind::Genesis { device, .. } => Signer::Device(*device),
             _ => return Err(VaultError::InvalidField),
         };
-        let entry = Entry::sign(
-            REGISTRY_VERSION,
-            account,
-            0,
-            [0; KEY_LEN],
-            0,
-            kind,
-            signer,
-            keys,
-        );
+        let version = entry_version(&kind);
+        let entry = Entry::sign(version, account, 0, [0; KEY_LEN], 0, kind, signer, keys);
         let bytes = entry.to_cbor();
         Ok((Self::from_genesis(&entry)?, bytes))
     }
@@ -507,7 +507,7 @@ impl Registry {
                 *device,
                 DeviceRecord {
                     key: *key,
-                    encryption: *encryption,
+                    encryption: encryption.clone(),
                     added: 0,
                     removed: None,
                     last: BTreeMap::new(),
@@ -531,8 +531,9 @@ impl Registry {
     ) -> Result<Vec<u8>, VaultError> {
         let (seq, prev) = self.head();
         let epoch = self.epoch_after(&kind)?;
+        let version = entry_version(&kind);
         let entry = Entry::sign(
-            REGISTRY_VERSION,
+            version,
             self.account,
             seq.checked_add(1).ok_or(VaultError::InvalidField)?,
             prev,
@@ -711,7 +712,7 @@ impl Registry {
                     *device,
                     DeviceRecord {
                         key: *key,
-                        encryption: *encryption,
+                        encryption: encryption.clone(),
                         added: entry.seq,
                         removed: None,
                         last: BTreeMap::new(),
@@ -757,7 +758,7 @@ impl Registry {
                 }
                 self.keyring = Some(keyring.clone());
                 self.user_key = Some(*user_key);
-                self.uek = Some(*uek);
+                self.uek = Some(uek.clone());
                 self.ask = Some(*ask);
                 self.epoch = entry.epoch;
             }
@@ -837,7 +838,7 @@ impl Registry {
         self.devices
             .get(&device)
             .filter(|record| record.removed.is_none())
-            .and_then(|record| record.encryption)
+            .and_then(|record| record.encryption.clone())
     }
 
     pub(crate) fn epoch(&self) -> u64 {
@@ -861,7 +862,7 @@ impl Registry {
     }
 
     pub(crate) fn account_keys(&self) -> Option<(SealingPublicKey, VerifyingKey)> {
-        self.uek.zip(self.ask)
+        self.uek.clone().zip(self.ask)
     }
 
     pub(crate) fn vaults(&self) -> &BTreeMap<VaultId, VaultKind> {
@@ -951,6 +952,23 @@ pub(crate) fn server_url(url: &str) -> Result<(), VaultError> {
         return Err(VaultError::InvalidField);
     }
     Ok(())
+}
+
+fn entry_version(kind: &EntryKind) -> u64 {
+    let uses_xwing = match kind {
+        EntryKind::Genesis { encryption, .. } | EntryKind::AddDevice { encryption, .. } => {
+            encryption
+                .as_ref()
+                .is_some_and(|key| key.suite() == Suite::Two)
+        }
+        EntryKind::Epoch { uek, .. } => uek.suite() == Suite::Two,
+        _ => false,
+    };
+    if uses_xwing {
+        REGISTRY_VERSION_XWING
+    } else {
+        REGISTRY_VERSION
+    }
 }
 
 fn sealed_keyring(wire: &WireFields) -> Result<SealedKeyring, VaultError> {
@@ -1081,13 +1099,13 @@ struct WireFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ask_pub: Option<ByteArray<PUBLIC_KEY_LEN>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    dek_pub: Option<ByteArray<SEALING_PUBLIC_KEY_LEN>>,
+    dek_pub: Option<ByteBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dsk_pub: Option<ByteArray<PUBLIC_KEY_LEN>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     keyring: Option<WireSealed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    uek_pub: Option<ByteArray<SEALING_PUBLIC_KEY_LEN>>,
+    uek_pub: Option<ByteBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     personal: Option<ByteArray<ID_LEN>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1828,7 +1846,7 @@ mod tests {
         ]);
         let epoch_fields = || WireFields {
             uk_id: Some(ByteArray::new([0x66; KEY_LEN])),
-            uek_pub: Some(ByteArray::new(uek().to_bytes())),
+            uek_pub: Some(ByteBuf::from(uek().as_bytes().to_vec())),
             ask_pub: Some(ByteArray::new(ask().to_bytes())),
             keyring: Some(WireSealed::from_keyring(&next_keyring())),
             sealed: Some(Vec::new()),
@@ -2028,13 +2046,13 @@ mod tests {
             "description": "Account registry entries, version 3: deterministic CBOR {body: bstr(entry_body), sigs: [ed25519]}; entry_body is {v, seq, body, prev, type, epoch, signer, account}; prev is SHA-256 of the previous entry_body; each signature covers \"astra/v1/registry-entry\" || entry_body. Genesis and add-device carry dek_pub (X25519) and are never self-signed. replace-device is always co-signed by the device it retires. An epoch entry carries uk_id, uek_pub (X25519), ask_pub (Ed25519), keyring and sealed, the blob hash for every device active after the entry other than its signer, sorted by device id. set-recovery always names a key, and vault-add only adds personal vaults. A server entry, signed by an active device, pins {url, receipt_key} once",
             "confirmed_by": "SHA-256 of each body, every Ed25519 signature and every Ed25519 and X25519 public key from its seed checked with the Python cryptography package; every body and entry rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the public keys, the recovery id and the signatures from this file",
             "keys": {
-                "first": {"seed_hex": hex::encode([1u8; KEY_LEN]), "public_hex": key(&keys.first), "dek_seed_hex": hex::encode([0x41u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x41).to_bytes())},
-                "second": {"seed_hex": hex::encode([2u8; KEY_LEN]), "public_hex": key(&keys.second), "dek_seed_hex": hex::encode([0x42u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x42).to_bytes())},
-                "third": {"seed_hex": hex::encode([3u8; KEY_LEN]), "public_hex": key(&keys.third), "dek_seed_hex": hex::encode([0x43u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x43).to_bytes())},
-                "fourth": {"seed_hex": hex::encode([4u8; KEY_LEN]), "public_hex": key(&keys.fourth), "dek_seed_hex": hex::encode([0x44u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x44).to_bytes())},
+                "first": {"seed_hex": hex::encode([1u8; KEY_LEN]), "public_hex": key(&keys.first), "dek_seed_hex": hex::encode([0x41u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x41).as_bytes())},
+                "second": {"seed_hex": hex::encode([2u8; KEY_LEN]), "public_hex": key(&keys.second), "dek_seed_hex": hex::encode([0x42u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x42).as_bytes())},
+                "third": {"seed_hex": hex::encode([3u8; KEY_LEN]), "public_hex": key(&keys.third), "dek_seed_hex": hex::encode([0x43u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x43).as_bytes())},
+                "fourth": {"seed_hex": hex::encode([4u8; KEY_LEN]), "public_hex": key(&keys.fourth), "dek_seed_hex": hex::encode([0x44u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x44).as_bytes())},
                 "recovery": {"recovery_key_hex": hex::encode([5u8; KEY_LEN]), "public_hex": key(&keys.recovery), "recovery_id_hex": hex::encode(keys.recovery_id)},
                 "next_recovery": {"recovery_key_hex": hex::encode([6u8; KEY_LEN]), "public_hex": key(&keys.next_recovery), "recovery_id_hex": hex::encode(keys.next_recovery_id)},
-                "uek": {"seed_hex": hex::encode([0x51u8; KEY_LEN]), "public_hex": hex::encode(uek().to_bytes())},
+                "uek": {"seed_hex": hex::encode([0x51u8; KEY_LEN]), "public_hex": hex::encode(uek().as_bytes())},
                 "ask": {"seed_hex": hex::encode([0x52u8; KEY_LEN]), "public_hex": hex::encode(ask().to_bytes())},
                 "receipt": {"seed_hex": hex::encode([0x71u8; KEY_LEN]), "public_hex": hex::encode(receipt_signing_key().to_bytes())},
             },

@@ -39,10 +39,11 @@ pub use connect::{
 pub use error::SyncError;
 pub use pairing::{
     MAX_PAIRING_PAYLOAD_LEN, MAX_PAIRING_QR_LEN, MAX_PAIRING_RECEIPTS, PAIRING_BLOB_INFO,
-    PAIRING_CHALLENGE_ID_LABEL, PAIRING_COMMIT_LABEL, PAIRING_ID_LEN, PAIRING_OFFLINE_SERVER,
-    PAIRING_TRANSCRIPT_LABEL, PAIRING_VERSION, PairingPayload, PairingQr, READ_SECRET_LEN,
-    SealedPairingPayload, VerificationCode, pairing_aad, pairing_commitment,
-    pairing_transcript_hash, pairing_verification_code,
+    PAIRING_CHALLENGE_ID_LABEL, PAIRING_COMMIT_LABEL, PAIRING_DEK_HASH_LABEL, PAIRING_ID_LEN,
+    PAIRING_OFFLINE_SERVER, PAIRING_TRANSCRIPT_LABEL, PAIRING_VERSION, PAIRING_VERSION_XWING,
+    PairingPayload, PairingQr, READ_SECRET_LEN, SealedPairingPayload, VerificationCode,
+    pairing_aad, pairing_commitment, pairing_dek_hash, pairing_transcript_hash,
+    pairing_verification_code,
 };
 pub use pairing_session::{
     PAIRING_TTL_MS, PairingAppend, PairingBootstrap, PairingMailbox, PairingOffer, PairingRead,

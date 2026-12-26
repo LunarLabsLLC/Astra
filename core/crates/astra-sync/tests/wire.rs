@@ -707,7 +707,7 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
     let decoded_qr = PairingQr::from_cbor(encoded_qr.as_slice()).unwrap();
     assert_eq!(decoded_qr.pairing_id(), qr.pairing_id());
     assert_eq!(decoded_qr.read_secret_hash(), sha256(&[0x99; 32]));
-    assert_eq!(decoded_qr.dek_pub(), qr.dek_pub());
+    assert_eq!(decoded_qr.dek_pub().unwrap(), qr.dek_pub().unwrap());
     assert_eq!(decoded_qr.dsk_pub(), qr.dsk_pub());
     assert_eq!(decoded_qr.server(), qr.server());
     assert_eq!(decoded_qr.expiry(), qr.expiry());

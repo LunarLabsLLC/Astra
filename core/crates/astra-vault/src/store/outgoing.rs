@@ -314,7 +314,10 @@ impl VaultStore {
         let password_reentry = seals.password_missing()
             && (self.account.password_reentry
                 || db::slot(&self.connection, PASSWORD_SLOT)?.is_some());
-        let recovery_public = keyring.recovery.map(|recovery| recovery.seal);
+        let recovery_public = keyring
+            .recovery
+            .as_ref()
+            .map(|recovery| recovery.seal.clone());
         let recovery_displayed = self.recovery_displayed || recovery_public != self.recovery_public;
         let plan = EpochPlan {
             pending_recovery: wire.pending_recovery.map(ByteBuf::into_vec),

@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use astra_crypto::{
-    KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, Purpose, SEALING_PUBLIC_KEY_LEN, SealingKey,
-    SealingPublicKey, SigningKey, SymmetricKey, VerifyingKey,
+    KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, Purpose, SealingKey, SealingPublicKey, SigningKey,
+    Suite, SymmetricKey, VerifyingKey,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -197,7 +197,7 @@ impl AccountState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoveryPublic {
     pub(crate) seal: SealingPublicKey,
     pub(crate) sign: VerifyingKey,
@@ -226,8 +226,12 @@ impl Keyring {
         })
     }
 
-    pub(crate) fn public_keys(&self) -> Result<(SealingPublicKey, VerifyingKey), VaultError> {
-        let uek = SealingKey::from_seed(&SymmetricKey::from_bytes(*self.uek))?.public_key();
+    pub(crate) fn public_keys(
+        &self,
+        suite: Suite,
+    ) -> Result<(SealingPublicKey, VerifyingKey), VaultError> {
+        let uek = SealingKey::from_seed_for_suite(suite, &SymmetricKey::from_bytes(*self.uek))?
+            .public_key();
         let ask = SigningKey::from_seed(SymmetricKey::from_bytes(*self.ask)).verifying_key();
         Ok((uek, ask))
     }
@@ -264,16 +268,18 @@ impl Keyring {
                 uek: SecretBytes(Zeroizing::new(self.uek.to_vec())),
                 seal_pub: self
                     .recovery
-                    .map(|recovery| ByteArray::new(recovery.seal.to_bytes())),
+                    .as_ref()
+                    .map(|recovery| ByteBuf::from(recovery.seal.as_bytes().to_vec())),
                 sign_pub: self
                     .recovery
+                    .as_ref()
                     .map(|recovery| ByteArray::new(recovery.sign.to_bytes())),
                 backup_auth: self
                     .backup_auth
                     .as_ref()
                     .map(|auth| SecretBytes(Zeroizing::new(auth.to_vec()))),
             },
-            256,
+            2048,
         );
         let nonce = Nonce::generate()?;
         let ciphertext = astra_crypto::encrypt(
@@ -297,7 +303,7 @@ impl Keyring {
             &WrapContext::AccountKeyring { account, epoch }.aad(),
             &sealed.ciphertext,
         )?;
-        let wire: WireKeyring = decode_canonical(plaintext.as_bytes(), 256)?;
+        let wire: WireKeyring = decode_canonical(plaintext.as_bytes(), 2048)?;
         let seed = |bytes: &SecretBytes| -> Result<Zeroizing<[u8; KEY_LEN]>, VaultError> {
             let mut seed = Zeroizing::new([0; KEY_LEN]);
             if bytes.0.len() != KEY_LEN {
@@ -308,7 +314,7 @@ impl Keyring {
         };
         let recovery = match (wire.seal_pub, wire.sign_pub) {
             (Some(seal), Some(sign)) => Some(RecoveryPublic {
-                seal: SealingPublicKey::from_bytes(seal.into_array())?,
+                seal: SealingPublicKey::from_bytes_auto(seal.as_slice())?,
                 sign: VerifyingKey::from_bytes(&sign.into_array())?,
             }),
             (None, None) => None,
@@ -383,7 +389,7 @@ struct WireKeyring {
     ask: SecretBytes,
     uek: SecretBytes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    seal_pub: Option<ByteArray<SEALING_PUBLIC_KEY_LEN>>,
+    seal_pub: Option<ByteBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sign_pub: Option<ByteArray<PUBLIC_KEY_LEN>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -411,7 +417,7 @@ mod tests {
             .unwrap();
         let keyring = Keyring::generate(None)
             .unwrap()
-            .with_recovery(Some(recovery), Some(backup_auth.clone()))
+            .with_recovery(Some(recovery.clone()), Some(backup_auth.clone()))
             .unwrap();
         let sealed = keyring.seal(&user_key, account, 0).unwrap();
         let opened = Keyring::open(&user_key, account, 0, &sealed).unwrap();
@@ -459,7 +465,7 @@ mod tests {
             .unwrap();
         let base = Keyring::generate(None).unwrap();
         assert_eq!(
-            base.with_recovery(Some(recovery), None).err(),
+            base.with_recovery(Some(recovery.clone()), None).err(),
             Some(VaultError::InvalidField)
         );
         assert_eq!(
@@ -481,7 +487,7 @@ mod tests {
         let recovery_without_auth = seal_wire(&WireKeyring {
             ask: SecretBytes(Zeroizing::new(base.ask.to_vec())),
             uek: SecretBytes(Zeroizing::new(base.uek.to_vec())),
-            seal_pub: Some(ByteArray::new(recovery.seal.to_bytes())),
+            seal_pub: Some(ByteBuf::from(recovery.seal.as_bytes().to_vec())),
             sign_pub: Some(ByteArray::new(recovery.sign.to_bytes())),
             backup_auth: None,
         });
@@ -503,7 +509,7 @@ mod tests {
         let short_auth = seal_wire(&WireKeyring {
             ask: SecretBytes(Zeroizing::new(base.ask.to_vec())),
             uek: SecretBytes(Zeroizing::new(base.uek.to_vec())),
-            seal_pub: Some(ByteArray::new(recovery.seal.to_bytes())),
+            seal_pub: Some(ByteBuf::from(recovery.seal.as_bytes().to_vec())),
             sign_pub: Some(ByteArray::new(recovery.sign.to_bytes())),
             backup_auth: Some(SecretBytes(Zeroizing::new(vec![0xaa; KEY_LEN - 1]))),
         });

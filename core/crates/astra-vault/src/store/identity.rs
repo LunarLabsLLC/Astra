@@ -27,7 +27,7 @@ impl Identity {
     }
 
     pub(crate) fn encryption_public(&self) -> Result<SealingPublicKey, VaultError> {
-        Ok(SealingKey::from_seed(&self.encryption)?.public_key())
+        Ok(SealingKey::from_seed_for_suite(Suite::SEALING, &self.encryption)?.public_key())
     }
 
     pub(crate) fn parts(&self) -> (DeviceId, &SigningKey, &SymmetricKey) {
@@ -168,7 +168,7 @@ mod tests {
             "signing_seed_hex": hex::encode([0x71u8; KEY_LEN]),
             "signing_public_hex": hex::encode(signer.verifying_key().to_bytes()),
             "encryption_seed_hex": hex::encode([0x72u8; KEY_LEN]),
-            "encryption_public_hex": hex::encode(SealingKey::from_seed(&encryption).unwrap().public_key().to_bytes()),
+            "encryption_public_hex": hex::encode(SealingKey::from_seed(&encryption).unwrap().public_key().as_bytes()),
             "nonce_hex": hex::encode([0x73u8; NONCE_LEN]),
             "device_id_hex": hex::encode(DEVICE.0),
             "store_id_hex": hex::encode(STORE.0),
@@ -206,7 +206,12 @@ mod tests {
             vectors["signing_public_hex"].as_str().unwrap()
         );
         assert_eq!(
-            hex::encode(opened.encryption_public().unwrap().to_bytes()),
+            hex::encode(
+                SealingKey::from_seed(&opened.encryption)
+                    .unwrap()
+                    .public_key()
+                    .as_bytes()
+            ),
             vectors["encryption_public_hex"].as_str().unwrap()
         );
         let wrong_purpose = SymmetricKey::from_bytes([0x70; KEY_LEN]).derive(Purpose::KeyWrap);
