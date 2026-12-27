@@ -6,9 +6,12 @@ use zeroize::Zeroizing;
 
 pub const SCALA_CLOUD_SYNC_URL: &str = "https://sync.scala.gg/astra";
 pub const SCALA_CLOUD_SYNC_ADDRESS: &str = "https://sync.lunarlabs.dev/astra";
-pub const SCALA_CLOUD_CONNECT_URL: &str = "https://portal.scala.gg/connect/astra";
-pub const SCALA_CLOUD_ENROL_TOKEN_URL: &str = "https://gateway.scala.gg/v1/connect/astra/token";
-pub const SCALA_CLOUD_LINK_TOKEN_URL: &str = "https://gateway.scala.gg/v1/connect/astra/link/token";
+pub const SCALA_CLOUD_CONNECT_URL: &str = "https://portal.lunarlabs.dev/connect/astra";
+const FORMER_CONNECT_URL: &str = "https://portal.scala.gg/connect/astra";
+pub const SCALA_CLOUD_ENROL_TOKEN_URL: &str =
+    "https://gateway.lunarlabs.dev/v1/connect/astra/token";
+pub const SCALA_CLOUD_LINK_TOKEN_URL: &str =
+    "https://gateway.lunarlabs.dev/v1/connect/astra/link/token";
 pub const MAX_GATEWAY_RESPONSE_LEN: usize = 64 * 1024;
 pub const MAX_CONNECT_TOKEN_LEN: usize = 512;
 const MAX_CALLBACK_CODE_LEN: usize = 256;
@@ -93,7 +96,11 @@ impl ConnectSession {
         port: u16,
         verifier: Zeroizing<String>,
     ) -> Result<Self, ConnectError> {
-        if advertised_connect_url != Some(SCALA_CLOUD_CONNECT_URL) || port == 0 {
+        if !matches!(
+            advertised_connect_url,
+            Some(SCALA_CLOUD_CONNECT_URL | FORMER_CONNECT_URL)
+        ) || port == 0
+        {
             return Err(ConnectError::Unsupported);
         }
         if !(43..=128).contains(&verifier.len())
@@ -313,15 +320,26 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_advertises_the_former_portal_still_opens_the_current_one() {
+        let session =
+            ConnectSession::loopback(ConnectFlow::Enrol, Some(FORMER_CONNECT_URL), 1).unwrap();
+        assert!(
+            session
+                .authorization_url()
+                .starts_with("https://portal.lunarlabs.dev/connect/astra?")
+        );
+    }
+
+    #[test]
     fn the_authorization_url_matches_the_contract() {
         assert_eq!(
             session(ConnectFlow::Enrol).authorization_url(),
-            "https://portal.scala.gg/connect/astra?challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&return=http%3A%2F%2F127.0.0.1%3A49152%2F"
+            "https://portal.lunarlabs.dev/connect/astra?challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&return=http%3A%2F%2F127.0.0.1%3A49152%2F"
         );
         assert_eq!(
             session(ConnectFlow::Link { account: ACCOUNT }).authorization_url(),
             format!(
-                "https://portal.scala.gg/connect/astra?mode=existing&account={ACCOUNT_HEX}&challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&return=http%3A%2F%2F127.0.0.1%3A49152%2F"
+                "https://portal.lunarlabs.dev/connect/astra?mode=existing&account={ACCOUNT_HEX}&challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&return=http%3A%2F%2F127.0.0.1%3A49152%2F"
             )
         );
     }

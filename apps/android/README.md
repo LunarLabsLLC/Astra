@@ -12,7 +12,7 @@ The first Android app, in Kotlin with Jetpack Compose and Material 3 using the A
 - Add from the camera QR scanner (CameraX and ZXing, no Google Play services), a setup key or a setup link on the clipboard, or import Proton Authenticator, Proton Pass and Bitwarden exports.
 - Sync: turn on with a server address and invite token, sync now, the devices list with revoke, finishing an interrupted key update, and approving a new device by scanning its pairing code.
 
-Not on Android yet: Scala Cloud sign-in (it needs an App Link for `portal.scala.gg`), vaults and folders, favourites, backups and restore, and a lock delay setting.
+Not on Android yet: Scala Cloud sign-in (it needs an App Link for `portal.lunarlabs.dev`), vaults and folders, favourites, backups and restore, and a lock delay setting.
 
 The vault lives in `noBackupFilesDir`, and Android backup and device transfer exclude everything.
 

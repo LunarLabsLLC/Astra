@@ -33,7 +33,11 @@ final class ScalaCloudConnectTests: XCTestCase {
             config: config, advertisedConnectURL: config.connectURL, flow: .enroll, challenge: challenge
         )
         let enrollItems = URLComponents(url: enroll, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        XCTAssertEqual(enroll.host, "portal.scala.gg")
+        XCTAssertEqual(enroll.host, "portal.lunarlabs.dev")
+        XCTAssertEqual(enrollItems.first { $0.name == "return" }?.value, "https://portal.lunarlabs.dev/connect/astra/done")
+        XCTAssertEqual(enroll, try ScalaCloudConnect.authorizationURL(
+            config: config, advertisedConnectURL: "https://portal.scala.gg/connect/astra", flow: .enroll, challenge: challenge
+        ))
         XCTAssertNil(enrollItems.first { $0.name == "mode" })
         XCTAssertEqual(enrollItems.first { $0.name == "challenge" }?.value, challenge)
 
@@ -63,7 +67,8 @@ final class ScalaCloudConnectTests: XCTestCase {
             config.returnURL + "/other?code=abc123",
             config.returnURL + "?code=a&code=b",
             config.returnURL,
-            "http://portal.scala.gg/connect/astra/done?code=abc123",
+            "http://portal.lunarlabs.dev/connect/astra/done?code=abc123",
+            "https://portal.scala.gg/connect/astra/done?code=abc123",
         ] {
             XCTAssertThrowsError(try ScalaCloudConnect.parseCallback(URL(string: bad)!, expectedReturnURL: config.returnURL), bad)
         }

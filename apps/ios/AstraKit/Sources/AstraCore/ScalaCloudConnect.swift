@@ -8,15 +8,17 @@ package struct ScalaCloudConfig: Equatable, Sendable {
     package let syncURL: String
     let tokenSyncURL: String
     let connectURL: String
+    let formerConnectURL: String
     let returnURL: String
     let gatewayOrigin: String
 
     package static let production = ScalaCloudConfig(
         syncURL: SyncMessages.defaultServer,
         tokenSyncURL: "https://sync.scala.gg/astra",
-        connectURL: "https://portal.scala.gg/connect/astra",
-        returnURL: "https://portal.scala.gg/connect/astra/done",
-        gatewayOrigin: "https://gateway.scala.gg"
+        connectURL: "https://portal.lunarlabs.dev/connect/astra",
+        formerConnectURL: "https://portal.scala.gg/connect/astra",
+        returnURL: "https://portal.lunarlabs.dev/connect/astra/done",
+        gatewayOrigin: "https://gateway.lunarlabs.dev"
     )
 
     var enrollTokenURL: URL? {
@@ -266,7 +268,7 @@ enum ScalaCloudConnect {
         flow: ScalaCloudFlow,
         challenge: String
     ) throws -> URL {
-        guard advertisedConnectURL == config.connectURL,
+        guard advertisedConnectURL == config.connectURL || advertisedConnectURL == config.formerConnectURL,
               isValidChallenge(challenge),
               let base = URL(string: config.connectURL, encodingInvalidCharacters: false),
               base.scheme == "https",
