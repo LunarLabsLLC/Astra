@@ -46,17 +46,17 @@ pub enum ConnectError {
     InvalidResponse,
     #[error("the sign-in code expired or does not match")]
     InvalidGrant,
-    #[error("the Scala Cloud account is being deleted")]
+    #[error("the Moonstead account is being deleted")]
     AccountDeleting,
-    #[error("sync is not enabled for this Scala Cloud account")]
+    #[error("sync is not enabled for this Moonstead account")]
     SyncDisabled,
-    #[error("the Scala Cloud account reached its sync account limit")]
+    #[error("the Moonstead account reached its sync account limit")]
     AccountLimit,
     #[error("too many requests")]
     RateLimited,
     #[error("the gateway answered with HTTP {0}")]
     Gateway(u16),
-    #[error("this server does not offer Scala Cloud sign-in")]
+    #[error("this server does not offer Moonstead sign-in")]
     Unsupported,
     #[error("no randomness available")]
     Random,

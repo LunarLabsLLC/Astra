@@ -238,11 +238,11 @@ package struct SyncView: View {
             if model.syncOffline { InlineError(text: "Connect to the internet to set up sync.") }
             if scalaCloudAvailable {
                 VStack(alignment: .leading, spacing: Space.s2) {
-                    Button(connecting ? "Connecting…" : "Continue with Scala Cloud") { connect() }
+                    Button(connecting ? "Connecting…" : "Continue with Moonstead") { connect() }
                         .astraButton(.primary, busy: connecting)
                         .disabled(!canConnect)
                         .accessibilityIdentifier("scala-cloud-connect")
-                    Text("Sign in or create a Scala Cloud account. The codes already in this vault stay as they are and keep working.")
+                    Text("Sign in or create a Moonstead account. The codes already in this vault stay as they are and keep working.")
                         .textStyle(.bodySmall)
                         .foregroundStyle(Palette.textSecondary)
                     if let cloudError { InlineError(text: cloudError) }
@@ -320,17 +320,17 @@ package struct SyncView: View {
                 .textStyle(.captionRegular)
                 .foregroundStyle(Palette.textSecondary)
             if scalaCloudAvailable, let linked = model.scalaCloudLinked {
-                SectionLabel(text: "Scala Cloud")
+                SectionLabel(text: "Moonstead")
                 Card {
                     if linked {
-                        ListRow(systemImage: "checkmark.circle", title: "Linked to Scala Cloud",
-                                detail: "This sync account belongs to your Scala Cloud account.",
+                        ListRow(systemImage: "checkmark.circle", title: "Linked to Moonstead",
+                                detail: "This sync account belongs to your Moonstead account.",
                                 chevron: false, verticalPadding: Space.s3)
                     } else {
                         Button { connect() } label: {
                             ListRow(
                                 systemImage: "link",
-                                title: connecting ? "Linking…" : "Link to Scala Cloud",
+                                title: connecting ? "Linking…" : "Link to Moonstead",
                                 detail: "Your vaults and codes stay as they are. Only the account link is added.",
                                 tint: canConnect ? Palette.textPrimary : Palette.textDisabled,
                                 chevron: canConnect,
@@ -489,7 +489,7 @@ package struct SyncView: View {
             defer { connecting = false }
             do {
                 try await model.connectScalaCloud()
-                model.show(linking ? "Linked to Scala Cloud." : "Sync is on.")
+                model.show(linking ? "Linked to Moonstead." : "Sync is on.")
             } catch let error as AstraError where SyncMessages.isUploadLimit(error) {
                 return
             } catch {

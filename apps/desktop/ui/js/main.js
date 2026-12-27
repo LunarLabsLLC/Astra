@@ -529,7 +529,7 @@ function unlockScreen(error = null) {
     state.notice === "stale"
       ? h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Astra changed in another window" }), "Unlock again to see the latest."))
       : state.notice === "cloudLocked"
-        ? h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Scala Cloud sign-in was cancelled" }), "Astra locked while you were in the browser. Unlock, then try again."))
+        ? h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Moonstead sign-in was cancelled" }), "Astra locked while you were in the browser. Unlock, then try again."))
         : null;
   const submit = h("button", { class: "btn pri d", type: "button" }, "Unlock", kbd("Enter"));
   const field = status.password ? passwordField("Master password", "unlock-password") : null;
@@ -2116,18 +2116,18 @@ function syncErrorText(error, server) {
 
 function cloudErrorText(error, server) {
   switch (error) {
-    case "cloudExpired": return "The Scala Cloud sign-in expired. Try again.";
-    case "cloudDeleting": return "This Scala Cloud account is being deleted.";
-    case "cloudDisabled": return "Astra Sync isn't turned on for this Scala Cloud account.";
-    case "cloudLimit": return "This Scala Cloud account already has a sync account. Pair this computer from a device that uses it instead.";
-    case "cloudUnsupported": return "This server doesn't support signing in with Scala Cloud.";
-    case "cloudOffline": return "Astra couldn't reach Scala Cloud. Check your connection and try again.";
-    case "cloudAlreadyLinked": return "This sync account is already linked to a different Scala Cloud account.";
-    case "cloudRefused": return "Scala Cloud didn't accept the link. Try again.";
-    case "cloudTimeout": return "The Scala Cloud sign-in timed out. Try again.";
+    case "cloudExpired": return "The Moonstead sign-in expired. Try again.";
+    case "cloudDeleting": return "This Moonstead account is being deleted.";
+    case "cloudDisabled": return "Astra Sync isn't turned on for this Moonstead account.";
+    case "cloudLimit": return "This Moonstead account already has a sync account. Pair this computer from a device that uses it instead.";
+    case "cloudUnsupported": return "This server doesn't support signing in with Moonstead.";
+    case "cloudOffline": return "Astra couldn't reach Moonstead. Check your connection and try again.";
+    case "cloudAlreadyLinked": return "This sync account is already linked to a different Moonstead account.";
+    case "cloudRefused": return "Moonstead didn't accept the link. Try again.";
+    case "cloudTimeout": return "The Moonstead sign-in timed out. Try again.";
     case "cloudBrowser": return "Astra couldn't open your web browser. Try again.";
-    case "syncInvite": return "The server refused the Scala Cloud sign-in. Try again.";
-    case "cloudFailed": return "Astra couldn't connect to Scala Cloud. Try again.";
+    case "syncInvite": return "The server refused the Moonstead sign-in. Try again.";
+    case "cloudFailed": return "Astra couldn't connect to Moonstead. Try again.";
     default: return syncErrorText(error, server);
   }
 }
@@ -2670,7 +2670,7 @@ function syncPane() {
     control.disabled = true;
     for (const other of wrap.querySelectorAll(".sync-action")) other.disabled = true;
     cloudCancel.hidden = false;
-    cloudStatus.textContent = "Finish signing in to Scala Cloud in your browser, then return here.";
+    cloudStatus.textContent = "Finish signing in to Moonstead in your browser, then return here.";
     say(cloudError, "");
     say(error, "");
     let failure = null;
@@ -2691,7 +2691,7 @@ function syncPane() {
       state.syncError = null;
     }
     await repaint(".cloud-action");
-    announce(failure === "cloudCancelled" ? "Scala Cloud sign-in cancelled." : failure ? cloudErrorText(failure, host) : linking ? "Linked to Scala Cloud." : "Sync is on.");
+    announce(failure === "cloudCancelled" ? "Moonstead sign-in cancelled." : failure ? cloudErrorText(failure, host) : linking ? "Linked to Moonstead." : "Sync is on.");
   };
   const action = async (control, command, args, text) => {
     const done = busy(control);
@@ -2725,12 +2725,12 @@ function syncPane() {
     const paintCloud = () => {
       cloud.hidden = state.cloudLinked == null || sync.stopped || sync.revoked;
       if (state.cloudLinked) {
-        return replace(cloud, [h("h3", { class: "slabel", text: "Scala Cloud" }),
-          h("dl", { class: "meta w" }, syncFact("Linked to Scala Cloud", "This sync account belongs to your Scala Cloud account."))]);
+        return replace(cloud, [h("h3", { class: "slabel", text: "Moonstead" }),
+          h("dl", { class: "meta w" }, syncFact("Linked to Moonstead", "This sync account belongs to your Moonstead account."))]);
       }
-      const link = button("Link to Scala Cloud", (event) => connectCloud(event.currentTarget));
+      const link = button("Link to Moonstead", (event) => connectCloud(event.currentTarget));
       link.classList.add("cloud-action");
-      replace(cloud, [h("h3", { class: "slabel", text: "Scala Cloud" }),
+      replace(cloud, [h("h3", { class: "slabel", text: "Moonstead" }),
         h("p", { class: "help", text: "Your vaults and codes stay as they are. Only the account link is added." }),
         link, cloudStatus, cloudCancel, cloudError]);
     };
@@ -2863,11 +2863,11 @@ function syncPane() {
     action(submit, "turn_on_sync", args, `Connecting to ${safeHost(args.server)}…`);
   }, "pri");
   submit.classList.add("sync-action");
-  const connect = button("Continue with Scala Cloud", (event) => connectCloud(event.currentTarget), "pri");
+  const connect = button("Continue with Moonstead", (event) => connectCloud(event.currentTarget), "pri");
   connect.classList.add("cloud-action");
   connect.disabled = !sync.ready;
   const cloud = h("div", { class: "sync-fields" }, connect,
-    h("p", { class: "help", text: "Sign in or create a Scala Cloud account. The codes already in this vault stay as they are and keep working." }),
+    h("p", { class: "help", text: "Sign in or create a Moonstead account. The codes already in this vault stay as they are and keep working." }),
     cloudStatus, cloudCancel, cloudError);
   const check = () => {
     const onCloud = (sync.server ?? address.input.value) === DEFAULT_SERVER;

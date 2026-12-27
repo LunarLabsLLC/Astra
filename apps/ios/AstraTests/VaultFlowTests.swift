@@ -210,7 +210,7 @@ final class VaultFlowTests: XCTestCase {
         XCTAssertTrue(model.recoveryKeyMissing)
         do {
             try await model.connectScalaCloud()
-            XCTFail("started the Scala Cloud sign-in without a Recovery Key")
+            XCTFail("started the Moonstead sign-in without a Recovery Key")
         } catch AstraError.RecoveryKeyUnconfirmed {
         } catch {
             XCTFail("unexpected error: \(error)")

@@ -51,29 +51,29 @@ package enum SyncMessages {
         case ScalaCloudConnectError.cancelled:
             return nil
         case ScalaCloudConnectError.invalidGrant:
-            return "The Scala Cloud sign-in expired. Try again."
+            return "The Moonstead sign-in expired. Try again."
         case ScalaCloudConnectError.accountDeleting:
-            return "This Scala Cloud account is being deleted."
+            return "This Moonstead account is being deleted."
         case ScalaCloudConnectError.syncDisabled:
-            return "Astra Sync isn’t turned on for this Scala Cloud account."
+            return "Astra Sync isn’t turned on for this Moonstead account."
         case ScalaCloudConnectError.syncAccountLimit:
-            return "This Scala Cloud account already has a sync account. Pair this iPhone from a device that uses it instead."
+            return "This Moonstead account already has a sync account. Pair this iPhone from a device that uses it instead."
         case ScalaCloudConnectError.rateLimited:
             return "Too many requests. Wait a few minutes and try again."
         case ScalaCloudConnectError.unsupportedServer:
-            return "This server doesn’t support signing in with Scala Cloud."
+            return "This server doesn’t support signing in with Moonstead."
         case ScalaCloudConnectError.transportFailed:
-            return "Astra couldn’t reach Scala Cloud. Check your connection and try again."
+            return "Astra couldn’t reach Moonstead. Check your connection and try again."
         case AstraError.AccountAlreadyLinked:
-            return "This sync account is already linked to a different Scala Cloud account."
+            return "This sync account is already linked to a different Moonstead account."
         case AstraError.LinkTokenInvalid:
-            return "Scala Cloud didn’t accept the link. Try again."
+            return "Moonstead didn’t accept the link. Try again."
         case AstraError.SyncHttp(status: 403):
-            return "The server refused the Scala Cloud sign-in. Try again."
+            return "The server refused the Moonstead sign-in. Try again."
         case let astra as AstraError:
             return Self.failure(astra, server: server)
         default:
-            return "Astra couldn’t connect to Scala Cloud. Try again."
+            return "Astra couldn’t connect to Moonstead. Try again."
         }
     }
 
