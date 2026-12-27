@@ -4,11 +4,10 @@ use std::time::Duration;
 
 use astra_crypto::KEY_LEN;
 
-use crate::app::{DeviceKey, Keystore, KeystoreError};
+use crate::app::{DeviceKey, Keystore, KeystoreError, decode_anchor, encode_anchor};
 
 const LABEL: &str = "Astra device key";
 const ANCHOR_LABEL: &str = "Astra freshness anchor";
-const ANCHOR_LEN: usize = 8 + KEY_LEN;
 const PROBE: Duration = Duration::from_secs(5);
 const PROMPT: Duration = Duration::from_secs(120);
 
@@ -164,21 +163,6 @@ fn anchor_attributes(store: &str) -> HashMap<&'static str, &str> {
         ("purpose", "freshness-anchor"),
         ("store", store),
     ])
-}
-
-fn encode_anchor(generation: u64, digest: &[u8; KEY_LEN]) -> Vec<u8> {
-    let mut bytes = generation.to_be_bytes().to_vec();
-    bytes.extend(digest);
-    bytes
-}
-
-fn decode_anchor(bytes: &[u8]) -> Option<(u64, [u8; KEY_LEN])> {
-    if bytes.len() != ANCHOR_LEN {
-        return None;
-    }
-    let (generation, digest) = bytes.split_first_chunk::<8>()?;
-    let digest: [u8; KEY_LEN] = digest.try_into().ok()?;
-    Some((u64::from_be_bytes(*generation), digest))
 }
 
 fn run_anchor<T>(work: impl Future<Output = Result<T, KeystoreError>>) -> Result<T, KeystoreError> {

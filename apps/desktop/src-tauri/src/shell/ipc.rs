@@ -428,7 +428,7 @@ pub async fn cloud_status(desktop: Shared<'_>) -> Reply<Option<bool>> {
 pub async fn cloud_connect(app: AppHandle, desktop: Shared<'_>) -> Reply<()> {
     let opener = app.clone();
     let result = run(&desktop, move |desktop| {
-        desktop.cloud_connect(|url| crate::platform::linux::browser::open(&opener, url))
+        desktop.cloud_connect(|url| crate::platform::browser::open(&opener, url))
     })
     .await;
     if result != Err(UiError::CloudCancelled) {

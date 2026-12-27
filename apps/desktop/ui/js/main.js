@@ -1,4 +1,4 @@
-import { h, icon, kbd, mark, replace, svg } from "./dom.js";
+import { h, icon, kbd, mark, replace, svg, WINDOWS } from "./dom.js";
 import { present, progress, settle } from "./stage.js";
 import { applyTheme, invoke, listen, watchActivity } from "./ipc.js";
 import { Board, COPIED, codeNode, countdownNode, key, monogram, place, ref, rowNode, subtitle, title } from "./rows.js";
@@ -12,6 +12,7 @@ board.actions = true;
 const LONG_DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric" });
 const AND = new Intl.ListFormat("en-GB", { type: "conjunction" });
 const SHORT_DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
+const KEYRING = WINDOWS ? "Windows Credential Manager" : "Desktop keyring";
 const LOCK_CHOICES = [
   [0, "Immediately", "As soon as you switch to another window"],
   [30, "30 seconds"],
@@ -376,7 +377,7 @@ function passwordStep(receive = null) {
     h("h1", { class: "t1", text: optional ? "Add a master password?" : "Set a master password" }),
     h("p", { text: optional
       ? "It's optional. With one, Astra asks for it every time you unlock on this computer. Without one, anyone signed in to this computer account can open Astra."
-      : "This computer has no keyring Astra can use, so the vault is locked with a master password. You'll type it each time Astra opens." }),
+      : `${WINDOWS ? "Astra can't use Windows Credential Manager on this computer" : "This computer has no keyring Astra can use"}, so the vault is locked with a master password. You'll type it each time Astra opens.` }),
     first.label, first.field, meter.node, weak, again.label, again.field, mismatch,
     optional ? h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Nobody can reset it" }), "Not Astra, not Scala Studios. It doesn't bring back a lost vault either.")) : null,
     submit,
@@ -486,7 +487,7 @@ async function recoveryStep() {
 }
 
 function protectionLabel(protection) {
-  return protection === "desktopKeyring" ? "Desktop keyring" : "Password only";
+  return protection === "desktopKeyring" ? KEYRING : "Password only";
 }
 
 function ready(kept) {
@@ -2291,7 +2292,7 @@ async function receivePairing(current, password) {
         syncFact("Synced vaults", state.sync?.vaults.map((vault) => vault.name).join(", ")),
         syncFact("Sync server", current.server),
         syncFact("Protection on this computer", protection === "desktopKeyring" && state.status.password
-          ? "Desktop keyring and master password" : protectionLabel(protection))),
+          ? `${KEYRING} and master password` : protectionLabel(protection))),
       open,
     ));
     open.focus();
@@ -2340,7 +2341,7 @@ function paintSyncNotice() {
   if (!stopped && !error && !recreated) return replace(container);
   const body = stopped ? "Astra rejected unverified sync data. You can still use the codes stored on this computer while offline."
     : error ? "Astra couldn't sync your latest changes. Your codes still work offline."
-    : "The check Astra keeps in your desktop keyring was missing, so Astra created a new one. This can happen after restoring your system or resetting your keyring. If you didn’t restore or reset this computer, check that your recent changes are present.";
+    : `The check Astra keeps in ${WINDOWS ? KEYRING : "your desktop keyring"} was missing, so Astra created a new one. This can happen after restoring your system or resetting ${WINDOWS ? "your saved credentials" : "your keyring"}. If you didn’t restore or reset this computer, check that your recent changes are present.`;
   const action = stopped
     ? button("Review details", (event) => showSyncAlert(event.currentTarget, new URL(state.sync.server ?? DEFAULT_SERVER).host), "txt")
     : error
@@ -2924,7 +2925,7 @@ function securityPane() {
     h(
       "dl",
       { class: "meta w" },
-      h("div", {}, h("dt", {}, "Clear clipboard after", h("small", { text: "Astra will try. Linux can't guarantee it." })), h("dd", { text: `${state.settings.clearAfter} seconds` })),
+      h("div", {}, h("dt", {}, "Clear clipboard after", h("small", { text: WINDOWS ? "Unless you copy something else first. Codes stay out of clipboard history." : "Astra will try. Linux can't guarantee it." })), h("dd", { text: `${state.settings.clearAfter} seconds` })),
     ),
     h("h3", { class: "slabel", text: "Device" }),
     h("dl", { class: "meta w" }, h("div", {}, h("dt", { text: "Protection on this computer" }), h("dd", { text: protectionLabel(state.protection) }))),
@@ -3062,7 +3063,9 @@ function appPane() {
     h("h3", { class: "slabel", text: "Quick search" }),
     shortcut?.portal
       ? h("dl", { class: "meta w" }, h("div", {}, h("dt", { text: "Shortcut" }), h("dd", { text: shortcut.keys ?? "Not set" })))
-      : h(
+      : WINDOWS
+        ? h("dl", { class: "meta w" }, h("div", {}, h("dt", { text: "Open quick search" }), h("dd", { text: "From the Astra icon by the clock" })))
+        : h(
           "dl",
           { class: "meta w" },
           h("div", {}, h("dt", {}, "Shortcut", h("small", { text: "Set in your desktop's keyboard settings, not in Astra." })), h("dd", {}, h("span"), copyCommand)),

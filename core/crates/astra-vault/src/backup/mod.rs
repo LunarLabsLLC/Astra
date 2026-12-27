@@ -1122,6 +1122,7 @@ mod restore_tests {
         let restored_client = reopened.vaults()[1].0;
         assert_ne!(restored_client, client);
         assert_eq!(reopened.favourites(), [(restored_client, items[3].1)]);
+        drop((source, reopened));
         std::fs::remove_dir_all(&directory).unwrap();
     }
 }

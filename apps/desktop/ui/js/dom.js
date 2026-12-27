@@ -1,3 +1,5 @@
+export const WINDOWS = navigator.userAgent.includes("Windows");
+
 const SVG = "http://www.w3.org/2000/svg";
 
 export function h(tag, props = {}, ...children) {

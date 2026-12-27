@@ -12,7 +12,7 @@
       {
         "preset": "conventionalcommits",
         "releaseRules": [
-          { "breaking": true, "release": "major" },
+          { "breaking": true, "release": "minor" },
           { "type": "feat", "release": "minor" },
           { "type": "fix", "release": "patch" },
           { "type": "perf", "release": "patch" },
@@ -31,6 +31,7 @@
     [
       "@semantic-release/exec",
       {
+        "verifyReleaseCmd": "sh .github/release/version.sh ${nextRelease.version}",
         "generateNotesCmd": "git-cliff --config cliff.toml --unreleased --tag ${nextRelease.gitTag} --strip all",
         "prepareCmd": "git-cliff --config cliff.toml --tag ${nextRelease.gitTag} --output CHANGELOG.md"
       }

@@ -1,4 +1,4 @@
-import { h, icon, kbd, replace } from "./dom.js";
+import { h, icon, kbd, replace, WINDOWS } from "./dom.js";
 import { applyTheme, invoke, listen, watchActivity } from "./ipc.js";
 import { Board, ref, rowNode } from "./rows.js";
 import { passwordField, unlockErrors } from "./forms.js";
@@ -53,7 +53,7 @@ function lockedView(status) {
       await render();
     } catch (code) {
       message.hidden = false;
-      replace(message, icon("i-alert", false), code === "keyMissing" ? "The key to this vault is missing. Open Astra to use your Recovery Key." : code === "keyring" ? "Astra couldn't reach this computer's keyring. Unlock the keyring, then try again." : unlockErrors.words(code));
+      replace(message, icon("i-alert", false), code === "keyMissing" ? "The key to this vault is missing. Open Astra to use your Recovery Key." : code === "keyring" ? WINDOWS ? "Astra couldn't reach Windows Credential Manager. Restart your computer, then try again." : "Astra couldn't reach this computer's keyring. Unlock the keyring, then try again." : unlockErrors.words(code));
       field?.input.focus();
     }
   };

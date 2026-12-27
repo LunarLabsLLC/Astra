@@ -322,6 +322,64 @@ jobs:
           python3 -I ../tests/e2e/run.py --app ../../../core/target/debug/astra-desktop --out "$RUNNER_TEMP/e2e" --scratch "$RUNNER_TEMP" --keyring --long
           python3 -I ../tests/e2e/run.py --app ../../../core/target/debug/astra-desktop --out "$RUNNER_TEMP/e2e" --scratch "$RUNNER_TEMP" --skipped
 
+  windows:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.desktop == 'true') }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop/src-tauri
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTUP_AUTO_INSTALL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        working-directory: .
+        run: |
+          set -eu
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml | tr -d '\r')"
+          rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+          rustc --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            core/target
+          key: cargo-windows-${{ hashFiles('rust-toolchain.toml', 'core/Cargo.lock') }}
+          restore-keys: cargo-windows-
+      - name: Lint
+        run: |
+          cargo clippy -p astra-desktop -p astra-session-lock --all-targets --locked -- -D warnings
+          cargo clippy -p astra-desktop --all-targets --locked --features e2e -- -D warnings
+      - name: Test the app, the lock signal and the vault
+        run: cargo test --locked -p astra-desktop -p astra-session-lock -p astra-vault -p astra-crypto -p astra-sync
+      - name: End-to-end
+        run: |
+          set -eu
+          cargo build --locked --features e2e
+          python ../tests/e2e/run.py --app ../../../core/target/debug/astra-desktop.exe --out "$RUNNER_TEMP/e2e" --scratch "$RUNNER_TEMP" --long --shots
+          python ../tests/e2e/run.py --app ../../../core/target/debug/astra-desktop.exe --out "$RUNNER_TEMP/e2e" --scratch "$RUNNER_TEMP" --skipped
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-e2e
+          path: ${{ runner.temp }}/e2e
+          if-no-files-found: ignore
+          retention-days: 7
+
+  package:
+    needs: changes
+    if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.desktop == 'true' }}
+    uses: ./.github/workflows/package.yml
+    with:
+      version: 0.0.0
+
   android:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.android == 'true') }}

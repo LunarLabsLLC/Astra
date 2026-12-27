@@ -1070,8 +1070,11 @@ fn run_sync(
 }
 
 fn device_label() -> Option<astra_vault::DeviceLabel> {
-    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").ok()?;
-    astra_vault::DeviceLabel::new(&name, "Linux").ok()
+    astra_vault::DeviceLabel::new(
+        &crate::platform::host::name()?,
+        crate::platform::host::PLATFORM,
+    )
+    .ok()
 }
 
 fn registered(store: &VaultStore) -> bool {

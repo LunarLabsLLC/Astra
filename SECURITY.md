@@ -4,7 +4,7 @@ Astra is an authenticator, so its security matters to every account it protects.
 
 ## Status
 
-Astra has completed phase 2 of the roadmap (security foundation). Phases 3 and 4 are in progress. The Rust core in `core/` has one-time code generation, `otpauth://` parsing, a wrapper around the encryption primitives, the vault record envelope, an encrypted local vault store with backups and restore, a local account registry and signed vault commits, key rotation, import parsing, a sync client and a UniFFI binding layer for Swift and Kotlin. Three keystore spikes (Linux desktop, Apple and Android) passed their gates, but they are not product code and have manual checks still open; the Windows spike is deferred. An internal security review of the core was done and its blocking findings were fixed. That review is not an independent audit. Testers run three apps. The iPhone app in `apps/ios` is distributed to the internal TestFlight group. The Android app in `apps/android` has internal tester builds on Google Play. The Linux desktop app in `apps/desktop` runs from source, is not packaged and uses the Secret Service keyring. All three can turn on sync against a hosted service for internal testers at `sync.scala.gg/astra`, run by Scala Studios, whose server code is not in this repository. There is no macOS or Windows app and no public release. Nothing here has been independently audited, and no security property is claimed as shipped. The designs in the project's documents are proposals and may change.
+Astra has completed phase 2 of the roadmap (security foundation). Phases 3 and 4 are in progress. The Rust core in `core/` has one-time code generation, `otpauth://` parsing, a wrapper around the encryption primitives, the vault record envelope, an encrypted local vault store with backups and restore, a local account registry and signed vault commits, key rotation, import parsing, a sync client and a UniFFI binding layer for Swift and Kotlin. Three keystore spikes (Linux desktop, Apple and Android) passed their gates, but they are not product code and have manual checks still open; the Windows one is still open. An internal security review of the core was done and its blocking findings were fixed. That review is not an independent audit. The Linux and Windows desktop app in `apps/desktop` has early 0.x releases. It keeps its device key in the Secret Service keyring on Linux and in Windows Credential Manager on Windows, where other programs running in the same computer account may be able to read it. The iPhone app in `apps/ios` is distributed to the internal TestFlight group. The Android app in `apps/android` has internal tester builds on Google Play. All of them can turn on sync against a hosted service for internal testers at `sync.lunarlabs.dev/astra`, run by Scala Studios, whose server code is not in this repository. There is no macOS app. Nothing here has been independently audited, and no security property is claimed as shipped. The designs in the project's documents are proposals and may change.
 
 ## Supported versions
 
@@ -30,8 +30,8 @@ In scope now:
 - the shared Rust core in `core/` and its file formats and test vectors
 - the iPhone app in `apps/ios`, including internal TestFlight builds
 - the Android app in `apps/android`, including internal tester builds on Google Play
-- the Linux desktop app in `apps/desktop`, unreleased
-- the sync client and the hosted sync service for internal testers at `sync.scala.gg/astra`
+- the Linux and Windows desktop app in `apps/desktop`
+- the sync client and the hosted sync service for internal testers at `sync.lunarlabs.dev/astra`
 
 In scope once the code exists:
 
@@ -56,26 +56,24 @@ No independent security audit has taken place. An audit scoped to Astra is a pla
 
 ## Verifying releases
 
-No release exists yet. The pipeline below is the proposed design for releases.
-
-Planned for every release:
-
-- Platform signing first: Apple Developer ID signing and notarization, Windows code signing, Android release signing, then checksums over the signed files.
-- `SHA256SUMS` over every artifact, signed with Sigstore (`SHA256SUMS.sigstore.json`). Sigstore does not replace platform signing.
-- SBOMs in CycloneDX and SPDX form (`sbom.cdx.json`, `sbom.spdx.json`) covering the Rust, Swift, Gradle and npm dependencies.
-- Secret, vulnerability and image scans in CI, with no known critical vulnerability shipped.
-- Dependencies pinned by lockfile and CI actions pinned to full commit SHAs.
-- Reproducible builds of the shared core, once a spike shows they are achievable.
-
-When the first release exists, this section will give the exact commands. The shape for a GitHub-built release is:
+Every release has a `SHA256SUMS` file, signed by the GitHub workflow that built the files. Download it, `SHA256SUMS.sigstore.json` and the file you want into one folder. With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3:
 
 ```sh
 cosign verify-blob --bundle SHA256SUMS.sigstore.json \
   --certificate-identity "https://github.com/LunarLabsLLC/Astra/.github/workflows/release.yml@refs/heads/main" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   SHA256SUMS
-sha256sum -c SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
 ```
+
+On Windows, compare `Get-FileHash .\Astra_*_x64-setup.exe` with the line in `SHA256SUMS`.
+
+Releases also carry SBOMs in CycloneDX and SPDX form (`sbom.cdx.json`, `sbom.spdx.json`). Dependencies are pinned by lockfile.
+
+Not in place yet:
+
+- Windows code signing, and Apple Developer ID signing for a macOS app. The Sigstore signature does not replace platform signing.
+- Reproducible builds of the shared core, once a spike shows they are achievable.
 
 ### Test builds
 

@@ -25,7 +25,7 @@ use data_encoding::HEXLOWER;
 use zeroize::Zeroizing;
 
 pub use error::UiError;
-pub use keystore::{DeviceKey, Keystore, KeystoreError};
+pub use keystore::{DeviceKey, Keystore, KeystoreError, decode_anchor, encode_anchor};
 pub use settings::{Settings, Theme};
 use view::{
     AccountEdit, Addition, Code, Direction, EntryRef, EntryRow, Filter, FolderView, Library,

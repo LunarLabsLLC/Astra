@@ -1,6 +1,6 @@
 # Contributing
 
-Astra is in early development. The repository holds the shared Rust core in `core/`, the iPhone app in `apps/ios`, the Android app in `apps/android` and the Linux desktop app in `apps/desktop`. The iPhone and Android apps reach internal testers only. The sync server code is not in this repository, and there is no public release.
+Astra is in early development. The repository holds the shared Rust core in `core/`, the iPhone app in `apps/ios`, the Android app in `apps/android` and the Linux and Windows app in `apps/desktop`. The iPhone and Android apps reach internal testers only, and the desktop app has early 0.x releases. The sync server code is not in this repository.
 
 To report a security problem, follow [SECURITY.md](SECURITY.md) and do not open an issue.
 
@@ -55,7 +55,7 @@ Types: `feat`, `fix`, `perf`, `refactor`, `security`, `docs`, `style`, `test`, `
 
 - The PR title is a Conventional Commit header. It becomes the squash commit.
 - Fill in every section of the template: summary, implementation, testing, security and breaking changes. Say what you ran. Never write a check result you did not see.
-- CI must be green. It runs on Shipyard: it checks the PR title and commits, scans the full history for secrets, runs rustfmt, clippy, cargo-deny, the tests and a release build of the Rust core, builds and tests the desktop and Android apps, builds and tests the iPhone app in the iOS Simulator on a Mac runner, and runs Trivy and an SBOM. Jobs for an app are skipped when a pull request does not touch it or the core.
+- CI must be green. It checks the PR title and commits, scans the full history for secrets, runs rustfmt, clippy, cargo-deny, the tests and a release build of the Rust core, builds and tests the desktop app on Linux and Windows and the Android app, and runs Trivy and an SBOM. Jobs for an app are skipped when a pull request does not touch it or the core.
 - Security findings are fixed or recorded as scoped, expiring exceptions in `.trivyignore.yaml` or `.gitleaks.toml`. Never disable or weaken a scanner to get past a finding.
 - Third-party CI actions are pinned to full commit SHAs.
 

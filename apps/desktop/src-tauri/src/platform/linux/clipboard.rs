@@ -12,7 +12,13 @@ use crate::app::Clipboard;
 const HINT_TARGET: &str = "x-kde-passwordManagerHint";
 const HINT_INFO: u32 = 3;
 
-pub struct GtkClipboard(pub AppHandle);
+pub struct GtkClipboard(AppHandle);
+
+impl GtkClipboard {
+    pub fn new(app: AppHandle) -> Self {
+        Self(app)
+    }
+}
 
 thread_local! {
     static OWNED: RefCell<Option<Rc<Cell<bool>>>> = const { RefCell::new(None) };
