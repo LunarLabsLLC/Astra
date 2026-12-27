@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from ctypes import wintypes
 from pathlib import Path
 
@@ -47,7 +48,10 @@ def prepare(cert, theme):
 
 def clean():
     for directory in (data_dir(), config_dir()):
-        shutil.rmtree(directory, ignore_errors=True)
+        deadline = time.time() + 30
+        while directory.exists():
+            shutil.rmtree(directory, ignore_errors=time.time() < deadline)
+            time.sleep(0.5)
 
 
 def clipboard():
