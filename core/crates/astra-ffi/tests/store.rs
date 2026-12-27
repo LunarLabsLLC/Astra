@@ -6701,3 +6701,50 @@ fn device_listing_retries_without_labels_only_after_bad_request() {
         }
     }
 }
+
+#[test]
+fn scala_cloud_is_reached_at_its_new_address_under_its_signed_name() {
+    use astra_ffi::{SyncRequest, SyncResponse, SyncTransport, pairing_offer};
+    use astra_sync::{
+        PairingQr, SCALA_CLOUD_SYNC_ADDRESS, SCALA_CLOUD_SYNC_URL, ServerInfo, ServerLimits,
+        SignupMode, WIRE_VERSION,
+    };
+
+    let info = ServerInfo {
+        versions: vec![WIRE_VERSION],
+        account_delete: false,
+        pairing_commit_reveal: true,
+        signup_mode: SignupMode::Open,
+        connect_url: None,
+        receipt_key: astra_crypto::SigningKey::generate()
+            .unwrap()
+            .verifying_key(),
+        limits: ServerLimits::default(),
+    }
+    .to_cbor()
+    .unwrap();
+    let dialed = Arc::new(Mutex::new(Vec::new()));
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback({
+        let dialed = dialed.clone();
+        move |request: SyncRequest| {
+            dialed.lock().unwrap().push(request.url);
+            Ok(SyncResponse {
+                status: 200,
+                body: info.clone(),
+            })
+        }
+    }));
+    for server in [SCALA_CLOUD_SYNC_ADDRESS, SCALA_CLOUD_SYNC_URL] {
+        let offer = pairing_offer(server.to_owned(), transport.clone()).unwrap();
+        let qr =
+            <SecretBytes as uniffi::CustomType<astra_ffi::UniFfiTag>>::lower(offer.qr().unwrap());
+        assert_eq!(
+            PairingQr::from_cbor(&qr).unwrap().server(),
+            SCALA_CLOUD_SYNC_URL
+        );
+    }
+    assert_eq!(
+        *dialed.lock().unwrap(),
+        [(); 2].map(|()| format!("{SCALA_CLOUD_SYNC_ADDRESS}/v1/info"))
+    );
+}

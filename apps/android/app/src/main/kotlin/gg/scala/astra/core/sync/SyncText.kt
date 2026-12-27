@@ -6,7 +6,7 @@ import java.text.DateFormat
 import java.util.Date
 
 object SyncText {
-    const val DEFAULT_SERVER = "https://sync.scala.gg/astra"
+    const val DEFAULT_SERVER = "https://sync.lunarlabs.dev/astra"
 
     fun addressError(address: String): String? = when {
         address.toByteArray().size > 2048 -> "That server address is too long."

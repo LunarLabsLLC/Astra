@@ -2,7 +2,7 @@ import AstraFFI
 import Foundation
 
 package enum SyncMessages {
-    package static let defaultServer = "https://sync.scala.gg/astra"
+    package static let defaultServer = "https://sync.lunarlabs.dev/astra"
 
     package static func addressError(_ address: String) -> String? {
         if address.utf8.count > 2048 { return "That server address is too long." }

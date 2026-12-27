@@ -150,7 +150,7 @@ final class AstraUITests: XCTestCase {
             app.scrollViews.firstMatch.swipeUp()
         }
         XCTAssertTrue(turnOn.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["On the first compatible connection to sync.scala.gg, Astra saves the server’s receipt-signing key."].exists)
+        XCTAssertTrue(app.staticTexts["On the first compatible connection to sync.lunarlabs.dev, Astra saves the server’s receipt-signing key."].exists)
         XCTAssertTrue(turnOn.isEnabled)
         let custom = app.buttons["Use another server"]
         if !custom.isHittable {
@@ -161,9 +161,9 @@ final class AstraUITests: XCTestCase {
         if !address.isHittable {
             app.scrollViews.firstMatch.swipeUp()
         }
-        XCTAssertEqual(address.value as? String, "https://sync.scala.gg/astra")
+        XCTAssertEqual(address.value as? String, "https://sync.lunarlabs.dev/astra")
         address.tap()
-        address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "https://sync.scala.gg/astra".count))
+        address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "https://sync.lunarlabs.dev/astra".count))
         address.typeText("http://sync.example.com")
         XCTAssertTrue(app.staticTexts["The server address must start with https://."].waitForExistence(timeout: 5))
         XCTAssertFalse(turnOn.isEnabled)
@@ -207,7 +207,7 @@ final class AstraUITests: XCTestCase {
         openDevices("list")
         let laptop = element(Self.laptop)
         reveal(laptop)
-        XCTAssertTrue(app.staticTexts["Last seen times come from sync.scala.gg and are approximate."].exists)
+        XCTAssertTrue(app.staticTexts["Last seen times come from sync.lunarlabs.dev and are approximate."].exists)
         XCTAssertTrue(laptop.label.hasPrefix("Linux laptop, Linux, last seen 10 minutes ago"))
         XCTAssertFalse(element("device-5c1e0a7d93b24f6e8a10c2d4e6f80a1b").exists)
         laptop.tap()
