@@ -4,8 +4,8 @@
 <dict>
 	<key>com.apple.developer.associated-domains</key>
 	<array>
-		<string>webcredentials:portal.scala.gg</string>
-		<string>applinks:portal.scala.gg</string>
+		<string>webcredentials:portal.lunarlabs.dev</string>
+		<string>applinks:portal.lunarlabs.dev</string>
 	</array>
 </dict>
 </plist>
