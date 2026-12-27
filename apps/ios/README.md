@@ -43,7 +43,7 @@ The app target in `Astra.xcodeproj` is a thin shell: the `@main` entry in `Astra
 | `AstraSync` | sync setup and pairing | Add, Design, Core, FFI |
 | `AstraAdd` | add, scan, import | Design, Core, FFI |
 | `AstraDesign` | tokens, type, shared components | Core, FFI |
-| `AstraCore` | `AppModel`, device keys, vault data, sync transport, Scala Cloud, copy | FFI |
+| `AstraCore` | `AppModel`, device keys, vault data, sync transport, Moonstead, copy | FFI |
 | `AstraFFI` | generated bindings over `AstraFFIRust.xcframework` | |
 
 Cross-module API uses `package` access. Only what the app target touches is `public`. Resources stay in the app bundle and are read through `Bundle.main`.
