@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 publish = false
 workspace = "../../../core"
-license = "LicenseRef-Proprietary"
+license = "LicenseRef-LOSL-1.0"
 
 [features]
 default = ["custom-protocol"]

@@ -61,7 +61,7 @@ Each of these needs a maintainer before it binds.
 | Push gateway: multi-app or separate instance | Agreed with Halo 2026-11-28: separate `astra-push` deployment of the HaloPush code, one reviewed PR for env-selected event sets, per-server send-only credentials. Astra never uses Halo's push credentials | Phase 5 |
 | Sign-in approvals in Astra, access-request approvals in the Halo app | Decided 2026-11-28. Sign-in approvals use the Astra protocol. Governance and admin approvals stay in the Halo app | No date set. Related PRD questions OQ-6 and OQ-13 are due in phase 1 |
 | External audit: vendor, scope and budget | Approved in principle 2026-11-28; vendor, scope and budget not chosen. Astra will not be called audited before a report is published | Phase 2 (PRD question OQ-7) |
-| License | Private and proprietary for now (owner, 2026-11-28). Revisit if any part is opened up, including whether the sync service shares a license | Before any public release (PRD question OQ-5) |
+| License | Decided 2026-12-27 (owner): [LunarLabs Open Source License 1.0](LICENSE). Whether the sync service shares it is still open | Done for this repository |
 | Minimum OS versions | Accepted 2026-11-28: iOS and iPadOS 18, macOS 14, Android 9 (14 for passkeys), Windows 11, and Linux distributions with GNOME 48 or Plasma 6 for global shortcuts | Phase 1 (PRD question OQ-11) |
 
 Also open and due at phase 0 exit:
