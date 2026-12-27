@@ -85,10 +85,12 @@
     await until(() => heading("Scan this QR code"), "pairing QR");
     const qr = document.querySelector("canvas[aria-label^='Pairing QR code']");
     await report(qr && qr.width > 20 && !document.querySelector(".pairing-code") && !button("The codes match") ? "ok" : "fail", "pairing hides the comparison code before reveal");
+    await shot("pair-scan");
     await report("wait", "pairing-challenge");
     const verification = await until(() => document.querySelector(".pairing-code strong"), "pairing verification code");
     const revealedQr = document.querySelector("canvas[aria-label^='Pairing QR code']");
     await report(revealedQr && revealedQr.width > 20 && /^\d{3} \d{3}$/.test(verification?.textContent) ? "ok" : "fail", "pairing displays a QR code and six-digit comparison code");
+    await shot("pair-codes");
     await report("wait", "pairing-revealed");
     await report("wait", "pairing-offline");
     (await until(() => button("The codes match"), "pairing match button")).click();
@@ -104,6 +106,7 @@
       button("Skip").click();
     }
     await until(() => document.getElementById("pairing-network")?.hidden === false, "unreachable pairing server");
+    await shot("pair-offline");
     press("Escape");
     await until(() => button("Create your vault"), "pairing cancelled");
     await report(!(await invoke("status")).exists ? "ok" : "fail", "cancelling pairing leaves the destination free for vault creation");
