@@ -9,6 +9,7 @@ ignore = [
   { id = "RUSTSEC-2026-0370", reason = "zvariant 5 comes in through zbus 5 in tauri-plugin-single-instance 2.5.5; the app's own D-Bus code uses zbus 6. Review by 2027-03-01 or when the plugin moves to zbus 6." },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names 4 comes in through zbus 5 in tauri-plugin-single-instance 2.5.5. Review by 2027-03-01 or when the plugin moves to zbus 6." },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5 comes in through zbus 5 in tauri-plugin-single-instance 2.5.5. Review by 2027-03-01 or when the plugin moves to zbus 6." },
+  { id = "RUSTSEC-2026-0724", reason = "zbus 5 comes in through tauri-plugin-single-instance 2.5.5, which has no release on zbus 6 yet (tauri-apps/plugins-workspace#3759). It only handles the second launch on the session bus; the keyring and screen lock use zbus 6.9.0, which is fixed. Review by 2027-01-27 or when the plugin moves to zbus 6." },
 ]
 
 [licenses]
