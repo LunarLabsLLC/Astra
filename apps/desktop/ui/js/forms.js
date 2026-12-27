@@ -1,4 +1,4 @@
-import { h, icon } from "./dom.js";
+import { h, icon, WINDOWS } from "./dom.js";
 
 export function passwordField(labelText, id) {
   const input = h("input", { id, type: "password", autocomplete: "off", spellcheck: "false" });
@@ -84,7 +84,9 @@ export const unlockErrors = {
     return h("div", { class: "warnbox" }, icon("i-alert", false), h("span", {}, h("b", { text: "The key to this vault is missing" }), "This computer no longer has the key that opens your vault. Your accounts are still here, locked."));
   },
   keyring() {
-    return h("div", { class: "warnbox" }, icon("i-alert", false), h("span", {}, h("b", { text: "Astra couldn't reach this computer's keyring" }), "The keyring holds the key that opens your vault. Unlock the keyring, then try again. Your accounts are still here, locked."));
+    return h("div", { class: "warnbox" }, icon("i-alert", false), h("span", {}, ...(WINDOWS
+      ? [h("b", { text: "Astra couldn't reach Windows Credential Manager" }), "It holds the key that opens your vault. Restart your computer, then try again. Your accounts are still here, locked."]
+      : [h("b", { text: "Astra couldn't reach this computer's keyring" }), "The keyring holds the key that opens your vault. Unlock the keyring, then try again. Your accounts are still here, locked."])));
   },
   damaged() {
     return h("div", { class: "warnbox" }, icon("i-alert", false), h("span", {}, h("b", { text: "This vault is damaged" }), "The vault on this computer can't be read."));

@@ -13,9 +13,9 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::app::Desktop;
-use crate::platform::linux::{
-    clipboard::GtkClipboard, keyring::SecretService, screen_lock, shortcut,
-};
+#[cfg(target_os = "linux")]
+use crate::platform::linux::shortcut;
+use crate::platform::{SystemClipboard, SystemKeystore, screen_lock};
 
 pub const MAIN: &str = "main";
 pub const QUICK: &str = "quick";
@@ -56,10 +56,10 @@ struct LockState {
 pub fn setup(app: &AppHandle, quick_first: bool) -> tauri::Result<()> {
     let paths = app.path();
     let desktop = Desktop::new(
-        paths.app_data_dir()?,
+        paths.app_local_data_dir()?,
         paths.app_config_dir()?,
-        Box::new(SecretService),
-        Box::new(GtkClipboard(app.clone())),
+        Box::new(SystemKeystore),
+        Box::new(SystemClipboard::new(app.clone())),
     );
     app.manage(Arc::new(desktop));
     app.manage(Shell::default());
@@ -78,6 +78,7 @@ pub fn setup(app: &AppHandle, quick_first: bool) -> tauri::Result<()> {
             lock(&app);
         });
     }));
+    #[cfg(target_os = "linux")]
     if is_wayland() {
         let opener = app.clone();
         let binder = app.clone();
@@ -107,6 +108,7 @@ pub fn setup(app: &AppHandle, quick_first: bool) -> tauri::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn is_wayland() -> bool {
     use gtk::glib::prelude::ObjectExt;
     gtk::gdk::Display::default().is_some_and(|display| display.type_().name().contains("Wayland"))

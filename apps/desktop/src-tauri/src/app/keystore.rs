@@ -31,6 +31,23 @@ pub trait Keystore: Send + Sync {
     ) -> Result<(), KeystoreError>;
 }
 
+const ANCHOR_LEN: usize = 8 + KEY_LEN;
+
+pub fn encode_anchor(generation: u64, digest: &[u8; KEY_LEN]) -> Vec<u8> {
+    let mut bytes = generation.to_be_bytes().to_vec();
+    bytes.extend(digest);
+    bytes
+}
+
+pub fn decode_anchor(bytes: &[u8]) -> Option<(u64, [u8; KEY_LEN])> {
+    if bytes.len() != ANCHOR_LEN {
+        return None;
+    }
+    let (generation, digest) = bytes.split_first_chunk::<8>()?;
+    let digest: [u8; KEY_LEN] = digest.try_into().ok()?;
+    Some((u64::from_be_bytes(*generation), digest))
+}
+
 pub struct DeviceKey(SubKey);
 
 impl DeviceKey {

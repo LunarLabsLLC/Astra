@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "fuzz", "../apps/desktop/src-tauri"]
+members = ["crates/*", "fuzz", "../apps/desktop/session-lock", "../apps/desktop/src-tauri"]
 default-members = ["crates/*"]
 
 [workspace.package]

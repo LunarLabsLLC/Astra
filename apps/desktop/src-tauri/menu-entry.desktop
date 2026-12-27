@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Astra
+Exec=astra-desktop
+Icon=gg.scala.astra
+NoDisplay=true

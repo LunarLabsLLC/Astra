@@ -18,6 +18,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+WINDOWS = sys.platform == "win32"
+if WINDOWS:
+    sys.path.insert(0, str(HERE))
+    import windows
 SECRET = "JBSWY3DPEHPK3PXP"
 ED25519_BASE_POINT = bytes.fromhex("58" + "66" * 31)
 RECEIPT_KEY = bytes.fromhex("e2fe2a39b7326642827d6d82d497622cd6c297fe78270eaa436b01f086b6f3cb")
@@ -309,6 +313,7 @@ class Run:
         self.failures = []
         self.steps = []
         self.mock = None
+        self.env = None
         self.mode = "skipped" if args.skipped else "keyring" if args.keyring else "password"
 
     def path(self, name):
@@ -338,7 +343,15 @@ class Run:
         self.processes.append(process)
         return process
 
+    def data(self):
+        return windows.data_dir() if WINDOWS else Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra"
+
     def start(self):
+        if WINDOWS:
+            self.mock = MockSyncServer(self.root)
+            windows.prepare(self.mock.cert, self.args.theme)
+            self.env = dict(os.environ)
+            return self.env
         env = self.base_env()
         self.mock = MockSyncServer(self.root)
         env["SSL_CERT_FILE"] = str(self.mock.cert)
@@ -378,12 +391,17 @@ class Run:
         if not self.args.shots:
             return
         x, y, w, h = (int(float(value)) for value in box)
+        target = self.out / f"{self.mode}-{name}-{self.args.theme}.png"
+        if WINDOWS:
+            windows.capture(target, x, y, w, h)
+            return
         raw = self.root / "screen.png"
         subprocess.run(["import", "-display", self.env["DISPLAY"], "-window", "root", str(raw)], check=True, env=self.env)
-        target = self.out / f"{self.mode}-{name}-{self.args.theme}.png"
         subprocess.run(["magick", str(raw), "-crop", f"{w}x{h}+{x}+{y}", "+repage", str(target)], check=True)
 
     def clipboard(self):
+        if WINDOWS:
+            return windows.clipboard()
         reply = subprocess.run([sys.executable, "-I", str(HERE / "clipboard.py")], env=self.env, capture_output=True, text=True, timeout=20)
         return json.loads(reply.stdout or "{}")
 
@@ -413,12 +431,14 @@ class Run:
             expected = {totp(SECRET, now), totp(SECRET, now - 30)}
             self.check(board.get("text") in expected, "the clipboard holds the current code for the known key")
             self.check(board.get("text") == shown, "the clipboard holds the code the window showed")
-            self.check(board.get("hint") == "secret", "the clipboard offers x-kde-passwordManagerHint = secret")
+            self.check(board.get("hint") == "secret", "the clipboard marks the code as a secret for clipboard managers")
         elif name == "cleared":
             deadline = time.time() + 40
             while time.time() < deadline and self.clipboard().get("text"):
                 time.sleep(1)
             self.check(not self.clipboard().get("text"), "the clipboard is cleared after the delay")
+        elif name == "identity" and WINDOWS:
+            self.check(windows.window_exists("Astra"), "the main window is open")
         elif name == "identity":
             reply = subprocess.run(["xprop", "-display", self.env["DISPLAY"], "-name", "Astra", "WM_CLASS"], capture_output=True, text=True)
             self.check('"gg.scala.astra"' in reply.stdout, f"the main window's WM_CLASS names gg.scala.astra: {reply.stdout.strip()}")
@@ -446,7 +466,7 @@ class Run:
                 time.sleep(0.25)
             self.check(self.clipboard().get("text") == wanted, "the clipboard holds the counter code that was already shown")
         elif name in ("pendingslot", "nopendingslot"):
-            vault = Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.sqlite"
+            vault = self.data() / "vault.sqlite"
             connection = sqlite3.connect(f"file:{vault}?mode=ro", uri=True)
             held = connection.execute("SELECT count(*) FROM slots WHERE name = 'recovery-pending'").fetchone()[0]
             connection.close()
@@ -460,11 +480,13 @@ class Run:
         elif name == "startkeyring":
             self.keyring = self.start_keyring(self.env)
         elif name == "forgetkey":
-            (Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.keyring").unlink()
+            (self.data() / "vault.keyring").unlink()
         elif name == "anchored":
-            (Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.anchored").touch()
+            (self.data() / "vault.anchored").touch()
         elif name == "unanchored":
-            (Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.anchored").unlink()
+            (self.data() / "vault.anchored").unlink()
+        elif name == "screenlock" and WINDOWS:
+            self.check(windows.lock_signal(), "Astra listens for the Windows lock signal")
         elif name == "screenlock":
             subprocess.run(["dbus-send", "--session", "--type=signal", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver.ActiveChanged", "boolean:true"], env=self.env, check=True)
         elif name == "pairing-challenge":
@@ -487,7 +509,7 @@ class Run:
             with self.mock.lock:
                 self.mock.offline = True
         elif name == "corruptvault":
-            vault = Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.sqlite"
+            vault = self.data() / "vault.sqlite"
             backup = self.root / "vault.sqlite.bak"
             shutil.copy2(vault, backup)
             for suffix in ("-wal", "-shm", "-journal"):
@@ -498,7 +520,7 @@ class Run:
             vault.write_bytes(b"A" * 8192)
             os.chmod(vault, 0o600)
         elif name == "restorevault":
-            vault = Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.sqlite"
+            vault = self.data() / "vault.sqlite"
             backup = self.root / "vault.sqlite.bak"
             shutil.copy2(backup, vault)
             os.chmod(vault, 0o600)
@@ -508,13 +530,13 @@ class Run:
                     shutil.copy2(side, Path(f"{vault}{suffix}"))
                     os.chmod(Path(f"{vault}{suffix}"), 0o600)
         elif name == "unsupportedvault":
-            vault = Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.sqlite"
+            vault = self.data() / "vault.sqlite"
             raw = bytearray(vault.read_bytes())
             raw[60:64] = struct.pack(">I", 2)
             vault.write_bytes(raw)
             os.chmod(vault, 0o600)
         elif name == "novault":
-            vault = Path(self.env["XDG_DATA_HOME"]) / "gg.scala.astra" / "vault.sqlite"
+            vault = self.data() / "vault.sqlite"
             self.check(not vault.exists(), "erasing an unsupported vault deletes vault.sqlite")
         else:
             return
@@ -565,6 +587,8 @@ class Run:
         if self.mock is not None:
             self.mock.close()
         shutil.rmtree(self.root, ignore_errors=True)
+        if WINDOWS and self.env:
+            windows.clean()
 
 
 def main():
@@ -581,7 +605,7 @@ def main():
     parser.add_argument("--display", type=int, default=97)
     parser.add_argument("--timeout", type=int, default=300)
     args = parser.parse_args()
-    args.keyring = args.keyring or args.skipped
+    args.keyring = args.keyring or args.skipped or WINDOWS
     run = Run(args)
     try:
         run.start()

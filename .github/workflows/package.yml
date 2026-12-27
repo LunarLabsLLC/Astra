@@ -1,0 +1,141 @@
+name: package
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version to stamp into the apps
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_AUTO_INSTALL: "0"
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential file libayatana-appindicator3-dev librsvg2-dev \
+            libwebkit2gtk-4.1-dev pkg-config rpm xdg-utils xvfb x11-utils
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+      - name: Install Rust and the bundler
+        shell: bash
+        run: &tools |
+          set -eu
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml | tr -d '\r')"
+          rustup toolchain install "$channel" --profile minimal
+          npm ci --prefix .github/node --ignore-scripts --no-audit --no-fund
+      - name: Build the AppImage, deb and rpm
+        shell: bash
+        working-directory: apps/desktop
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          tauri=../../.github/node/node_modules/.bin/tauri
+          version="{\"version\":\"$VERSION\"}"
+          "$tauri" build --ci --bundles appimage --config src-tauri/appimage.conf.json --config "$version" -- --locked
+          "$tauri" bundle --ci --bundles deb,rpm --config "$version"
+      - name: Collect
+        run: |
+          set -eu
+          mkdir dist
+          cp core/target/release/bundle/*/*.AppImage core/target/release/bundle/*/*.deb core/target/release/bundle/*/*.rpm dist/
+          test "$(ls dist | wc -l)" -eq 3
+          ls -l dist
+      - name: The packages show one launcher and start
+        run: |
+          set -eu
+          sudo apt-get install -y ./dist/*.deb
+          test "$(dpkg -L astra | grep '\.desktop$' | xargs grep -L NoDisplay=true)" = /usr/share/applications/gg.scala.astra.desktop
+          chmod +x dist/*.AppImage
+          for app in astra-desktop dist/*.AppImage; do
+            home="$(mktemp -d)"
+            HOME="$home" XDG_DATA_HOME="$home/data" APP="$app" xvfb-run -a dbus-run-session -- bash -c '
+              "$APP" & pid=$!
+              for _ in $(seq 60); do
+                if xwininfo -root -tree | grep -q "\"Astra\""; then kill "$pid"; exit 0; fi
+                kill -0 "$pid" || exit 1
+                sleep 0.5
+              done
+              kill "$pid"
+              exit 1'
+            echo "$app opened its window"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-linux
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+      - name: Install Rust and the bundler
+        shell: bash
+        run: *tools
+      - name: Build the installer
+        shell: bash
+        working-directory: apps/desktop
+        env:
+          VERSION: ${{ inputs.version }}
+        run: ../../.github/node/node_modules/.bin/tauri build --ci --bundles nsis --config "{\"version\":\"$VERSION\"}" -- --locked
+      - name: Collect
+        shell: bash
+        run: |
+          set -eu
+          mkdir dist
+          cp core/target/release/bundle/nsis/*-setup.exe dist/
+          test "$(ls dist | wc -l)" -eq 1
+          ls -l dist
+      - name: The installer installs, starts and uninstalls the app
+        shell: pwsh
+        run: |
+          $setup = Get-Item dist/*-setup.exe
+          Start-Process -Wait $setup.FullName -ArgumentList '/S'
+          $app = "$env:LOCALAPPDATA\Astra\astra-desktop.exe"
+          if (-not (Test-Path $app)) { Get-ChildItem "$env:LOCALAPPDATA\Astra"; throw 'the app is not installed' }
+          $process = Start-Process -PassThru $app
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep -Milliseconds 500
+            $process.Refresh()
+            if ($process.HasExited) { throw "the app stopped with $($process.ExitCode)" }
+            if ($process.MainWindowTitle -eq 'Astra') { break }
+          }
+          if ($process.MainWindowTitle -ne 'Astra') { throw 'the main window did not open' }
+          (Get-Item $app).VersionInfo | Format-List ProductName, ProductVersion, CompanyName
+          Stop-Process $process
+          Start-Sleep 2
+          Start-Process -Wait "$env:LOCALAPPDATA\Astra\uninstall.exe" -ArgumentList '/S'
+          for ($i = 0; $i -lt 20 -and (Test-Path $app); $i++) { Start-Sleep -Milliseconds 500 }
+          if (Test-Path $app) { throw 'the uninstaller left the app behind' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-windows
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

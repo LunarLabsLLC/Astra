@@ -21,11 +21,7 @@ astra-ffi = { version = "0.0.0", path = "../../../core/crates/astra-ffi" }
 astra-otp = { version = "0.0.0", path = "../../../core/crates/astra-otp" }
 astra-sync = { version = "0.0.0", path = "../../../core/crates/astra-sync" }
 astra-vault = { version = "0.0.0", path = "../../../core/crates/astra-vault" }
-ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "global_shortcuts"] }
 data-encoding = "2.11.1"
-futures-util = "0.3.34"
-gtk = "0.18.2"
-oo7 = { version = "0.7.3", default-features = false, features = ["tokio", "native_crypto"] }
 qrcode = { version = "0.15.0", default-features = false }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "native-tls"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -36,6 +32,19 @@ tauri-plugin-single-instance = "2.5.5"
 tempfile = "3.27.0"
 uniffi = "0.33.0"
 zeroize = "1.9.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "global_shortcuts"] }
+futures-util = "0.3.34"
+gtk = "0.18.2"
+oo7 = { version = "0.7.3", default-features = false, features = ["tokio", "native_crypto"] }
+
+[target.'cfg(windows)'.dependencies]
+arboard = { version = "3.7.0", default-features = false }
+astra-session-lock = { version = "0.0.0", path = "../session-lock" }
+keyring-core = "1.1.1"
+open = "5.4.5"
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

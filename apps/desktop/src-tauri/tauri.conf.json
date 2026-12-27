@@ -30,11 +30,12 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
-      "icons/icon.png"
+      "icons/icon.png",
+      "icons/icon.ico"
     ],
     "category": "Utility",
     "shortDescription": "Sign-in codes that stay on this device",
@@ -42,6 +43,11 @@
     "publisher": "Scala Studios",
     "linux": {
       "deb": {
+        "section": "utils",
+        "depends": [
+          "libssl3"
+        ],
+        "desktopTemplate": "menu-entry.desktop",
         "files": {
           "/usr/share/applications/gg.scala.astra.desktop": "gg.scala.astra.desktop",
           "/usr/share/icons/hicolor/scalable/apps/gg.scala.astra.svg": "icons/hicolor/gg.scala.astra.svg",
@@ -51,6 +57,10 @@
         }
       },
       "rpm": {
+        "depends": [
+          "libssl.so.3()(64bit)"
+        ],
+        "desktopTemplate": "menu-entry.desktop",
         "files": {
           "/usr/share/applications/gg.scala.astra.desktop": "gg.scala.astra.desktop",
           "/usr/share/icons/hicolor/scalable/apps/gg.scala.astra.svg": "icons/hicolor/gg.scala.astra.svg",
@@ -58,7 +68,18 @@
           "/usr/share/icons/hicolor/48x48/apps/gg.scala.astra.png": "icons/hicolor/gg.scala.astra-48.png",
           "/usr/share/icons/hicolor/256x256/apps/gg.scala.astra.png": "icons/hicolor/gg.scala.astra-256.png"
         }
+      },
+      "appimage": {
+        "files": {
+          "/usr/share/icons/hicolor/scalable/apps/gg.scala.astra.svg": "icons/hicolor/gg.scala.astra.svg",
+          "/usr/share/icons/hicolor/symbolic/apps/gg.scala.astra-symbolic.svg": "icons/hicolor/gg.scala.astra-symbolic.svg",
+          "/usr/share/icons/hicolor/48x48/apps/gg.scala.astra.png": "icons/hicolor/gg.scala.astra-48.png",
+          "/usr/share/icons/hicolor/256x256/apps/gg.scala.astra.png": "icons/hicolor/gg.scala.astra-256.png"
+        }
       }
-    }
+    },
+    "homepage": "https://github.com/LunarLabsLLC/Astra",
+    "longDescription": "Astra keeps two-factor sign-in codes in an encrypted vault on this device. It works offline and without an account. Early development, not independently audited.",
+    "license": "LicenseRef-LOSL-1.0"
   }
 }

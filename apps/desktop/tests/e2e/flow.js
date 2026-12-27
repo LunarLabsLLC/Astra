@@ -446,16 +446,18 @@
     await report(document.querySelector(".dcode .code").textContent === counterCode ? "ok" : "fail", "quick search copies the shown counter code without making another");
     await report("quickmode", "");
     if (config.mode === "keyring") {
-      await report("wait", "killkeyring");
-      press("l", { ctrlKey: true });
-      (await until(() => button("Unlock"), "unlock button")).click();
-      await until(() => button("Try again"), "keyring error", 30000);
-      await report("ok", "an unreachable keyring says so and offers Try again");
-      await shot("keyring-error");
-      await report("wait", "startkeyring");
-      button("Try again").click();
-      await until(() => rows().length === 3, "unlocked after the keyring returned", 30000);
-      await report("ok", "Try again unlocks once the keyring is back");
+      if (!navigator.userAgent.includes("Windows")) {
+        await report("wait", "killkeyring");
+        press("l", { ctrlKey: true });
+        (await until(() => button("Unlock"), "unlock button")).click();
+        await until(() => button("Try again"), "keyring error", 30000);
+        await report("ok", "an unreachable keyring says so and offers Try again");
+        await shot("keyring-error");
+        await report("wait", "startkeyring");
+        button("Try again").click();
+        await until(() => rows().length === 3, "unlocked after the keyring returned", 30000);
+        await report("ok", "Try again unlocks once the keyring is back");
+      }
       await report("wait", "forgetkey");
       press("l", { ctrlKey: true });
       (await until(() => button("Unlock"), "unlock button")).click();

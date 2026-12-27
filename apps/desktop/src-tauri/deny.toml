@@ -25,6 +25,14 @@ crate = "zlib-rs@0.6.9"
 allow = ["Zlib"]
 
 [[licenses.exceptions]]
+crate = "clipboard-win"
+allow = ["BSL-1.0"]
+
+[[licenses.exceptions]]
+crate = "error-code"
+allow = ["BSL-1.0"]
+
+[[licenses.exceptions]]
 crate = "cssparser"
 allow = ["MPL-2.0"]
 

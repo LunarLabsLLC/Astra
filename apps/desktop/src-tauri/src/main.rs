@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[cfg(all(feature = "e2e", not(debug_assertions)))]
 compile_error!("the e2e feature is for debug test builds only");
 
@@ -75,9 +77,11 @@ macro_rules! commands {
 
 const QUICK_FLAG: &str = "--quick-search";
 
+#[cfg(target_os = "linux")]
 const APP_ID: &str = "gg.scala.astra";
 
 fn main() {
+    #[cfg(target_os = "linux")]
     gtk::glib::set_prgname(Some(APP_ID));
     let quick_first = std::env::args().any(|argument| argument == QUICK_FLAG);
     let builder = tauri::Builder::default()
@@ -92,6 +96,12 @@ fn main() {
     #[cfg(not(feature = "e2e"))]
     let builder = builder.invoke_handler(commands![]);
     builder
-        .run(tauri::generate_context!())
-        .expect("Astra could not start");
+        .build(tauri::generate_context!())
+        .expect("Astra could not start")
+        .run(|_app, _event| {
+            #[cfg(windows)]
+            if matches!(_event, tauri::RunEvent::Exit) {
+                shell::desktop(_app).lock();
+            }
+        });
 }
