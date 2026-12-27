@@ -1,4 +1,6 @@
-use astra_crypto::{Argon2Profile, SigningKey, random_bytes};
+use astra_crypto::{
+    Argon2Profile, CryptoError, DeviceKeyKind, DeviceWrappingKey, SigningKey, random_bytes,
+};
 use astra_sync::{
     AccountCreateRequest, AccountCreateResponse, Client, ClientRequest, CommitWriteRequest,
     CommitWriteResponse, CommitsReadResponse, CounterDrift, Hash, HeadRef, HeadsResponse,
@@ -9,6 +11,7 @@ use astra_sync::{
 use astra_vault::{DeviceId, Protection, Unlock, VaultError, VaultId, VaultStore};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use zeroize::Zeroizing;
 
 const SERVER: &str = "https://sync.scala.gg/astra";
 const PASSWORD: &[u8] = b"correct horse battery";
@@ -290,13 +293,25 @@ fn push_without_reply(cloud: &mut Cloud, device: &mut Device) {
     assert_eq!(cloud.head.0, local_head(device).0);
 }
 
-fn first_device(cloud: &mut Cloud) -> Device {
+struct MemoryKey;
+
+impl DeviceWrappingKey for MemoryKey {
+    fn kind(&self) -> DeviceKeyKind {
+        DeviceKeyKind::Wrapping
+    }
+
+    fn wrap(&self, _: &[u8], key: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        Ok(key.iter().map(|byte| byte ^ 0x5a).collect())
+    }
+
+    fn unwrap(&self, aad: &[u8], wrapped: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+        self.wrap(aad, wrapped).map(Zeroizing::new)
+    }
+}
+
+fn first_device(cloud: &mut Cloud, protection: Protection<'_>) -> Device {
     let dir = Fixture::new();
-    let mut store = VaultStore::create(
-        &dir.store(),
-        Protection::Password(PASSWORD, Argon2Profile::Constrained),
-    )
-    .unwrap();
+    let mut store = VaultStore::create(&dir.store(), protection).unwrap();
     let vault = store.personal_vault();
     store.create_folder(vault, "Local", None).unwrap();
     let mut client = Client::turn_on_sync(&mut store, SERVER, cloud.key.verifying_key()).unwrap();
@@ -350,7 +365,12 @@ fn pairing_info() -> astra_sync::ServerInfo {
     }
 }
 
-fn paired_device(cloud: &mut Cloud, first: &mut Device) -> Device {
+fn paired_device(
+    cloud: &mut Cloud,
+    first: &mut Device,
+    unlock: Unlock<'_>,
+    protection: Protection<'_>,
+) -> Device {
     let now = cloud.now();
     let mut offer = PairingOffer::new(SERVER.to_owned(), now, &pairing_info()).unwrap();
     let qr = offer.qr().to_cbor().unwrap();
@@ -374,7 +394,7 @@ fn paired_device(cloud: &mut Cloud, first: &mut Device) -> Device {
         .confirm(
             &first.client,
             &first.store,
-            Unlock::Password(PASSWORD),
+            unlock,
             code,
             now,
             cloud.stamp(),
@@ -456,11 +476,7 @@ fn paired_device(cloud: &mut Cloud, first: &mut Device) -> Device {
     let store = bootstrap
         .finish(now)
         .unwrap()
-        .install(
-            &dir.store(),
-            Protection::Password(PASSWORD, Argon2Profile::Constrained),
-            None,
-        )
+        .install(&dir.store(), protection, None)
         .unwrap();
     Device {
         client: Client::open(&store).unwrap(),
@@ -472,8 +488,9 @@ fn paired_device(cloud: &mut Cloud, first: &mut Device) -> Device {
 
 fn synced_pair() -> (Cloud, Device, Device, u64) {
     let mut cloud = Cloud::new();
-    let mut a = first_device(&mut cloud);
-    let mut b = paired_device(&mut cloud, &mut a);
+    let password = || Protection::Password(PASSWORD, Argon2Profile::Constrained);
+    let mut a = first_device(&mut cloud, password());
+    let mut b = paired_device(&mut cloud, &mut a, Unlock::Password(PASSWORD), password());
     sync(&mut cloud, &mut a).unwrap();
     sync(&mut cloud, &mut b).unwrap();
     let start = local_head(&a).0;
@@ -685,4 +702,52 @@ fn another_commit_signed_with_the_landed_counter_is_refused_as_a_fork() {
         Err(SyncError::Vault(VaultError::Fork))
     );
     assert_eq!(clone.client.state().vault_head(clone.vault), old);
+}
+
+#[test]
+fn a_device_without_a_password_joins_a_vault_with_a_strong_password() {
+    let mut cloud = Cloud::new();
+    let mut a = first_device(
+        &mut cloud,
+        Protection::Password(PASSWORD, Argon2Profile::Standard),
+    );
+    let mut b = paired_device(
+        &mut cloud,
+        &mut a,
+        Unlock::Password(PASSWORD),
+        Protection::Device(&MemoryKey),
+    );
+    add(&mut b, "Paired");
+    sync(&mut cloud, &mut b).unwrap();
+    sync(&mut cloud, &mut a).unwrap();
+    assert_eq!(names(&a), names(&b));
+    b.store = VaultStore::unlock(&b._dir.store(), Unlock::Device(&MemoryKey)).unwrap();
+    b.store
+        .set_master_password(PASSWORD, Argon2Profile::Standard, None)
+        .unwrap();
+    VaultStore::unlock(&b._dir.store(), Unlock::Password(PASSWORD)).unwrap();
+}
+
+#[test]
+fn a_device_without_a_password_keeps_syncing_after_a_peer_sets_one() {
+    let mut cloud = Cloud::new();
+    let mut a = first_device(&mut cloud, Protection::Device(&MemoryKey));
+    let mut b = paired_device(
+        &mut cloud,
+        &mut a,
+        Unlock::Device(&MemoryKey),
+        Protection::Device(&MemoryKey),
+    );
+    a.store
+        .set_master_password(PASSWORD, Argon2Profile::Standard, None)
+        .unwrap();
+    sync(&mut cloud, &mut a).unwrap();
+    add(&mut b, "Offline");
+    sync(&mut cloud, &mut b).unwrap();
+    add(&mut b, "Later");
+    sync(&mut cloud, &mut b).unwrap();
+    sync(&mut cloud, &mut a).unwrap();
+    assert_eq!(names(&a), names(&b));
+    b.store = VaultStore::unlock(&b._dir.store(), Unlock::Device(&MemoryKey)).unwrap();
+    assert_eq!(names(&a), names(&b));
 }

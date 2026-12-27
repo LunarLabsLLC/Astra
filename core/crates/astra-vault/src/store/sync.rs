@@ -1664,6 +1664,12 @@ impl VaultStore {
         }
         next.registry_receipt = Some(receipt.clone());
         let bytes = next.encode_checkpoint()?;
+        if matches!(scope, SyncScope::Pull) && !self.has_master_password()? {
+            self.argon2 = super::strongest_argon2(
+                self.argon2,
+                state.vaults.values().map(|vault| &vault.head),
+            );
+        }
         let mut install = self.epoch_install(&base, state, scope, keys)?;
         if let Some(install) = install.as_mut() {
             std::mem::swap(&mut self.user_key, &mut install.user_key);
