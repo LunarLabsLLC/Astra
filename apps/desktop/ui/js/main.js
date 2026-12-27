@@ -68,6 +68,12 @@ function column(...children) {
   return h("div", { class: "stage" }, content);
 }
 
+function setup(step, ...children) {
+  const stage = column(...children);
+  stage.classList.add("setup", step);
+  return stage;
+}
+
 function show(...children) {
   state.screen = null;
   board.stop();
@@ -133,14 +139,7 @@ async function start() {
       clearInterval(pairingTimer);
       pairing.modules = null;
       pairing.code = null;
-      const cancel = button("Cancel", () => cancelPairing());
-      show(column(
-        h("h1", { class: "t1", text: "Receiving your vaults" }),
-        h("p", { role: "status", text: "Downloading encrypted vaults and verifying their integrity…" }),
-        errorLine("pairing-network"),
-        cancel,
-      ), hints([[["Esc"], "Cancel"]]));
-      cancel.focus();
+      pairingStatus("Receiving your vaults", "Downloading encrypted vaults and verifying their integrity…");
     } else if (phase === "offline") {
       say(document.getElementById("pairing-network"), "Astra couldn't reach the sync server. Astra will keep checking until the QR code expires.");
     } else {
@@ -275,14 +274,13 @@ function locked() {
 
 function welcome(resume = null) {
   const create = h("button", { class: "btn pri d", type: "button", onclick: resume ?? (() => passwordStep()) }, "Create your vault");
-  const stage = column(
+  const stage = setup("welcome",
     h("h1", { class: "display", text: "Astra" }),
     h("p", { class: "tagline", text: "Your identity. Without boundaries." }),
     create,
     button("Pair with another device", () => startPairing(), "txt"),
     h("p", { class: "promise", text: "Sign-in codes in an encrypted vault. Create a vault on this computer, or pair with a device that already uses Astra." }),
   );
-  stage.classList.add("welcome");
   show(stage);
   create.focus({ focusVisible: false });
 }
@@ -310,7 +308,7 @@ function passwordStep(receive = null) {
     });
   }, "txt");
   back.classList.add("back");
-  const header = h("div", { class: "nbar" }, back, receive ? null : progress(1), skip);
+  const header = h("div", { class: "nbar" }, back, skip);
   let strength = "weak";
   let working = false;
   const check = async () => {
@@ -372,18 +370,19 @@ function passwordStep(receive = null) {
   };
   first.input.addEventListener("keydown", onEnter);
   again.input.addEventListener("keydown", onEnter);
-  const stage = column(
+  const stage = setup("password",
     header,
     h("h1", { class: "t1", text: optional ? "Add a master password?" : "Set a master password" }),
     h("p", { text: optional
       ? "It's optional. With one, Astra asks for it every time you unlock on this computer. Without one, anyone signed in to this computer account can open Astra."
       : `${WINDOWS ? "Astra can't use Windows Credential Manager on this computer" : "This computer has no keyring Astra can use"}, so the vault is locked with a master password. You'll type it each time Astra opens.` }),
-    first.label, first.field, meter.node, weak, again.label, again.field, mismatch,
+    h("div", { class: "password-label" }, first.label, meter.node),
+    first.field, weak, again.label, again.field, mismatch,
     optional ? h("div", { class: "warnbox info" }, icon("i-info", false), h("span", {}, h("b", { text: "Nobody can reset it" }), "Not Astra, not Scala Studios. It doesn't bring back a lost vault either.")) : null,
     submit,
     optional ? null : h("span", { class: "cap", text: "Protection on this computer: Password only" }),
+    receive ? null : progress(1),
   );
-  stage.classList.add("password");
   show(stage);
   first.input.focus();
 }
@@ -471,8 +470,8 @@ async function recoveryStep() {
     }),
   );
   show(
-    column(
-      onboarding ? h("div", { class: "nbar" }, progress(2), skip) : null,
+    setup("recovery",
+      onboarding ? h("div", { class: "nbar" }, skip) : null,
       h("h1", { class: "t1", text: revoked ? "Save your new Recovery Key" : "Save your Recovery Key" }),
       h("p", { text: revoked ? "Revoking a device replaced your Recovery Key. The previous key no longer opens this vault. Astra shows the new key each time you unlock, until you confirm you've saved it. Then Astra deletes its copy and can't show the key again." : replacement ? "Save this key to recover your vault. It replaces your previous Recovery Key." : "It opens this vault if this computer loses its key. Astra keeps a copy in this vault and shows it each time you unlock, until you confirm you've saved it or skip. Then Astra deletes its copy and can't show the key again." }),
       h("div", { class: "paper" }, keyNode, h("div", { class: "stub" }, copy, copied)),
@@ -480,6 +479,7 @@ async function recoveryStep() {
       box,
       password?.label, password?.field, error, cancel,
       next,
+      onboarding ? progress(2) : null,
     ),
   );
   state.screen = "recovery";
@@ -497,17 +497,16 @@ function ready(kept) {
     await codes("first");
     openAdd(null);
   });
-  const fact = (term, value) => h("div", {}, h("dt", { text: term }), h("dd", { text: value }));
   show(
-    column(
+    setup("complete",
       h("h1", { class: "t1", text: "Your vault is ready" }),
       h("p", { text: "It lives only on this computer. No account was created." }),
       h(
         "dl",
         { class: "meta w" },
-        fact("Protection on this computer", protectionLabel(state.protection)),
-        fact("Unlock", status.password ? "Your master password" : "No master password"),
-        fact("Recovery Key", kept ? "Saved today" : "Not saved"),
+        syncFact("Protection on this computer", protectionLabel(state.protection)),
+        syncFact("Unlock", status.password ? "Your master password" : "No master password"),
+        syncFact("Recovery Key", kept ? "Saved today" : "Not saved"),
       ),
       status.password
         ? null
@@ -2147,15 +2146,31 @@ async function cancelPairing(next = welcome) {
   return next();
 }
 
+function pairingCancel(label = "Cancel") {
+  const cancel = button(label, () => cancelPairing(), "txt");
+  cancel.append(kbd("Esc"));
+  return cancel;
+}
+
+function pairingHeading(text, description) {
+  return h("h1", { class: "t1", tabindex: "-1", text, "aria-describedby": description });
+}
+
+function pairingStatus(title, message) {
+  const heading = pairingHeading(title, "pairing-status");
+  show(setup("transfer",
+    heading,
+    h("p", { id: "pairing-status", role: "status", text: message }),
+    errorLine("pairing-network"),
+    pairingCancel(),
+  ));
+  heading.focus({ focusVisible: false });
+}
+
 async function startPairing(server = DEFAULT_SERVER) {
   const current = { server };
   pairing = current;
-  show(column(
-    h("h1", { class: "t1", text: "Pair with another device" }),
-    h("p", { role: "status", text: "Preparing your pairing QR code…" }),
-    button("Cancel", () => cancelPairing()),
-  ));
-  root.querySelector("button")?.focus();
+  pairingStatus("Pair with another device", "Preparing your pairing QR code…");
   try {
     const view = await invoke("pairing_start", { server });
     if (pairing !== current) return invoke("pairing_cancel", { id: view.id });
@@ -2202,11 +2217,12 @@ function changePairingServer(server) {
     event.preventDefault();
     submit.click();
   });
-  show(column(
+  show(setup("server",
     h("h1", { class: "t1", text: "Sync server" }),
     field.label, field.field, error, submit,
-    button("Reset to default", () => { field.input.value = DEFAULT_SERVER; field.input.focus(); }, "txt"),
-    button("Cancel", () => cancelPairing()),
+    h("div", { class: "pairing-actions" },
+      pairingCancel(),
+      button("Reset to default", () => { field.input.value = DEFAULT_SERVER; field.input.focus(); }, "txt")),
   ));
   field.input.select();
   field.input.focus();
@@ -2214,9 +2230,9 @@ function changePairingServer(server) {
 
 function showPairing(current, waiting = false) {
   clearInterval(pairingTimer);
-  const cancel = button("Cancel", () => cancelPairing());
   const canvas = h("canvas", {
     class: "pairing-qr",
+    hidden: Boolean(current.code),
     width: current.width + 8, height: current.width + 8,
     role: "img", "aria-label": "Pairing QR code. Scan with Astra on your other device.",
   });
@@ -2233,25 +2249,28 @@ function showPairing(current, waiting = false) {
   const begin = button("The codes match", () =>
     passwordStep((password) => receivePairing(current, password)), "pri");
   const host = new URL(current.server).host;
-  show(column(
-    h("div", { class: "nbar" },
-      button("Back", () => cancelPairing(), "txt"),
-      h("span", { class: "cap", text: `Sync server: ${host}` }),
-      !waiting && button("Change", () => cancelPairing(() => changePairingServer(current.server)), "txt")),
-    h("h1", { class: "t1", text: "Scan this QR code" }),
-    h("p", { text: "On your iPhone, open Astra, go to Settings › Sync, and choose Pair a new device." }),
-    canvas, countdown,
+  const heading = current.code
+    ? pairingHeading("Compare verification codes", "pairing-instruction pairing-digits")
+    : pairingHeading("Scan this QR code", "pairing-instruction");
+  show(setup("pairing",
+    heading,
+    h("p", { id: "pairing-instruction" }, current.code
+      ? "Check that this code matches the code shown on your other device before approving there."
+      : ["Open Astra on your iPhone. Go to ", h("b", { text: "Settings › Sync" }), " and choose ", h("b", { text: "Pair a new device" }), "."]),
+    canvas,
     current.code && h("div", { class: "pairing-code" },
-      h("span", { class: "cap", text: "Verification code", "aria-hidden": "true" }),
       h("strong", { text: current.code, "aria-hidden": "true" }),
-      h("span", { class: "sr", text: `Verification code: ${[...current.code.replace(/\D/g, "")].join(", ")}` }),
-      h("p", { class: "help", text: "Check that this code matches the code shown on your other device before approving there." })),
+      h("span", { class: "sr", id: "pairing-digits", text: `Verification code: ${[...current.code.replace(/\D/g, "")].join(", ")}` })),
+    countdown,
     h("p", { class: "help", role: "status", text: current.code ? "Waiting for approval on your other device…" : "Waiting for the QR code to be scanned…" }),
     errorLine("pairing-network"),
     !waiting && current.code && begin,
-    cancel,
-  ), hints([[["Esc"], "Cancel"]]));
-  cancel.focus();
+    h("div", { class: "pairing-actions" },
+      pairingCancel(),
+      h("span", { class: "cap", text: `Sync server: ${host}` }),
+      !waiting && button("Change", () => cancelPairing(() => changePairingServer(current.server)), "txt")),
+  ));
+  heading.focus({ focusVisible: false });
   const tick = () => {
     const remaining = Math.max(0, Math.ceil((current.expiresMs - Date.now()) / 1000));
     if (!remaining) {
@@ -2286,7 +2305,7 @@ async function receivePairing(current, password) {
     pairing = null;
     state.protection = protection;
     const open = button("Open your codes", () => codes(), "pri");
-    show(column(
+    show(setup("complete",
       h("h1", { class: "t1", text: "This computer is paired" }),
       h("dl", { class: "meta w" },
         syncFact("Synced vaults", state.sync?.vaults.map((vault) => vault.name).join(", ")),
@@ -2316,17 +2335,18 @@ function pairingProblem(error, server) {
   const integrity = error === "syncIntegrity";
   pairing = { server };
   const retry = button("Show a new QR code", () => startPairing(server), "pri");
-  const back = button("Return to start", () => cancelPairing());
-  show(column(
+  const back = pairingCancel("Return to start");
+  show(setup("problem",
     h("h1", { class: "t1", text: expired ? "This QR code expired" : integrity ? "Pairing couldn't be verified" : "Astra couldn't finish pairing" }),
-    h("div", { class: integrity ? "warnbox bad" : "warnbox", role: "alert" }, icon("i-alert", false),
+    h("p", { role: "alert" },
       expired ? "This pairing QR code expires 10 minutes after it’s created. The new device can retrieve the encrypted pairing data once."
         : integrity ? "Astra couldn’t verify the pairing data. No vault was installed on this computer."
         : syncErrorText(error, safeHost(server))),
-    !integrity && retry, back,
-    !integrity && !expired && button("Change server", () => changePairingServer(server), "txt"),
-  ), hints([[["Esc"], "Cancel"]]));
-  (integrity ? back : retry).focus();
+    retry,
+    h("div", { class: "pairing-actions" }, back,
+      !integrity && !expired && button("Change server", () => changePairingServer(server), "txt")),
+  ));
+  retry.focus();
 }
 
 function paintSyncNotice() {
