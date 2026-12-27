@@ -74,7 +74,7 @@ final class ScalaCloudConnectTests: XCTestCase {
 
     func testLinkExchangeRejectsATokenForAnotherAccountOrServer() async throws {
         let good = """
-        {"token":"link.token","purpose":"astra-link","accountId":"\(account)","expiresAt":"2026-12-01T10:00:00Z","expiresIn":300,"syncUrl":"\(config.syncURL)"}
+        {"token":"link.token","purpose":"astra-link","accountId":"\(account)","expiresAt":"2026-12-01T10:00:00Z","expiresIn":300,"syncUrl":"\(config.tokenSyncURL)"}
         """
         let gateway = FakeGateway(status: 200, body: good)
         let result = try await ScalaCloudConnect.exchangeLinkCode(
@@ -82,11 +82,12 @@ final class ScalaCloudConnectTests: XCTestCase {
             expectedAccountId: account, expectedServer: config.syncURL, transport: gateway
         )
         XCTAssertEqual(result.token, Data("link.token".utf8))
+        XCTAssertEqual(result.syncURL, config.syncURL)
         XCTAssertEqual(gateway.requests.first?.0, config.linkTokenURL)
 
         for body in [
             good.replacingOccurrences(of: account, with: String(repeating: "f", count: 32)),
-            good.replacingOccurrences(of: config.syncURL, with: "https://other.example/astra"),
+            good.replacingOccurrences(of: config.tokenSyncURL, with: "https://other.example/astra"),
             good.replacingOccurrences(of: "astra-link", with: "astra-enroll"),
         ] {
             do {

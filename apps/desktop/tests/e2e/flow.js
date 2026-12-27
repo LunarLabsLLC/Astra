@@ -74,7 +74,7 @@
     button("Show QR code").click();
     await until(() => server.getAttribute("aria-invalid") === "true", "HTTPS pairing validation");
     button("Reset to default").click();
-    await report(server.value === "https://sync.scala.gg/astra" ? "ok" : "fail", "pairing restores the default address");
+    await report(server.value === "https://sync.lunarlabs.dev/astra" ? "ok" : "fail", "pairing restores the default address");
     type(server, "https://127.0.0.1:1/astra");
     button("Show QR code").click();
     await until(() => heading("Astra couldn't finish pairing"), "unreachable pairing start");

@@ -34,7 +34,7 @@ pub use client::{
 pub use connect::{
     ConnectError, ConnectFlow, ConnectSession, MAX_CONNECT_TOKEN_LEN, MAX_GATEWAY_RESPONSE_LEN,
     SCALA_CLOUD_CONNECT_URL, SCALA_CLOUD_ENROL_TOKEN_URL, SCALA_CLOUD_LINK_TOKEN_URL,
-    SCALA_CLOUD_SYNC_URL,
+    SCALA_CLOUD_SYNC_ADDRESS, SCALA_CLOUD_SYNC_URL, sync_address, sync_identity,
 };
 pub use error::SyncError;
 pub use pairing::{

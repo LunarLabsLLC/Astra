@@ -6,12 +6,14 @@ import UIKit
 
 package struct ScalaCloudConfig: Equatable, Sendable {
     package let syncURL: String
+    let tokenSyncURL: String
     let connectURL: String
     let returnURL: String
     let gatewayOrigin: String
 
     package static let production = ScalaCloudConfig(
         syncURL: SyncMessages.defaultServer,
+        tokenSyncURL: "https://sync.scala.gg/astra",
         connectURL: "https://portal.scala.gg/connect/astra",
         returnURL: "https://portal.scala.gg/connect/astra/done",
         gatewayOrigin: "https://gateway.scala.gg"
@@ -341,14 +343,13 @@ enum ScalaCloudConnect {
             throw mapGatewayError(status: response.status, body: response.body)
         }
         guard let decoded = try? JSONDecoder().decode(EnrollTokenResponseBody.self, from: response.body),
-              decoded.syncUrl == expectedServer,
-              decoded.syncUrl == config.syncURL,
+              decoded.syncUrl == config.tokenSyncURL,
               isValidWireToken(decoded.token) else {
             throw ScalaCloudConnectError.invalidResponse
         }
         return EnrollTokenResult(
             token: Data(decoded.token.utf8),
-            syncURL: decoded.syncUrl,
+            syncURL: expectedServer,
             expiresAt: parseISO8601(decoded.expiresAt)
         )
     }
@@ -375,15 +376,14 @@ enum ScalaCloudConnect {
         guard let decoded = try? JSONDecoder().decode(LinkTokenResponseBody.self, from: response.body),
               decoded.purpose == "astra-link",
               decoded.accountId == expectedAccountId,
-              decoded.syncUrl == expectedServer,
-              decoded.syncUrl == config.syncURL,
+              decoded.syncUrl == config.tokenSyncURL,
               isValidWireToken(decoded.token) else {
             throw ScalaCloudConnectError.invalidResponse
         }
         return LinkTokenResult(
             token: Data(decoded.token.utf8),
             accountId: decoded.accountId,
-            syncURL: decoded.syncUrl,
+            syncURL: expectedServer,
             expiresAt: parseISO8601(decoded.expiresAt)
         )
     }

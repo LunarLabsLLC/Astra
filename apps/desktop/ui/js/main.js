@@ -54,7 +54,7 @@ let toastTimer = null;
 let pairing = null;
 let pairingTimer = null;
 let devicesToastTimer = null;
-const DEFAULT_SERVER = "https://sync.scala.gg/astra";
+const DEFAULT_SERVER = "https://sync.lunarlabs.dev/astra";
 
 function announce(text) {
   announcer.textContent = "";

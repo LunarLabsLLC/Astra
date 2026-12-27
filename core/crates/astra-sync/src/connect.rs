@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 pub const SCALA_CLOUD_SYNC_URL: &str = "https://sync.scala.gg/astra";
+pub const SCALA_CLOUD_SYNC_ADDRESS: &str = "https://sync.lunarlabs.dev/astra";
 pub const SCALA_CLOUD_CONNECT_URL: &str = "https://portal.scala.gg/connect/astra";
 pub const SCALA_CLOUD_ENROL_TOKEN_URL: &str = "https://gateway.scala.gg/v1/connect/astra/token";
 pub const SCALA_CLOUD_LINK_TOKEN_URL: &str = "https://gateway.scala.gg/v1/connect/astra/link/token";
@@ -16,6 +17,21 @@ const QUERY: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'_')
     .remove(b'~');
+
+pub fn sync_address(url: String) -> String {
+    swap_base(url, SCALA_CLOUD_SYNC_URL, SCALA_CLOUD_SYNC_ADDRESS)
+}
+
+pub fn sync_identity(url: String) -> String {
+    swap_base(url, SCALA_CLOUD_SYNC_ADDRESS, SCALA_CLOUD_SYNC_URL)
+}
+
+fn swap_base(url: String, from: &str, to: &str) -> String {
+    match url.strip_prefix(from) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{to}{rest}"),
+        _ => url,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ConnectError {
@@ -467,5 +483,26 @@ mod tests {
                 .err(),
             Some(ConnectError::InvalidResponse)
         );
+    }
+
+    #[test]
+    fn only_the_scala_cloud_server_moves_between_its_address_and_identity() {
+        for rest in ["", "/", "/v1/registry?after=5"] {
+            let identity = format!("{SCALA_CLOUD_SYNC_URL}{rest}");
+            let address = format!("{SCALA_CLOUD_SYNC_ADDRESS}{rest}");
+            assert_eq!(sync_address(identity.clone()), address);
+            assert_eq!(sync_address(address.clone()), address);
+            assert_eq!(sync_identity(address), identity);
+            assert_eq!(sync_identity(identity.clone()), identity);
+        }
+        for other in [
+            "https://sync.example/astra/v1/info",
+            "https://sync.scala.gg/astral",
+            "https://sync.lunarlabs.dev/astral",
+            "https://sync.scala.gg.example/astra",
+        ] {
+            assert_eq!(sync_address(other.to_owned()), other);
+            assert_eq!(sync_identity(other.to_owned()), other);
+        }
     }
 }

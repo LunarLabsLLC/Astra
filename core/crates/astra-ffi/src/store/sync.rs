@@ -6,7 +6,7 @@ use astra_sync::{
     MAX_COMMIT_REQUEST_LEN, MAX_INVITE_LEN, MAX_RECORDS_PER_VAULT, PairingBootstrap,
     PendingPairing, PushOutcome, RegistryResponse, RequestProof, RequestStamp, ServerInfo,
     SignupMode, SnapshotPageResponse, SyncErrorBody, SyncErrorCode, VerifiedPairing, WIRE_VERSION,
-    validate_server_url,
+    sync_address, sync_identity, validate_server_url,
 };
 
 #[derive(uniffi::Enum)]
@@ -246,6 +246,7 @@ pub fn sync_server_info(
     server_url: String,
     transport: Arc<dyn SyncTransport>,
 ) -> Result<SyncServerInfo, AstraError> {
+    let server_url = sync_identity(server_url);
     validate_server_url(&server_url)?;
     let info = fetch_server_info(&server_url, |request| send(transport.as_ref(), request))?;
     Ok(SyncServerInfo {
@@ -264,6 +265,7 @@ pub fn pairing_offer(
     server_url: String,
     transport: Arc<dyn SyncTransport>,
 ) -> Result<Arc<PairingOffer>, AstraError> {
+    let server_url = sync_identity(server_url);
     validate_server_url(&server_url)?;
     let info = fetch_server_info(&server_url, |request| send(transport.as_ref(), request))?;
     let offer = astra_sync::PairingOffer::new(server_url, now_ms()?, &info)?;
@@ -502,7 +504,9 @@ pub(super) fn sync_status(store: &VaultStore) -> Result<SyncStatus, AstraError> 
     };
     Ok(SyncStatus {
         account_id: hex(&state.account().0),
-        server_url: state.server_pin().map(|(server, _)| server.to_owned()),
+        server_url: state
+            .server_pin()
+            .map(|(server, _)| sync_address(server.to_owned())),
         registered: state.registry_receipt().is_some(),
         vaults: state
             .vault_ids()
@@ -547,6 +551,7 @@ impl AstraStore {
         token: SecretBytes,
         transport: Arc<dyn SyncTransport>,
     ) -> Result<AccountLinkResult, AstraError> {
+        let expected_server_url = sync_identity(expected_server_url);
         validate_server_url(&expected_server_url)?;
         if !is_hex_account_id(&expected_account_id)
             || token.bytes().is_empty()
@@ -588,6 +593,7 @@ impl AstraStore {
         invite: Option<SecretBytes>,
         transport: Arc<dyn SyncTransport>,
     ) -> Result<(), AstraError> {
+        let server_url = sync_identity(server_url);
         validate_server_url(&server_url)?;
         if invite.as_ref().is_some_and(|invite| {
             invite.bytes().is_empty() || invite.bytes().len() > MAX_INVITE_LEN
@@ -1054,7 +1060,11 @@ fn pairing_bearer(
     }
 }
 
-fn send(transport: &dyn SyncTransport, request: SyncRequest) -> Result<SyncResponse, AstraError> {
+fn send(
+    transport: &dyn SyncTransport,
+    mut request: SyncRequest,
+) -> Result<SyncResponse, AstraError> {
+    request.url = sync_address(request.url);
     transport
         .send(request)
         .map_err(|_| AstraError::SyncTransport)
