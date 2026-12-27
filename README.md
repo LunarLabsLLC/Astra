@@ -1,78 +1,170 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<h1 align="center"><img src="assets/brand/banner/astra-banner.png" alt="Astra: your identity, without boundaries" width="100%"></h1>
 
-# Astra
-
-Your identity. Without boundaries.
-
-Astra is an open source authenticator by LunarLabs LLC for iPhone, Android and Linux. It keeps your one-time codes in an encrypted vault on your device and works without an account.
-
-<p>
-  <img src="branding/store/screens/ios/codes.png" width="200" alt="Codes list on iPhone">
-  <img src="branding/store/screens/ios/detail.png" width="200" alt="Account details on iPhone">
-  <img src="branding/store/screens/android/codes.png" width="200" alt="Codes list on Android">
-  <img src="branding/store/screens/android/import.png" width="200" alt="Import on Android">
+<p align="center">
+  An open-source two-factor authenticator for iPhone, Android and Linux.
 </p>
+
+<p align="center">
+  <a href="#status"><img src="https://img.shields.io/badge/status-early%20development-1f8fff?style=flat&amp;labelColor=0a1633" alt="Status: early development"></a>
+  <a href="#apps"><img src="https://img.shields.io/badge/apps-iPhone%20%C2%B7%20Android%20%C2%B7%20Linux-57534d?style=flat&amp;labelColor=0a1633" alt="Apps: iPhone, Android and Linux"></a>
+  <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/core-Rust-57534d?style=flat&amp;labelColor=0a1633" alt="Core written in Rust"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-LOSL--1.0-57534d?style=flat&amp;labelColor=0a1633" alt="LOSL 1.0 license"></a>
+</p>
+
+<p align="center">
+  <a href="#why-astra">Why Astra</a> ·
+  <a href="#apps">Apps</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#security">Security</a> ·
+  <a href="#build-from-source">Build</a> ·
+  <a href="ROADMAP.md">Roadmap</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
+
+Astra keeps the one-time codes you use to sign in inside an encrypted vault on your device. It works offline and without an account. If you want the same codes on more than one device, sync is optional and end-to-end encrypted.
+
+<table>
+  <tr>
+    <td width="33%"><img src="branding/store/output/app-store/01-codes-1320x2868.png" alt="The Codes list on iPhone with each account's code and countdown"></td>
+    <td width="33%"><img src="branding/store/output/app-store/04-detail-1320x2868.png" alt="A GitHub account on iPhone with its current code, vault and folder"></td>
+    <td width="33%"><img src="branding/store/output/app-store/06-sync-1320x2868.png" alt="The Sync screen on iPhone with the list of paired devices"></td>
+  </tr>
+</table>
+
+## Status
 
 > [!IMPORTANT]
 > Astra is in early development. There is no public release, and no independent security audit has taken place. The apps cannot export or restore a backup yet, so do not rely on Astra as your only copy of an account.
 
-## What works today
+The iPhone and Android apps are with internal testers. You can build all three apps from this repository today.
+
+## Why Astra
+
+- **No account needed.** Create a vault and add your codes. Nothing leaves your device unless you turn on sync.
+- **More than one way back in.** Unlock with your device, an optional master password, or the Recovery Key you save when you create the vault.
+- **Sync the server can't read.** Your devices encrypt every record before upload. You can list your devices and revoke one.
+- **Ready for post-quantum attacks.** Keys shared between your devices are sealed with X-Wing, which combines X25519 with ML-KEM-768.
+- **One core for every app.** Codes, encryption, the vault and sync live in one Rust library, so each app runs the same tested code.
+
+## Apps
 
 | | iPhone | Android | Linux |
 | --- | --- | --- | --- |
-| One-time codes (TOTP and HOTP) | Yes | Yes | Yes |
-| Encrypted vault with device key, master password and Recovery Key | Yes | Yes | Yes |
-| Add by QR scan | Yes | Yes | No |
-| Import from Bitwarden, Proton Authenticator and Proton Pass | Yes | Yes | No |
+| Needs | iOS 18 or later | Android 10 or later | A Secret Service keyring, such as GNOME Keyring |
+| Time-based and counter-based codes | Yes | Yes | Yes |
+| Encrypted vault, master password and Recovery Key | Yes | Yes | Yes |
+| Unlock with the device | Face ID or passcode | Fingerprint, face or screen lock | System keyring |
+| Add with a setup key or link | Yes | Yes | Yes |
+| Add by QR scan | Yes | Yes | Not yet |
+| Import from Bitwarden, Proton Authenticator and Proton Pass | Yes | Yes | Not yet |
+| Folders and favourites | Yes | Not yet | Yes |
+| Tray menu and quick search | | | Yes |
 | Sync between devices | Testers only | Testers only | Testers only |
-| Backup and restore | No | No | No |
-| How to get it | Internal TestFlight | Internal Google Play test | Build from source |
+| Backup and restore | Not yet | Not yet | Not yet |
+| **How to get it** | [Build it](apps/ios/README.md) | [Build it](apps/android/README.md) | [Build it](#linux-app) |
 
-The core already supports encrypted backup and restore, but no app offers it yet. macOS and Windows apps are planned and not started.
+Codes follow [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238) (TOTP) and [RFC 4226](https://www.rfc-editor.org/rfc/rfc4226) (HOTP), with SHA-1, SHA-256 or SHA-512 and 6 to 10 digits.
+
+macOS and Windows apps are planned and not started. See the [roadmap](ROADMAP.md).
+
+## Screenshots
+
+The screenshots use demo accounts.
+
+<table>
+  <tr>
+    <td width="33%"><img src="branding/store/output/google-play/01-codes-1080x2160.png" alt="The Codes list on Android"><br>Codes on Android</td>
+    <td width="33%"><img src="branding/store/output/google-play/02-add-1080x2160.png" alt="Add an account on Android by QR code, setup key, setup link or import"><br>Add an account</td>
+    <td width="33%"><img src="branding/store/output/google-play/03-import-1080x2160.png" alt="Accounts found in an export file, ready to review and import on Android"><br>Review an import</td>
+  </tr>
+</table>
+
+<details>
+<summary>More iPhone screenshots</summary>
+
+<table>
+  <tr>
+    <td width="33%"><img src="branding/store/output/app-store/02-add-1320x2868.png" alt="The Add an account sheet on iPhone"><br>Add an account</td>
+    <td width="33%"><img src="branding/store/output/app-store/03-import-1320x2868.png" alt="Importing 24 accounts on iPhone"><br>Import</td>
+    <td width="33%"><img src="branding/store/output/app-store/05-locked-1320x2868.png" alt="Unlock and lock settings on iPhone"><br>Unlock and lock settings</td>
+  </tr>
+</table>
+
+</details>
 
 ## Security
 
-- Vault contents are encrypted on your device with XChaCha20-Poly1305. The sync server stores encrypted records.
-- Keys shared between your devices are sealed with X-Wing, which combines X25519 with the post-quantum ML-KEM-768.
-- Astra uses existing cryptography libraries and does not implement its own primitives.
+Astra uses existing cryptography libraries and does not implement its own primitives.
+
+| What | How |
+| --- | --- |
+| Vault records | Encrypted on your device with XChaCha20-Poly1305 |
+| Master password | Turned into a key with Argon2id |
+| Device unlock | A key held by the iOS Keychain or Secure Enclave, the Android Keystore, or the Linux system keyring |
+| Changes to the vault | Signed with Ed25519 and chained, so altered or missing records are detected at unlock |
+| Keys shared between devices | Sealed with X-Wing (X25519 and ML-KEM-768) |
+
+The sync server stores encrypted records. It can still see that an account exists, which devices belong to it, and when each one was added and last connected. Device names are encrypted.
+
+Found a vulnerability? Report it privately by following [SECURITY.md](SECURITY.md). Do not open a public issue.
 
 ## How it is built
 
-All three apps share the Rust core in [`core/`](core). It handles codes, encryption, the vault, import and the sync client. Swift and Kotlin call it through the bindings in [`core/crates/astra-ffi`](core/crates/astra-ffi).
+```mermaid
+flowchart TD
+  ios["iPhone app<br>Swift, SwiftUI"] --> ffi["astra-ffi<br>Swift and Kotlin bindings"]
+  android["Android app<br>Kotlin, Jetpack Compose"] --> ffi
+  linux["Linux app<br>Rust, Tauri 2"] --> core
+  ffi --> core["Rust core<br>codes, encryption, vault, import, sync client"]
+  core -. "encrypted records, optional" .-> server["Sync server<br>not in this repository"]
+```
 
-- [`spec/`](spec): test vectors for the file formats and the sync protocol
-- [`spikes/`](spikes): early experiments that tested platform keystores, not product code
-- [`branding/`](branding) and [`assets/`](assets): logo, icons and store images
+| Path | Purpose |
+| --- | --- |
+| [`core/`](core) | The shared Rust core: codes, cryptography, vault, import, sync client and bindings |
+| [`apps/ios/`](apps/ios) | iPhone app |
+| [`apps/android/`](apps/android) | Android app |
+| [`apps/desktop/`](apps/desktop) | Linux app |
+| [`spec/`](spec) | Test vectors for the file formats and the sync protocol |
+| [`assets/`](assets), [`branding/`](branding) | Logo, icons and store images |
+| [`spikes/`](spikes) | Early platform keystore experiments, not product code |
 
-The sync server is not in this repository.
+## Build from source
 
-## Build
+You need Rust through [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version, and rustup installs it on first use.
 
-You need Rust through [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version.
+```sh
+git clone https://github.com/LunarLabsLLC/Astra.git
+cd Astra
+```
 
-Core and its tests:
+### Core
 
 ```sh
 cd core
 cargo test --locked
 ```
 
-Linux app, on Debian or Ubuntu:
+### Linux app
+
+On Debian or Ubuntu:
 
 ```sh
-sudo apt-get install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+sudo apt-get install build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
 cd apps/desktop/src-tauri
 cargo run --release --locked
 ```
 
-The [iPhone](apps/ios/README.md) and [Android](apps/android/README.md) apps have their own build steps.
+### iPhone and Android apps
+
+Each app has its own guide with the tools it needs: [iPhone](apps/ios/README.md#build) and [Android](apps/android/README.md#build).
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) first. Plans are in [ROADMAP.md](ROADMAP.md). To report a vulnerability, follow [SECURITY.md](SECURITY.md) and do not open a public issue.
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, commit style and the code rules. Open an issue first for anything large, such as a protocol, cryptography or design change.
 
 ## License
 
 Astra is licensed under the [LunarLabs Open Source License 1.0](LICENSE). Copyright © 2026 LunarLabs LLC.
 
-Third-party fonts, icons and libraries keep their own licenses. The Astra and LunarLabs names and logos are not covered by the license.
+Third-party fonts, icons and libraries keep their own licenses. The license does not cover the Astra and LunarLabs names and logos.
