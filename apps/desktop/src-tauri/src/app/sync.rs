@@ -10,7 +10,8 @@ use astra_ffi::{
 };
 use astra_sync::{
     Client, MAX_COMMIT_REQUEST_LEN, MAX_INVITE_LEN, PairingQr, RequestStamp, ServerInfo, SyncError,
-    SyncErrorBody, SyncErrorCode, WIRE_VERSION, validate_htu, validate_server_url,
+    SyncErrorBody, SyncErrorCode, WIRE_VERSION, sync_address, sync_identity, validate_htu,
+    validate_server_url,
 };
 use astra_vault::DeviceId;
 use data_encoding::BASE64URL_NOPAD;
@@ -48,7 +49,8 @@ impl<'a> Transport<'a> {
         })
     }
 
-    fn request(&self, request: SyncRequest) -> Outcome<SyncResponse> {
+    fn request(&self, mut request: SyncRequest) -> Outcome<SyncResponse> {
+        request.url = sync_address(request.url);
         if !(self.valid)() {
             return Err(UiError::Locked);
         }
@@ -529,7 +531,9 @@ impl Desktop {
         };
         Ok(SyncView {
             account_id: Some(HEXLOWER.encode(&state.account().0)),
-            server: state.server_pin().map(|(server, _)| server.to_owned()),
+            server: state
+                .server_pin()
+                .map(|(server, _)| sync_address(server.to_owned())),
             registered: state.registry_receipt().is_some(),
             ready: true,
             blocked: None,
@@ -1015,6 +1019,7 @@ fn run_sync(
     password: Option<RotationPassword<'_>>,
 ) -> Outcome<bool> {
     if let Some((server, invite)) = setup {
+        let server = sync_identity(server);
         validate_server_url(&server).map_err(|_| UiError::SyncAddress)?;
         if invite
             .as_ref()
