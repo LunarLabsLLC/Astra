@@ -7,12 +7,14 @@ const QUICK_CAPABILITY: &str = include_str!("../../capabilities/quick.json");
 const MAIN_SCRIPTS: &[&str] = &[
     include_str!("../../../ui/js/main.js"),
     include_str!("../../../ui/js/rows.js"),
+    include_str!("../../../ui/js/services.js"),
     include_str!("../../../ui/js/forms.js"),
     include_str!("../../../ui/js/ipc.js"),
 ];
 const QUICK_SCRIPTS: &[&str] = &[
     include_str!("../../../ui/js/quick.js"),
     include_str!("../../../ui/js/rows.js"),
+    include_str!("../../../ui/js/services.js"),
     include_str!("../../../ui/js/ipc.js"),
 ];
 

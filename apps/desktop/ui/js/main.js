@@ -1,6 +1,7 @@
 import { h, icon, kbd, mark, replace, svg, WINDOWS } from "./dom.js";
 import { present, progress, settle } from "./stage.js";
 import { applyTheme, invoke, listen, watchActivity } from "./ipc.js";
+import { loadServiceIcons } from "./services.js";
 import { Board, COPIED, codeNode, countdownNode, key, monogram, place, ref, rowNode, subtitle, title } from "./rows.js";
 import { passwordField, recoveryKeyField, strengthMeter, unlockErrors } from "./forms.js";
 
@@ -127,7 +128,7 @@ async function refreshStatus() {
 }
 
 async function start() {
-  state.settings = await applyTheme();
+  [state.settings] = await Promise.all([applyTheme(), loadServiceIcons()]);
   watchActivity();
   await listen("astra://lock", ({ unlocked }) => {
     if (!unlocked && state.status?.unlocked) locked();
@@ -3099,6 +3100,7 @@ function appPane() {
       { class: "meta w" },
       h("div", {}, h("dt", { text: "Version" }), h("dd", { text: state.version })),
       h("div", {}, h("dt", { text: "Report a security problem" }), h("dd", { text: "security@scala.gg" })),
+      h("div", {}, h("dt", {}, "Service icons", h("small", { text: "Names and logos are trademarks of their owners." })), h("dd", { text: "Simple Icons" })),
     ),
   ];
 }

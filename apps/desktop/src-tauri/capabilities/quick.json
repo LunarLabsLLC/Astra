@@ -13,6 +13,7 @@
     "allow-codes",
     "allow-copy-code",
     "allow-settings",
+    "allow-service-icons",
     "allow-open-main",
     "allow-close-quick",
     "allow-next-code"

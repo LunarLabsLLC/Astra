@@ -40,6 +40,7 @@ const COMMANDS: &[&str] = &[
     "rename_folder",
     "delete_folder",
     "version",
+    "service_icons",
     "end_replacement",
     "pairing_start",
     "pairing_code",

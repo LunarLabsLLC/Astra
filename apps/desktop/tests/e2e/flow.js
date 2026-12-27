@@ -208,6 +208,8 @@
     type(document.getElementById("add-account"), "mira.okafor");
     press("Enter");
     await until(() => rows().length === 2, "second row");
+    const logos = rows().map((node) => `${node.querySelector(".rtitle").textContent}:${Boolean(node.querySelector(".mono.service path"))}`).sort().join(",");
+    await report(logos === "GitHub:true,GitLab:false" ? "ok" : "fail", `a known service shows its logo and any other a letter: ${logos}`);
     press("n", { ctrlKey: true });
     type(await until(() => document.getElementById("add-setup"), "third add"), "JBSW Y3DP EHPK 3PX8");
     await until(() => !document.getElementById("add-error").hidden, "invalid key message");

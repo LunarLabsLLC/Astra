@@ -294,6 +294,13 @@ pub fn version(app: AppHandle) -> String {
 }
 
 #[tauri::command]
+pub fn service_icons() -> tauri::ipc::Response {
+    tauri::ipc::Response::new(
+        include_str!("../../../../ios/Astra/Resources/ServiceIcons/service-icons.json").to_owned(),
+    )
+}
+
+#[tauri::command]
 pub fn settings(desktop: Shared<'_>) -> Settings {
     desktop.settings()
 }

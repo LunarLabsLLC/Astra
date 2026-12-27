@@ -1,5 +1,6 @@
 import { h, icon } from "./dom.js";
 import { invoke } from "./ipc.js";
+import { serviceIcon } from "./services.js";
 
 export const EXPIRING = 5;
 export const COPIED = (seconds) => `Copied. Astra will try to clear it after ${seconds} seconds.`;
@@ -18,6 +19,8 @@ const SHORT_DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "sho
 export const deletedLine = (row) => `${place(row)} · deleted ${SHORT_DAY.format(new Date(row.trashedAt * 1000))}`;
 
 export function monogram(row) {
+  const service = serviceIcon(row);
+  if (service) return service;
   const name = title(row).trim();
   const tone = ((name.codePointAt(0) ?? 0) + (name.codePointAt(1) ?? 0) + name.length) % 6;
   return h("span", { class: `mono tone-${tone}`, "aria-hidden": "true", text: Array.from(name)[0]?.toLocaleUpperCase() ?? "?" });

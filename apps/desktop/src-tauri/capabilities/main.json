@@ -45,6 +45,7 @@
     "allow-rename-folder",
     "allow-delete-folder",
     "allow-version",
+    "allow-service-icons",
     "allow-end-replacement",
     "allow-pairing-start",
     "allow-pairing-code",
