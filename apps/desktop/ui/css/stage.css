@@ -89,7 +89,7 @@
 .pairing .help:has(+.err:not([hidden])){display:none}
 #pairing-network{color:var(--warning);text-align:left}
 .pairing-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:4px 16px}
-.pairing .pairing-actions{display:grid;grid-template-columns:1fr minmax(0,1.75fr) 1fr;column-gap:8px}
+.pairing .pairing-actions:where(:has(>:nth-child(3))){display:grid;grid-template-columns:1fr minmax(0,1.75fr) 1fr;column-gap:8px}
 .setup .btn.txt:has(.kbd),.pairing-actions .btn.d{justify-self:center;margin:0;min-height:44px;padding:4px 8px;font-size:.875rem}
 .setup .btn.txt:has(.kbd){color:var(--text-secondary);white-space:nowrap}
 .setup .btn.txt .kbd{border-color:var(--border-control)}
