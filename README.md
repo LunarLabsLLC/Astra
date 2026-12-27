@@ -1,50 +1,170 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<h1 align="center"><img src="assets/brand/banner/astra-banner.png" alt="Astra: your identity, without boundaries" width="100%"></h1>
 
-# Astra
+<p align="center">
+  An open-source two-factor authenticator for iPhone, Android and Linux.
+</p>
 
-Your identity. Without boundaries.
+<p align="center">
+  <a href="#status"><img src="https://img.shields.io/badge/status-early%20development-1f8fff?style=flat&amp;labelColor=0a1633" alt="Status: early development"></a>
+  <a href="#apps"><img src="https://img.shields.io/badge/apps-iPhone%20%C2%B7%20Android%20%C2%B7%20Linux-57534d?style=flat&amp;labelColor=0a1633" alt="Apps: iPhone, Android and Linux"></a>
+  <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/core-Rust-57534d?style=flat&amp;labelColor=0a1633" alt="Core written in Rust"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-LOSL--1.0-57534d?style=flat&amp;labelColor=0a1633" alt="LOSL 1.0 license"></a>
+</p>
 
-Astra will be a privacy-first authenticator by Scala Studios. It will generate one-time codes, move accounts in and out through documented import and export, sync between devices without letting the sync service read their contents, and offer an open sign-in approval flow with number matching. It will work fully with no account, no network and no Scala Studios service.
+<p align="center">
+  <a href="#why-astra">Why Astra</a> ·
+  <a href="#apps">Apps</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#security">Security</a> ·
+  <a href="#build-from-source">Build</a> ·
+  <a href="ROADMAP.md">Roadmap</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
+
+Astra keeps the one-time codes you use to sign in inside an encrypted vault on your device. It works offline and without an account. If you want the same codes on more than one device, sync is optional and end-to-end encrypted.
+
+<table>
+  <tr>
+    <td width="33%"><img src="branding/store/output/app-store/01-codes-1320x2868.png" alt="The Codes list on iPhone with each account's code and countdown"></td>
+    <td width="33%"><img src="branding/store/output/app-store/04-detail-1320x2868.png" alt="A GitHub account on iPhone with its current code, vault and folder"></td>
+    <td width="33%"><img src="branding/store/output/app-store/06-sync-1320x2868.png" alt="The Sync screen on iPhone with the list of paired devices"></td>
+  </tr>
+</table>
+
+## Status
 
 > [!IMPORTANT]
-> **Status: phase 2 complete. Phases 3 and 4 are in progress. Nothing is released and nothing is audited.** The Rust core in [`core/`](core) has one-time codes (HOTP and TOTP, checked against the RFC test vectors), `otpauth://` parsing, a wrapper around the encryption primitives, the vault record envelope and an encrypted local vault store with backups and restore. The store keeps a local account registry and signed, hash-chained vault commits that cover every record, and checks them at unlock. It can rotate every key it holds to a new User Key epoch, and the rotation finishes or rolls back as a whole if it is interrupted. The core also has a sync client and import from Bitwarden, Bitwarden Authenticator, Proton Authenticator and Proton Pass exports. The UniFFI binding layer for Swift and Kotlin is in [`core/crates/astra-ffi`](core/crates/astra-ffi), with a Kotlin JVM test in CI. An internal security review of the core was done and its blocking findings were fixed. That review is not an independent audit.
->
-> The iPhone app in [`apps/ios`](apps/ios) is shipped to the internal TestFlight group only (version 0.1.0, builds 1 to 9). It creates and unlocks vaults, manages codes, imports from Bitwarden, Proton Authenticator and Proton Pass, turns on sync, and signs up for or links to a Scala Cloud account. Its automated tests run in the iOS Simulator; its Secure Enclave path is not verified on a real device. The Linux desktop app is in [`apps/desktop`](apps/desktop) (Tauri 2): vault creation, unlock with the Secret Service keyring or a master password, lock, codes, search, copy with clipboard clearing, add, edit, Trash and restore, quick search, the tray and sync. It runs from source and is not packaged or released. Sync runs against a hosted service for internal testers at `sync.scala.gg/astra`. The Android app is in [`apps/android`](apps/android) (Kotlin, Jetpack Compose): vault creation, unlock with an Android Keystore device key, a master password or the Recovery Key, codes, copy, add by QR scan, setup key or setup link, edit, Trash and import, plus sync and device screens that have not been run against a sync server yet. It has internal tester builds on Google Play and was otherwise run on an Android 15 emulator, where the Keystore is software-backed; it is not released. The iPhone and desktop apps list the devices on a synced account and can revoke one. There is no macOS or Windows app, no self-hosted sync release, no device-less recovery and no public release.
->
-> Three spikes passed their gates: a [Linux desktop spike](spikes/linux-desktop) (Tauri 2 kept), an [Apple keystore spike](spikes/apple-keystore), where Secure Enclave key agreement works with the core on macOS, and an [Android keystore spike](spikes/android-keystore), where a Keystore key works through the generated Kotlin bindings on an Android 15 emulator. The Windows spike is deferred until a Windows machine is available. All three are spikes, not product code, and their manual checks are still open. Apple: a Touch ID or iPhone run for the prompt count per unlock, the prompt after a biometric enrolment change, and the recommended key configuration on an unlocked device with a person present. Linux: a real KDE global-shortcut key press, the ksecretd round trip, and Orca speech. Android: a real device run, since the emulator has no TEE or StrongBox, and Android 9 and 10, which were not run. Every other feature on this page is a plan. Nothing here is audited, and no key protection is claimed until code, tests and a report prove it.
+> Astra is in early development. There is no public release, and no independent security audit has taken place. The apps cannot export or restore a backup yet, so do not rely on Astra as your only copy of an account.
 
-## Planned platforms
+The iPhone and Android apps are with internal testers. You can build all three apps from this repository today.
 
-iOS, iPadOS, macOS, Android, Windows and Linux. The first release scope is proposed as iOS, Android and Linux with local use, backup, recovery and sync (phases 2 to 4 in the [roadmap](ROADMAP.md)). macOS, Windows, approvals, passkeys and Halo integration come later. The scope is not approved.
+## Why Astra
 
-## Principles
+- **No account needed.** Create a vault and add your codes. Nothing leaves your device unless you turn on sync.
+- **More than one way back in.** Unlock with your device, an optional master password, or the Recovery Key you save when you create the vault.
+- **Sync the server can't read.** Your devices encrypt every record before upload. You can list your devices and revoke one.
+- **Ready for post-quantum attacks.** Keys shared between your devices are sealed with X-Wing, which combines X25519 with ML-KEM-768.
+- **One core for every app.** Codes, encryption, the vault and sync live in one Rust library, so each app runs the same tested code.
 
-- **Works without any account.** The plan is that adding, generating, backing up and exporting codes needs no account, no network and no Scala Studios service.
-- **Halo is optional.** Halo integration adds features and removes none. Every core feature has to pass with Halo absent.
-- **Zero-knowledge sync.** Sync and self-hosted servers are planned to hold only encrypted data and public keys, never seeds or vault keys.
-- **Honest claims.** Astra will not say "audited", "hardware-backed" or "end-to-end encrypted" until code, tests and a published report support it.
-- **Open and portable.** Formats and protocols are planned to be documented so people can leave.
-- **No telemetry.** The plan is that secrets and vault data never reach logs, analytics or crash reports.
+## Apps
 
-## Documentation
+| | iPhone | Android | Linux |
+| --- | --- | --- | --- |
+| Needs | iOS 18 or later | Android 10 or later | A Secret Service keyring, such as GNOME Keyring |
+| Time-based and counter-based codes | Yes | Yes | Yes |
+| Encrypted vault, master password and Recovery Key | Yes | Yes | Yes |
+| Unlock with the device | Face ID or passcode | Fingerprint, face or screen lock | System keyring |
+| Add with a setup key or link | Yes | Yes | Yes |
+| Add by QR scan | Yes | Yes | Not yet |
+| Import from Bitwarden, Proton Authenticator and Proton Pass | Yes | Yes | Not yet |
+| Folders and favourites | Yes | Not yet | Yes |
+| Tray menu and quick search | | | Yes |
+| Sync between devices | Testers only | Testers only | Testers only |
+| Backup and restore | Not yet | Not yet | Not yet |
+| **How to get it** | [Build it](apps/ios/README.md) | [Build it](apps/android/README.md) | [Build it](#linux-app) |
 
-The design documents live in `docs/`. That folder is currently kept local and is not pushed to the repository, so the links below work only in a checkout that has it.
+Codes follow [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238) (TOTP) and [RFC 4226](https://www.rfc-editor.org/rfc/rfc4226) (HOTP), with SHA-1, SHA-256 or SHA-512 and 6 to 10 digits.
 
-- [docs/README.md](docs/README.md): index of every document and its status
-- [Product requirements](docs/product/prd.md)
-- [Architecture overview](docs/architecture/overview.md)
-- [Threat model](docs/security/threat-model.md)
-- [ADR 0001: technology stack](docs/adr/0001-technology-stack.md) (Accepted)
-- [ADR 0002: cryptography](docs/adr/0002-cryptography.md) (Accepted)
+macOS and Windows apps are planned and not started. See the [roadmap](ROADMAP.md).
 
-In the repository:
+## Screenshots
 
-- [ROADMAP.md](ROADMAP.md): phases and decisions waiting for approval
-- [SECURITY.md](SECURITY.md): how to report a vulnerability
-- [CONTRIBUTING.md](CONTRIBUTING.md): conventions for changes
+The screenshots use demo accounts.
+
+<table>
+  <tr>
+    <td width="33%"><img src="branding/store/output/google-play/01-codes-1080x2160.png" alt="The Codes list on Android"><br>Codes on Android</td>
+    <td width="33%"><img src="branding/store/output/google-play/02-add-1080x2160.png" alt="Add an account on Android by QR code, setup key, setup link or import"><br>Add an account</td>
+    <td width="33%"><img src="branding/store/output/google-play/03-import-1080x2160.png" alt="Accounts found in an export file, ready to review and import on Android"><br>Review an import</td>
+  </tr>
+</table>
+
+<details>
+<summary>More iPhone screenshots</summary>
+
+<table>
+  <tr>
+    <td width="33%"><img src="branding/store/output/app-store/02-add-1320x2868.png" alt="The Add an account sheet on iPhone"><br>Add an account</td>
+    <td width="33%"><img src="branding/store/output/app-store/03-import-1320x2868.png" alt="Importing 24 accounts on iPhone"><br>Import</td>
+    <td width="33%"><img src="branding/store/output/app-store/05-locked-1320x2868.png" alt="Unlock and lock settings on iPhone"><br>Unlock and lock settings</td>
+  </tr>
+</table>
+
+</details>
+
+## Security
+
+Astra uses existing cryptography libraries and does not implement its own primitives.
+
+| What | How |
+| --- | --- |
+| Vault records | Encrypted on your device with XChaCha20-Poly1305 |
+| Master password | Turned into a key with Argon2id |
+| Device unlock | A key held by the iOS Keychain or Secure Enclave, the Android Keystore, or the Linux system keyring |
+| Changes to the vault | Signed with Ed25519 and chained, so altered or missing records are detected at unlock |
+| Keys shared between devices | Sealed with X-Wing (X25519 and ML-KEM-768) |
+
+The sync server stores encrypted records. It can still see that an account exists, which devices belong to it, and when each one was added and last connected. Device names are encrypted.
+
+Found a vulnerability? Report it privately by following [SECURITY.md](SECURITY.md). Do not open a public issue.
+
+## How it is built
+
+```mermaid
+flowchart TD
+  ios["iPhone app<br>Swift, SwiftUI"] --> ffi["astra-ffi<br>Swift and Kotlin bindings"]
+  android["Android app<br>Kotlin, Jetpack Compose"] --> ffi
+  linux["Linux app<br>Rust, Tauri 2"] --> core
+  ffi --> core["Rust core<br>codes, encryption, vault, import, sync client"]
+  core -. "encrypted records, optional" .-> server["Sync server<br>not in this repository"]
+```
+
+| Path | Purpose |
+| --- | --- |
+| [`core/`](core) | The shared Rust core: codes, cryptography, vault, import, sync client and bindings |
+| [`apps/ios/`](apps/ios) | iPhone app |
+| [`apps/android/`](apps/android) | Android app |
+| [`apps/desktop/`](apps/desktop) | Linux app |
+| [`spec/`](spec) | Test vectors for the file formats and the sync protocol |
+| [`assets/`](assets), [`branding/`](branding) | Logo, icons and store images |
+| [`spikes/`](spikes) | Early platform keystore experiments, not product code |
+
+## Build from source
+
+You need Rust through [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version, and rustup installs it on first use.
+
+```sh
+git clone https://github.com/LunarLabsLLC/Astra.git
+cd Astra
+```
+
+### Core
+
+```sh
+cd core
+cargo test --locked
+```
+
+### Linux app
+
+On Debian or Ubuntu:
+
+```sh
+sudo apt-get install build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+cd apps/desktop/src-tauri
+cargo run --release --locked
+```
+
+### iPhone and Android apps
+
+Each app has its own guide with the tools it needs: [iPhone](apps/ios/README.md#build) and [Android](apps/android/README.md#build).
+
+## Contributing
+
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, commit style and the code rules. Open an issue first for anything large, such as a protocol, cryptography or design change.
 
 ## License
 
-Private and proprietary. Copyright Scala Studios. No license is granted to use, copy or distribute this code. A license will be chosen if that changes.
+Astra is licensed under the [LunarLabs Open Source License 1.0](LICENSE). Copyright © 2026 LunarLabs LLC.
 
-Astra is developed, published and copyrighted by Scala Studios.
+Third-party fonts, icons and libraries keep their own licenses. The license does not cover the Astra and LunarLabs names and logos.

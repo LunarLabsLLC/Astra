@@ -12,7 +12,7 @@ There are no releases yet, so there is nothing to patch. Once releases exist, on
 
 ## Reporting a vulnerability
 
-Do not open a public issue. Email security@scala.gg and include:
+Do not open a public issue. Use [private vulnerability reporting](https://github.com/LunarLabsLLC/Astra/security/advisories/new) or email security@scala.gg, and include:
 
 - affected version or commit
 - reproduction steps or proof of concept
@@ -71,7 +71,7 @@ When the first release exists, this section will give the exact commands. The sh
 
 ```sh
 cosign verify-blob --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/ScalaStudios/Astra/.github/workflows/release.yml@refs/heads/main" \
+  --certificate-identity "https://github.com/LunarLabsLLC/Astra/.github/workflows/release.yml@refs/heads/main" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   SHA256SUMS
 sha256sum -c SHA256SUMS
@@ -89,13 +89,13 @@ The Shipyard `test-build` job runs on every push to `main`. It builds the `astra
 - `sbom-artifacts.cdx.json` and `sbom-artifacts.spdx.json`: a file inventory of the three artifacts with their digests, not a dependency list
 - `SHA256SUMS` over every file above
 
-Shipyard test builds are not signed. Keyless Sigstore signing needs an OIDC identity that Shipyard does not provide. The GitHub `test-build` workflow still signs with the workflow's GitHub OIDC identity, but it runs only when started by hand, and GitHub Actions is not running for this repository at the moment. A test build signed that way verifies with cosign 3:
+Shipyard test builds are not signed. Keyless Sigstore signing needs an OIDC identity that Shipyard does not provide. The GitHub `test-build` workflow still signs with the workflow's GitHub OIDC identity, but it runs only when started by hand. A test build signed that way verifies with cosign 3:
 
 ```sh
-gh run download <run-id> --repo ScalaStudios/Astra --name astra-test-build --dir astra-test-build
+gh run download <run-id> --repo LunarLabsLLC/Astra --name astra-test-build --dir astra-test-build
 cd astra-test-build
 cosign verify-blob --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/ScalaStudios/Astra/.github/workflows/test-build.yml@refs/heads/main" \
+  --certificate-identity "https://github.com/LunarLabsLLC/Astra/.github/workflows/test-build.yml@refs/heads/main" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   SHA256SUMS
 sha256sum -c SHA256SUMS
