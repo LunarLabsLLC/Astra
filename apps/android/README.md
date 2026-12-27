@@ -1,6 +1,6 @@
 # Astra for Android
 
-The first Android app, in Kotlin with Jetpack Compose and Material 3 using the Astra tokens. It runs the Rust core through the UniFFI Kotlin bindings from `astra-ffi`. Package `gg.scala.astra`, Android 10 (API 29) and later, target API 37. It is not signed or released.
+The first Android app, in Kotlin with Jetpack Compose and Material 3 using the Astra tokens. It runs the Rust core through the UniFFI Kotlin bindings from `astra-ffi`. Package `gg.scala.astra`, Android 10 (API 29) and later, target API 37. It has internal test builds on Google Play and is not released.
 
 ## What it does
 
