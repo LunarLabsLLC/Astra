@@ -365,6 +365,7 @@ function passwordStep(receive = null) {
   skip?.addEventListener("click", () => create(null, skip));
   const onEnter = (event) => {
     if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
     if (!submit.disabled) create(first.input.value, submit);
     else if (event.target === first.input && !working) again.input.focus();
   };
@@ -2196,7 +2197,9 @@ function changePairingServer(server) {
     startPairing(field.input.value);
   }, "pri");
   field.input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") submit.click();
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    submit.click();
   });
   show(column(
     h("h1", { class: "t1", text: "Sync server" }),

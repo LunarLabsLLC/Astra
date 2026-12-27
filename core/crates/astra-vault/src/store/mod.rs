@@ -766,15 +766,9 @@ impl VaultStore {
             authenticated_ms: None,
         };
         vault_store.load()?;
-        if password_slot.is_none() && vault_store.account.password_reentry {
-            vault_store.argon2 = vault_store.vaults.values().fold(argon2, |profile, state| {
-                let required = state.head.header().argon2;
-                if profile.is_weaker_than(required) {
-                    required
-                } else {
-                    profile
-                }
-            });
+        if password_slot.is_none() {
+            vault_store.argon2 =
+                strongest_argon2(argon2, vault_store.vaults.values().map(|state| &state.head));
         }
         if let Some(fallback) = &fallback
             && registry.active(device).is_none()
@@ -3036,6 +3030,21 @@ fn public_of(encryption: &SymmetricKey) -> Option<SealingPublicKey> {
     SealingKey::from_seed_for_suite(Suite::SEALING, encryption)
         .ok()
         .map(|key| key.public_key())
+}
+
+fn strongest_argon2<'a>(
+    floor: Argon2Profile,
+    heads: impl Iterator<Item = &'a Commit>,
+) -> Argon2Profile {
+    heads
+        .map(|head| head.header().argon2)
+        .fold(floor, |strongest, required| {
+            if strongest.is_weaker_than(required) {
+                required
+            } else {
+                strongest
+            }
+        })
 }
 
 fn final_counters(

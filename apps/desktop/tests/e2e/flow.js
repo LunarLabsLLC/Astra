@@ -96,7 +96,10 @@
     if (config.mode === "password") {
       type(document.getElementById("create-password"), password);
       type(document.getElementById("create-again"), password);
-      (await until(() => button("Save and continue"), "pairing password accepted")).click();
+      await until(() => button("Save and continue"), "pairing password accepted");
+      const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      document.getElementById("create-again").dispatchEvent(enter);
+      await report(enter.defaultPrevented ? "ok" : "fail", "Enter on the pairing password never reaches the next screen's Cancel button");
     } else {
       button("Skip").click();
     }
