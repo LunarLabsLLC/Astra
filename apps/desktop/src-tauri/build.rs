@@ -25,6 +25,7 @@ const COMMANDS: &[&str] = &[
     "restore",
     "settings",
     "set_theme",
+    "screen_lock_available",
     "set_lock_after",
     "open_main",
     "close_quick",

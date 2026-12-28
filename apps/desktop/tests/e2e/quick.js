@@ -35,12 +35,24 @@
       press("Escape");
       return;
     }
-    for (const command of ["library", "take_recovery_key", "add_account", "replace_master_password", "delete_forever", "move_entry", "pairing_start", "sync_status", "sync_now", "reset_unsupported_vault"]) {
+    for (const command of ["library", "take_recovery_key", "add_account", "replace_master_password", "delete_forever", "move_entry", "pairing_start", "sync_status", "sync_now", "screen_lock_available", "reset_unsupported_vault"]) {
       const error = await invoke(command, {}).then(() => "", (reason) => String(reason).split("\n")[0]);
       await report(/not allowed/i.test(error) ? "ok" : "fail", `the quick window may not call ${command}: ${error}`);
     }
     const input = document.querySelector(".psearch input");
     const config = JSON.parse(await report("config"));
+    if (config.quick === "reentry") {
+      const { showStatus } = await import("/js/quick.js");
+      showStatus({ unlocked: true, passwordReentry: true }, true);
+      const open = document.activeElement;
+      const description = open.getAttribute("aria-describedby").split(" ").map((id) => document.getElementById(id).textContent).join(" ");
+      const ready = !document.querySelector("input, .drow, .code") && open.textContent.startsWith("Open Astra");
+      await report(ready && description.includes("master password") && description.includes("Recovery Key") ? "ok" : "fail", "password re-entry replaces quick search with a focused, described Open Astra action");
+      await shot("quick-reentry");
+      await report("ack", "quickreentry");
+      open.click();
+      return;
+    }
     if (config.quick === "bank") {
       input.value = "bank";
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -59,5 +71,6 @@
     await report("fail", String(error.message ?? error));
     await report("ack", "quickdone");
     await report("ack", "quicklocked");
+    await report("ack", "quickreentry");
   }
 })();

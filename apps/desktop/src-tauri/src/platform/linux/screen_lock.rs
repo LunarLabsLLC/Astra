@@ -8,9 +8,41 @@ use futures_util::StreamExt;
 type OnLock = Arc<dyn Fn() + Send + Sync>;
 
 const RETRY: Duration = Duration::from_secs(30);
+const SCREEN_SAVERS: [&str; 2] = ["org.freedesktop.ScreenSaver", "org.gnome.ScreenSaver"];
+
+pub async fn available() -> bool {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        if let Ok(connection) = zbus::Connection::session().await
+            && let Ok(bus) = zbus::fdo::DBusProxy::new(&connection).await
+            && let Ok(names) = bus.list_names().await
+            && names
+                .iter()
+                .any(|name| SCREEN_SAVERS.contains(&name.as_str()))
+        {
+            return true;
+        }
+        login_session().await.is_ok()
+    })
+    .await
+    .unwrap_or(false)
+}
+
+async fn login_session() -> zbus::Result<(zbus::Connection, zbus::OwnedObjectPath)> {
+    let connection = zbus::Connection::system().await?;
+    let reply = connection
+        .call_method(
+            Some("org.freedesktop.login1"),
+            "/org/freedesktop/login1",
+            Some("org.freedesktop.login1.Manager"),
+            "GetSessionByPID",
+            &std::process::id(),
+        )
+        .await?;
+    Ok((connection, reply.body().deserialize()?))
+}
 
 pub fn watch(on_lock: OnLock) {
-    for interface in ["org.freedesktop.ScreenSaver", "org.gnome.ScreenSaver"] {
+    for interface in SCREEN_SAVERS {
         let on_lock = on_lock.clone();
         keep(interface, move || {
             let on_lock = on_lock.clone();
@@ -38,17 +70,7 @@ pub fn watch(on_lock: OnLock) {
     keep("org.freedesktop.login1.Session", move || {
         let on_lock = on_lock.clone();
         async move {
-            let connection = zbus::Connection::system().await?;
-            let reply = connection
-                .call_method(
-                    Some("org.freedesktop.login1"),
-                    "/org/freedesktop/login1",
-                    Some("org.freedesktop.login1.Manager"),
-                    "GetSessionByPID",
-                    &std::process::id(),
-                )
-                .await?;
-            let path = reply.body().deserialize::<zbus::OwnedObjectPath>()?;
+            let (connection, path) = login_session().await?;
             follow(
                 &connection,
                 "org.freedesktop.login1.Session",

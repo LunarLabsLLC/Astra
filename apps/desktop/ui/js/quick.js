@@ -20,24 +20,23 @@ const close = () => invoke("close_quick");
 
 async function render(searchFailed = false) {
   board.stop();
-  let status;
-  try {
-    status = await invoke("status");
-  } catch {
-    return lockedView({ password: false });
-  }
-  if (status.unlocked && status.passwordReentry) return attentionView("Your encryption keys were updated. Open Astra to set your master password.");
-  if (status.unlocked && searchFailed) return attentionView("Astra couldn't search your vaults. Open Astra to check what needs attention.");
+  const status = await invoke("status").catch(() => ({ password: false }));
+  return showStatus(status, searchFailed);
+}
+
+export function showStatus(status, searchFailed) {
+  if (status.unlocked && status.passwordReentry) return attentionView("Set your master password again", "Your encryption keys changed. You’ll need your Recovery Key to continue.");
+  if (status.unlocked && searchFailed) return attentionView("Astra needs attention", "Astra couldn't search your vaults. Open Astra to check what needs attention.");
   if (status.unlocked) return search();
   return lockedView(status);
 }
 
-function attentionView(text) {
-  const open = h("button", { class: "btn pri d wide", type: "button", onclick: () => invoke("open_main") }, "Open Astra", kbd("Enter"));
+function attentionView(title, text) {
+  const open = h("button", { class: "btn pri d wide", type: "button", "aria-describedby": "attention-title attention-text", onclick: () => invoke("open_main") }, "Open Astra", kbd("Enter"));
   replace(
     root,
-    h("div", { class: "psearch locked" }, icon("i-lock"), h("span", { class: "q ph grow", text: "Astra needs attention" }), h("button", { class: "esc", type: "button", "aria-label": "Close", onclick: close }, kbd("Esc"))),
-    h("div", { class: "pbody" }, h("p", { text }), open),
+    h("div", { class: "psearch locked" }, icon("i-lock"), h("span", { id: "attention-title", class: "q grow", text: title }), h("button", { class: "esc", type: "button", "aria-label": "Close", onclick: close }, kbd("Esc"))),
+    h("div", { class: "pbody" }, h("p", { id: "attention-text", text }), open),
     h("span", { class: "grow" }),
     h("div", { class: "pfoot" }, h("span"), h("span", { class: "grow" }), h("button", { type: "button", onclick: close }, "Close", kbd("Esc"))),
   );

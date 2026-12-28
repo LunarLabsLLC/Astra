@@ -2,6 +2,7 @@
 
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -19,6 +20,11 @@ pub const WINDOW_CLASS: &str = "gg.scala.astra.session-lock";
 type OnLock = Box<dyn Fn() + Send + Sync>;
 
 static ON_LOCK: OnceLock<OnLock> = OnceLock::new();
+static WATCHING: AtomicBool = AtomicBool::new(false);
+
+pub fn available() -> bool {
+    WATCHING.load(Ordering::Relaxed)
+}
 
 pub fn watch(on_lock: impl Fn() + Send + Sync + 'static) {
     if ON_LOCK.set(Box::new(on_lock)).is_ok() {
@@ -91,10 +97,12 @@ fn listen() -> std::io::Result<()> {
         if WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) == 0 {
             return Err(std::io::Error::last_os_error());
         }
+        WATCHING.store(true, Ordering::Relaxed);
         let mut message = MSG::default();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
             DispatchMessageW(&message);
         }
+        WATCHING.store(false, Ordering::Relaxed);
     }
     Ok(())
 }
@@ -137,6 +145,7 @@ mod tests {
                 .expect("a lock signal");
         }
         send(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
+        assert!(available());
         assert!(received.recv_timeout(Duration::from_millis(300)).is_err());
     }
 }

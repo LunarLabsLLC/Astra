@@ -313,6 +313,11 @@ pub fn set_theme(app: AppHandle, desktop: Shared<'_>, theme: Theme) -> Reply<Set
 }
 
 #[tauri::command]
+pub async fn screen_lock_available() -> bool {
+    super::screen_lock::available().await
+}
+
+#[tauri::command]
 pub fn set_lock_after(desktop: Shared<'_>, seconds: u32) -> Reply<Settings> {
     desktop.update_settings(|settings| settings.lock_after = seconds)
 }
