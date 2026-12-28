@@ -238,6 +238,7 @@ pub struct PairingScan {
 
 enum SenderPairing {
     Scanned(Box<astra_sync::PairingScan>),
+    Appending(Box<astra_sync::PairingAppend>, String),
     Confirmed(Box<astra_sync::PairingMailbox>, String),
 }
 
@@ -727,12 +728,27 @@ impl AstraStore {
                 let mut state = scan.state.lock().map_err(|_| AstraError::Internal)?;
                 let expected = match state.as_ref().ok_or(AstraError::PairingUsed)? {
                     SenderPairing::Scanned(scan) => scan.code()?.formatted(),
-                    SenderPairing::Confirmed(_, code) => code.clone(),
+                    SenderPairing::Appending(_, code) | SenderPairing::Confirmed(_, code) => {
+                        code.clone()
+                    }
                 };
                 check_code(&confirmed_code, &expected)?;
                 state.take().ok_or(AstraError::PairingUsed)?
             };
+            let keep = |append| -> Result<(), AstraError> {
+                *scan.state.lock().map_err(|_| AstraError::Internal)? =
+                    Some(SenderPairing::Appending(append, confirmed_code.clone()));
+                Ok(())
+            };
             let mailbox = match state {
+                SenderPairing::Appending(append, _) => self.resume_append(
+                    epoch,
+                    &mut client,
+                    store,
+                    append,
+                    &keep,
+                    transport.as_ref(),
+                )?,
                 SenderPairing::Confirmed(mut mailbox, _) => {
                     if let Err(error) = mailbox.refresh_request(&client, store, now_ms()?, stamp()?)
                     {
@@ -782,16 +798,14 @@ impl AstraStore {
                     if self.is_cancelled(epoch) {
                         return Err(AstraError::Locked);
                     }
-                    let response = self
-                        .send_sync(epoch, transport.as_ref(), append.request().into())
-                        .map_err(|_| AstraError::PairingIncomplete)?;
-                    Box::new(append.accept(
+                    self.send_append(
+                        epoch,
                         &mut client,
                         store,
-                        response.body_for(&[200, 201])?,
-                        now_ms()?,
-                        stamp()?,
-                    )?)
+                        Box::new(append),
+                        &keep,
+                        transport.as_ref(),
+                    )?
                 }
             };
             let request = mailbox.request(now_ms()?)?;
@@ -816,7 +830,82 @@ impl AstraStore {
     }
 }
 
+type KeepAppend<'a> = &'a dyn Fn(Box<astra_sync::PairingAppend>) -> Result<(), AstraError>;
+
 impl AstraStore {
+    fn send_append(
+        &self,
+        epoch: u64,
+        client: &mut Client,
+        store: &mut VaultStore,
+        append: Box<astra_sync::PairingAppend>,
+        keep: KeepAppend<'_>,
+        transport: &dyn SyncTransport,
+    ) -> Result<Box<astra_sync::PairingMailbox>, AstraError> {
+        let response = match self.send_sync(epoch, transport, append.request().into()) {
+            Ok(response) if !matches!(response.status, 408 | 429 | 500..=599) => response,
+            _ => {
+                keep(append)?;
+                return Err(AstraError::PairingIncomplete);
+            }
+        };
+        Ok(Box::new(append.accept(
+            client,
+            store,
+            response.body_for(&[200, 201])?,
+            now_ms()?,
+            stamp()?,
+        )?))
+    }
+
+    fn resume_append(
+        &self,
+        epoch: u64,
+        client: &mut Client,
+        store: &mut VaultStore,
+        mut append: Box<astra_sync::PairingAppend>,
+        keep: KeepAppend<'_>,
+        transport: &dyn SyncTransport,
+    ) -> Result<Box<astra_sync::PairingMailbox>, AstraError> {
+        let device = store.device_id();
+        let heads = (|| {
+            let request = client.rotation_heads(&store.sync_signer()?, device, stamp()?)?;
+            let response = self.send_sync(epoch, transport, (&request).into())?;
+            Ok::<_, AstraError>(client.accept_rotation_heads(
+                &request,
+                device,
+                response.body_for(&[200])?,
+            )?)
+        })();
+        let receipt = match heads {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                keep(append)?;
+                return Err(error);
+            }
+        };
+        if receipt.registry == append.head() {
+            return Ok(Box::new(append.accept_landed(
+                client,
+                store,
+                receipt,
+                now_ms()?,
+                stamp()?,
+            )?));
+        }
+        if receipt.registry != client.state().registry_head() {
+            keep(append)?;
+            return Err(AstraError::SyncHeadMoved);
+        }
+        if let Err(error) = append.refresh_request(client, store, now_ms()?, stamp()?) {
+            if error != astra_sync::SyncError::Expired {
+                keep(append)?;
+            }
+            return Err(error.into());
+        }
+        self.send_append(epoch, client, store, append, keep, transport)
+    }
+
     pub(super) fn send_sync(
         &self,
         epoch: u64,

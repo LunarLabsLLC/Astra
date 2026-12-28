@@ -420,6 +420,29 @@ impl PairingAppend {
         &self.request
     }
 
+    pub fn head(&self) -> (u64, crate::Hash) {
+        self.candidate.registry_head()
+    }
+
+    pub fn refresh_request(
+        &mut self,
+        client: &Client,
+        store: &VaultStore,
+        now_ms: u64,
+        stamp: RequestStamp,
+    ) -> Result<(), SyncError> {
+        check_expiry(&self.qr, now_ms)?;
+        check_server(client, &self.qr)?;
+        self.request = client.request(
+            Some(&store.sync_signer()?),
+            Operation::PairingAppend,
+            "/registry",
+            stamp,
+            self.request.body().to_vec(),
+        )?;
+        Ok(())
+    }
+
     pub fn accept(
         self,
         client: &mut Client,
@@ -429,9 +452,20 @@ impl PairingAppend {
         mailbox_stamp: RequestStamp,
     ) -> Result<PairingMailbox, SyncError> {
         check_server(client, &self.qr)?;
-        check_expiry(&self.qr, now_ms)?;
         let receipt = RegistryAppendResponse::from_cbor(response)?.parsed_receipt()?;
         client.verify_receipt(&self.request, &receipt)?;
+        self.accept_landed(client, store, receipt, now_ms, mailbox_stamp)
+    }
+
+    pub fn accept_landed(
+        self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        receipt: ServerReceipt,
+        now_ms: u64,
+        mailbox_stamp: RequestStamp,
+    ) -> Result<PairingMailbox, SyncError> {
+        check_server(client, &self.qr)?;
         exact_head(self.candidate.registry_head(), receipt.registry)?;
         let request = client.request(
             Some(&store.sync_signer()?),
@@ -443,6 +477,7 @@ impl PairingAppend {
         let mut candidate = self.candidate;
         store.persist_sync(&mut candidate, &receipt.to_cbor(), SyncScope::Pairing)?;
         client.state = candidate;
+        check_expiry(&self.qr, now_ms)?;
         Ok(PairingMailbox {
             qr: self.qr,
             request,

@@ -5282,6 +5282,266 @@ fn an_error_answer_to_a_rotation_append_never_discards_the_new_device_key() {
 }
 
 #[test]
+fn a_lost_answer_to_the_pairing_append_resumes_on_the_next_confirm() {
+    use astra_crypto::{SigningKey, SymmetricKey};
+    use astra_ffi::{
+        SyncMethod, SyncRequest, SyncResponse, SyncTransport, SyncTransportError, pairing_offer,
+    };
+    use astra_sync::{
+        AccountCreateResponse, CommitWriteResponse, HeadsResponse, MailboxCreateRequest,
+        MailboxCreateResponse, MailboxKind, MailboxReadResponse, RegistryAppendResponse,
+        RequestProof, ServerInfo, ServerLimits, ServerReceipt, SignupMode, WIRE_VERSION,
+    };
+    use astra_vault::{Unlock, VaultStore};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    let dir = TempDir::new();
+    let path = dir.0.join("pairing-answer.sqlite");
+    let store = dir.store("pairing-answer.sqlite");
+    create(
+        &store,
+        NewProtection::Password {
+            password: SecretBytes::from(b"correct horse battery".to_vec()),
+            profile: PasswordProfile::Constrained,
+        },
+    );
+    let server_key = SigningKey::from_seed(SymmetricKey::from_bytes([0x64; 32]));
+    let raw = VaultStore::unlock(&path, Unlock::Password(b"correct horse battery")).unwrap();
+    let staged = raw
+        .prepare_server_pin(SYNC_SERVER, server_key.verifying_key())
+        .unwrap();
+    let account_id = staged.account();
+    let device = staged.device();
+    let head = staged.registry_head();
+    let vault_id = staged.vault_ids().next().unwrap();
+    let (vault_seq, vault_hash, vault_counter) = staged.vault_head(vault_id).unwrap();
+    drop(raw);
+
+    let registry = Arc::new(Mutex::new(head));
+    let appends = Arc::new(Mutex::new(0usize));
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let lose_answer = Arc::new(AtomicBool::new(true));
+    let (registry_cb, appends_cb, delivered_cb, lose_cb) = (
+        registry.clone(),
+        appends.clone(),
+        delivered.clone(),
+        lose_answer.clone(),
+    );
+    let pushed = Mutex::new(false);
+    let challenge = Mutex::new(None);
+    let reveal = Mutex::new(None);
+    let clock = AtomicU64::new(1_700_000_001_000);
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
+        let time = clock.fetch_add(1, Ordering::SeqCst);
+        let ok =
+            |status: u16, body: Vec<u8>| Ok::<_, SyncTransportError>(SyncResponse { status, body });
+        if request.url.ends_with("/v1/info") {
+            return ok(
+                200,
+                ServerInfo {
+                    versions: vec![WIRE_VERSION],
+                    signup_mode: SignupMode::Open,
+                    connect_url: None,
+                    receipt_key: server_key.verifying_key(),
+                    limits: ServerLimits::default(),
+                    pairing_commit_reveal: true,
+                    account_delete: false,
+                }
+                .to_cbor()
+                .unwrap(),
+            );
+        }
+        if request.url.contains("/v1/pairing/reveals/") {
+            return match request.method {
+                SyncMethod::Post => {
+                    *reveal.lock().unwrap() = Some(request.body);
+                    ok(204, Vec::new())
+                }
+                _ => ok(200, reveal.lock().unwrap().clone().unwrap()),
+            };
+        }
+        if request.url.contains("/v1/mailboxes/") {
+            let blob = challenge.lock().unwrap().clone().unwrap();
+            return ok(200, MailboxReadResponse { blob }.to_cbor().unwrap());
+        }
+        if request.url.ends_with("/v1/accounts") {
+            let receipt = ServerReceipt::sign(
+                &server_key,
+                SYNC_SERVER,
+                account_id,
+                device,
+                [0x21; 16],
+                time,
+                head,
+                Vec::new(),
+            )
+            .unwrap();
+            return ok(
+                201,
+                AccountCreateResponse {
+                    receipt: receipt.to_cbor(),
+                }
+                .to_cbor()
+                .unwrap(),
+            );
+        }
+        let vaults = || {
+            if *pushed.lock().unwrap() {
+                vec![astra_vault::ReceiptVault {
+                    vault: vault_id,
+                    seq: vault_seq,
+                    hash: vault_hash,
+                    counter: vault_counter,
+                }]
+            } else {
+                Vec::new()
+            }
+        };
+        let proof = RequestProof::from_header(request.proof.as_deref().unwrap()).unwrap();
+        let receipt = |vaults: Vec<astra_vault::ReceiptVault>| {
+            ServerReceipt::sign(
+                &server_key,
+                SYNC_SERVER,
+                account_id,
+                proof.device(),
+                *proof.jti(),
+                time,
+                *registry_cb.lock().unwrap(),
+                vaults,
+            )
+            .unwrap()
+            .to_cbor()
+        };
+        if request.url.ends_with("/commits") && matches!(request.method, SyncMethod::Post) {
+            *pushed.lock().unwrap() = true;
+            return ok(
+                200,
+                CommitWriteResponse {
+                    receipt: receipt(vaults()),
+                }
+                .to_cbor()
+                .unwrap(),
+            );
+        }
+        if request.url.ends_with("/v1/heads") {
+            let (seq, hash) = *registry_cb.lock().unwrap();
+            return ok(
+                200,
+                HeadsResponse {
+                    registry: astra_sync::HeadRef { seq, hash },
+                    vaults: vaults()
+                        .into_iter()
+                        .map(|v| astra_sync::VaultHead {
+                            vault: v.vault,
+                            seq: v.seq,
+                            hash: v.hash,
+                            counter: v.counter,
+                        })
+                        .collect(),
+                    receipt: receipt(vaults()),
+                }
+                .to_cbor()
+                .unwrap(),
+            );
+        }
+        if request.url.ends_with("/v1/registry") && matches!(request.method, SyncMethod::Post) {
+            *appends_cb.lock().unwrap() += 1;
+            let entries = astra_sync::RegistryAppendRequest::from_cbor(&request.body)
+                .unwrap()
+                .entries;
+            let last: ciborium::Value =
+                ciborium::from_reader(entries.last().unwrap().as_slice()).unwrap();
+            let body = last
+                .as_map()
+                .unwrap()
+                .iter()
+                .find(|(key, _)| key.as_text() == Some("body"))
+                .and_then(|(_, value)| value.as_bytes())
+                .unwrap()
+                .clone();
+            let mut registry = registry_cb.lock().unwrap();
+            *registry = (registry.0 + 1, astra_crypto::sha256(&body));
+            drop(registry);
+            if lose_cb.swap(false, Ordering::SeqCst) {
+                return Err(SyncTransportError::Failed);
+            }
+            return ok(
+                201,
+                RegistryAppendResponse {
+                    receipt: receipt(vaults()),
+                }
+                .to_cbor()
+                .unwrap(),
+            );
+        }
+        if request.url.ends_with("/v1/mailboxes") {
+            let mailbox = MailboxCreateRequest::from_cbor(&request.body).unwrap();
+            let id = match mailbox.kind {
+                MailboxKind::PairingChallenge { id, .. } => {
+                    *challenge.lock().unwrap() = Some(mailbox.blob);
+                    id
+                }
+                MailboxKind::Pairing { id, .. } => {
+                    delivered_cb.lock().unwrap().push(id);
+                    id
+                }
+                _ => panic!("unexpected mailbox"),
+            };
+            let expires_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64
+                + 300_000;
+            return ok(
+                201,
+                MailboxCreateResponse {
+                    id,
+                    expires_at: Some(expires_at),
+                }
+                .to_cbor(),
+            );
+        }
+        ok(503, Vec::new())
+    }));
+
+    store
+        .turn_on_sync(SYNC_SERVER.to_owned(), None, transport.clone())
+        .unwrap();
+    let offer = pairing_offer(SYNC_SERVER.to_owned(), transport.clone()).unwrap();
+    let scan = store
+        .pairing_scan(offer.qr().unwrap(), transport.clone())
+        .unwrap();
+    let code = offer.pairing_code(transport.clone()).unwrap().unwrap();
+    assert_eq!(
+        store
+            .pairing_scan_code(scan.clone(), transport.clone())
+            .unwrap()
+            .as_deref(),
+        Some(code.as_str())
+    );
+    assert_eq!(
+        store.pairing_confirm(
+            scan.clone(),
+            code.clone(),
+            password_credential(),
+            transport.clone()
+        ),
+        Err(AstraError::PairingIncomplete)
+    );
+    assert_eq!(*appends.lock().unwrap(), 1);
+    assert_eq!(registry.lock().unwrap().0, head.0 + 1);
+    assert!(delivered.lock().unwrap().is_empty());
+
+    store
+        .pairing_confirm(scan, code, password_credential(), transport.clone())
+        .unwrap();
+    assert_eq!(*appends.lock().unwrap(), 1);
+    assert_eq!(registry.lock().unwrap().0, head.0 + 1);
+    assert_eq!(delivered.lock().unwrap().len(), 1);
+    store.sync_now(transport).unwrap();
+}
+
+#[test]
 fn a_landed_rotation_confirms_when_the_registry_head_moves_past_it() {
     use astra_crypto::{SealingKey, SigningKey, SymmetricKey};
     use astra_ffi::{
