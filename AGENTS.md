@@ -9,6 +9,28 @@ Read this before changing anything in this repository.
 - Hooks: lefthook (`lefthook.yml`). Never use `--no-verify`.
 - Releases: semantic-release decides the version and creates the tag; git-cliff writes `CHANGELOG.md` and release notes. Never tag, bump versions or edit the changelog by hand.
 
+## Issue tracking
+
+[Astra in Scala Suite](https://plane.scala.gg/scala-suite/projects/1d04a751-7ba2-47af-aa8e-732381209691/issues/) (`ASTRA`) is the source of truth for work items. Use [GitHub](https://github.com/LunarLabsLLC/Astra) for code, branches, commits and pull requests.
+
+- Before starting, search Plane by item key, original GitHub URL and title, including completed and archived items. Reuse the match. Create new tasks in Plane only. Include the Plane key and link in the PR description.
+- Preserve historical GitHub links. When migrating history, include open and closed issues. Import each comment as a separate reply on the matching Plane item. Keep the original author, date and source permalink for every issue and comment.
+- Plane numbers differ from GitHub numbers. Match issues by repository and issue number, then match comments on that issue by permalink or GitHub comment ID. Use `external_source=github` with `external_id=ScalaStudios/Astra#<number>` for issues and `ScalaStudios/Astra#issuecomment-<id>` for comments. Import only missing records.
+- Update the same Plane item after every push, PR change, merge and verification. Keep commit and PR links, check results and blockers current. Record the branch and progress after each push and the review status after each PR change.
+- After merge, link the merge commit and record the target branch and remaining verification or rollout. If a PR closes without merging, record why and what remains.
+- After verification, record what ran, where, the result and evidence, including failures or skipped checks. Keep active work In Progress through review and testing. Mark Done only when the scope is complete, required changes have merged and verification has passed. Reopen the item if verification fails.
+- Use approved session credentials. If access fails, report the pending update and request access securely. Never put credentials or vault data in Plane, GitHub, logs or repository files.
+
+### GitHub sync
+
+[Sync issue to Plane](.github/workflows/plane.yml) keeps Plane in step with GitHub issues. It needs the `PLANE_API_KEY` Actions secret.
+
+- Opened: creates a missing item in the default state and posts one backlink on GitHub.
+- Commented: copies the comment. Bot comments and pull request comments are skipped.
+- Closed: Done when completed, otherwise Cancelled. Reopened: Backlog.
+
+Imported IDs keep the old repository name, `ScalaStudios/Astra`. Changes made in Plane are not copied to GitHub. If a run fails, check it and retry before creating anything by hand.
+
 ## Checks
 
 Run the commands in `lefthook.yml` before claiming work is done. Report only checks that actually ran, with their result.
