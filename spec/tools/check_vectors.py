@@ -916,6 +916,23 @@ def check_sync_non_canonical_cbor():
         expect(f"sync non-canonical failure: {item['name']}", is_canonical(unhex(item["cbor_hex"])), False)
 
 
+def check_sync_append_vault_heads():
+    vectors = load_sync("append-vault-heads.json")
+    label = vectors["label"].encode("ascii")
+    for case in vectors["cases"]:
+        heads = sorted(
+            (unhex(head["vault_hex"]), int(head["seq"]), unhex(head["hash_hex"]))
+            for head in case["vaults"]
+        )
+        data = label + unhex(case["account_hex"]) + len(heads).to_bytes(8, "big")
+        for vault, seq, digest in heads:
+            data += vault + seq.to_bytes(8, "big") + digest
+        name = "append-vault-heads " + case["name"]
+        expect(name + " input", data.hex(), case["input_hex"])
+        expect(name + " digest", sha256(data).hex(), case["digest_hex"])
+        expect(name + " query", "vaults=" + sha256(data).hex(), case["query"])
+
+
 def main():
     check_registry()
     check_receipts()
@@ -934,6 +951,7 @@ def main():
     check_sync_pairing()
     check_sync_api()
     check_sync_non_canonical_cbor()
+    check_sync_append_vault_heads()
     for failure in failures:
         print(f"mismatch: {failure}", file=sys.stderr)
     if failures:

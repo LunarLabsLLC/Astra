@@ -2,8 +2,15 @@ use super::sync::stamp;
 use super::*;
 use std::collections::BTreeMap;
 
-use astra_sync::{Client, DeviceSeen, MailboxKind, SyncErrorCode};
+use astra_sync::{
+    Client, DeviceSeen, MailboxKind, SyncErrorCode, VaultPin, append_vault_heads_digest,
+};
 use astra_vault::{DeviceId, EpochKeys, device_label_epoch};
+
+const ROTATION_ATTEMPTS: usize = 3;
+
+type Prepare<'a> = &'a mut dyn FnMut(&mut VaultStore) -> Result<(), AstraError>;
+type Landed = (Vec<u8>, Vec<Vec<u8>>);
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DeviceLabel {
@@ -167,7 +174,15 @@ impl AstraStore {
                 return Err(device_failure(platform.as_ref(), error));
             }
             session.new_recovery_key = None;
-            link.complete_rotation(store, device_key, password)
+            let mut prepare = |store: &mut VaultStore| {
+                store.rotate_keys_synced(Rotation {
+                    recovery: RotationRecovery::Replace(&recovery_key),
+                    device_key,
+                    password,
+                })?;
+                Ok(())
+            };
+            link.complete_rotation(store, device_key, password, Some(&mut prepare))
                 .map(|_| ())
                 .map_err(|error| device_failure(platform.as_ref(), error))
         })
@@ -221,15 +236,20 @@ impl AstraStore {
                     Unlock::Password(_) => (extra, None),
                 };
                 store.reauthenticate(unlock)?;
-                store.rotate_keys_synced(Rotation {
+                let rotation = Rotation {
                     recovery: match typed.or(entered.as_ref()) {
                         Some(recovery_key) => RotationRecovery::Entered(recovery_key),
                         None => RotationRecovery::None,
                     },
                     device_key,
                     password: Some(new_password),
-                })?;
-                link.complete_rotation(store, device_key, Some(new_password))
+                };
+                store.rotate_keys_synced(rotation)?;
+                let mut prepare = |store: &mut VaultStore| {
+                    store.rotate_keys_synced(rotation)?;
+                    Ok(())
+                };
+                link.complete_rotation(store, device_key, Some(new_password), Some(&mut prepare))
             })
             .map(|_| ())
             .map_err(|error| match error {
@@ -267,7 +287,7 @@ impl AstraStore {
                     None => RotationPassword::Current(password.bytes()),
                 });
             SyncLink::new(transport.as_ref(), &|| self.is_cancelled(epoch))
-                .complete_rotation(&mut session.store, device_key, password)
+                .complete_rotation(&mut session.store, device_key, password, None)
                 .map(|_| ())
                 .map_err(
                     |error| match platform.as_ref().and_then(PlatformKey::failure) {
@@ -344,8 +364,21 @@ impl SyncLink<'_> {
         let mut client = Client::open(store)?;
         self.run_sync(store, &mut client, None)?;
         let (device_key, password) = (rotation.device_key, rotation.password);
-        store.revoke_device_synced(device, unlock, rotation)?;
-        self.complete_rotation(store, device_key, password)?;
+        let again = || match &unlock {
+            Unlock::Device(key) => Unlock::Device(*key),
+            Unlock::RecoveryKey(key) => Unlock::RecoveryKey(key),
+            Unlock::Password(bytes) => Unlock::Password(bytes),
+        };
+        store.revoke_device_synced(device, again(), rotation)?;
+        self.complete_rotation(
+            store,
+            device_key,
+            password,
+            Some(&mut |store: &mut VaultStore| {
+                store.revoke_device_synced(device, again(), rotation)?;
+                Ok(())
+            }),
+        )?;
         Ok(())
     }
 
@@ -376,10 +409,11 @@ impl SyncLink<'_> {
         store: &mut VaultStore,
         device_key: Option<&dyn DeviceWrappingKey>,
         password: Option<RotationPassword<'_>>,
+        prepare: Option<Prepare<'_>>,
     ) -> Result<bool, AstraError> {
         let before = (store.device_id(), store.epoch());
         let labels = self.readable_labels(store).unwrap_or_default();
-        let adopted = self.rotate_through_server(store, device_key, password)?;
+        let adopted = self.rotate_through_server(store, device_key, password, prepare)?;
         if before != (store.device_id(), store.epoch()) {
             let _ = self.carry_labels(store, before.0, &labels);
         }
@@ -391,6 +425,7 @@ impl SyncLink<'_> {
         store: &mut VaultStore,
         device_key: Option<&dyn DeviceWrappingKey>,
         password: Option<RotationPassword<'_>>,
+        mut prepare: Option<Prepare<'_>>,
     ) -> Result<bool, AstraError> {
         if store.outgoing_rotation()?.is_some() {
             if let Some(expected) = store.rotation_password_profile()? {
@@ -407,7 +442,19 @@ impl SyncLink<'_> {
             {
                 return Err(AstraError::CredentialTooWeak);
             }
-            self.install_outgoing(store, device_key, password)?;
+            let mut attempts = 1;
+            while !self.install_outgoing(store, device_key, password)? {
+                let Some(prepare) = prepare.as_deref_mut() else {
+                    return Err(AstraError::SyncHeadMoved);
+                };
+                if attempts == ROTATION_ATTEMPTS {
+                    return Err(AstraError::SyncHeadMoved);
+                }
+                attempts += 1;
+                let mut client = Client::open(store)?;
+                self.run_sync(store, &mut client, None)?;
+                prepare(store)?;
+            }
         }
         self.deliver_rotation(store)?;
         let mut client = Client::open(store)?;
@@ -436,7 +483,7 @@ impl SyncLink<'_> {
         store: &mut VaultStore,
         device_key: Option<&dyn DeviceWrappingKey>,
         password: Option<RotationPassword<'_>>,
-    ) -> Result<(), AstraError> {
+    ) -> Result<bool, AstraError> {
         let outgoing = store.outgoing_rotation()?.ok_or(AstraError::NotFound)?;
         let client = Client::open(store)?;
         let request = client.append_rotation(&store.sync_signer()?, &outgoing, stamp()?)?;
@@ -446,9 +493,9 @@ impl SyncLink<'_> {
                 client.accept_rotation_append(&request, response.body_for(&[200, 201])?)?,
                 Vec::new(),
             ),
-            (401, Some(SyncErrorCode::DeviceRevoked)) => {
-                self.landed_rotation(store, &client, &outgoing, AstraError::DeviceRevoked)?
-            }
+            (401, Some(SyncErrorCode::DeviceRevoked)) => self
+                .landed_rotation(store, &client, &outgoing, AstraError::DeviceRevoked, false)?
+                .ok_or(AstraError::DeviceRevoked)?,
             (408 | 429 | 500..=599, _) => {
                 return Err(AstraError::SyncHttp {
                     status: response.status,
@@ -467,11 +514,16 @@ impl SyncLink<'_> {
                     SyncErrorCode::RekeyPending => AstraError::RekeyPending,
                     _ => AstraError::SyncHeadMoved,
                 };
-                self.landed_rotation(store, &client, &outgoing, refused)?
+                let moved = code == SyncErrorCode::HeadMoved;
+                match self.landed_rotation(store, &client, &outgoing, refused, moved)? {
+                    Some(landed) => landed,
+                    None => return Ok(false),
+                }
             }
             (status, _) => return Err(AstraError::SyncHttp { status }),
         };
-        Ok(store.install_outgoing_at(device_key, password, &receipt, &tail)?)
+        store.install_outgoing_at(device_key, password, &receipt, &tail)?;
+        Ok(true)
     }
 
     fn landed_rotation(
@@ -480,7 +532,8 @@ impl SyncLink<'_> {
         client: &Client,
         outgoing: &astra_vault::OutgoingRotation,
         refused: AstraError,
-    ) -> Result<(Vec<u8>, Vec<Vec<u8>>), AstraError> {
+        moved: bool,
+    ) -> Result<Option<Landed>, AstraError> {
         let fresh = store.outgoing_signer()?;
         let request = client.rotation_heads(&fresh.signer(store), fresh.device(), stamp()?)?;
         let response = self.send((&request).into())?;
@@ -502,7 +555,7 @@ impl SyncLink<'_> {
                 &receipt,
                 outgoing.head.0,
             )?;
-            return Ok((receipt.to_cbor(), tail));
+            return Ok(Some((receipt.to_cbor(), tail)));
         }
         let device = store.device_id();
         let request = client.rotation_heads(&store.sync_signer()?, device, stamp()?)?;
@@ -528,6 +581,23 @@ impl SyncLink<'_> {
             store
                 .cancel_superseded_rotation(receipt.registry, &tail)
                 .map_err(|_| AstraError::SyncIntegrity)?;
+        } else if moved {
+            let account = client.state().account();
+            let served: Vec<VaultPin> = receipt
+                .vaults
+                .iter()
+                .map(|head| VaultPin {
+                    vault: head.vault,
+                    seq: head.seq,
+                    hash: head.hash,
+                })
+                .collect();
+            if append_vault_heads_digest(account, &served)
+                != append_vault_heads_digest(account, &client.vault_pins())
+            {
+                store.cancel_rotation()?;
+                return Ok(None);
+            }
         }
         Err(refused)
     }
