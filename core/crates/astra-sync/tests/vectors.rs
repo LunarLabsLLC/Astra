@@ -5,16 +5,18 @@ use astra_crypto::{
     RecoveryId, RecoveryKey, SealingKey, Signature, SigningKey, SymmetricKey, VerifyingKey, sha256,
 };
 use astra_sync::{
-    AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, DeviceLabelRequest, DeviceSeen, DevicesResponse, HeadRef, HeadsResponse,
-    HttpMethod, JTI_LEN, MAX_INVITE_LEN, MailboxCreateRequest, MailboxCreateResponse, MailboxKind,
-    MailboxReadResponse, PAIRING_BLOB_INFO, PAIRING_OFFLINE_SERVER, PAIRING_TRANSCRIPT_LABEL,
-    PROOF_CLOCK_WINDOW_SECS, PairingPayload, PairingQr, RECOVERY_PROOF_LABEL, REQUEST_PROOF_LABEL,
-    ReceiptVault, RecoveryProof, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse,
-    RequestProof, SealedPairingPayload, ServerInfo, ServerLimits, ServerReceipt, SignupMode,
+    APPEND_VAULT_HEADS_LABEL, AccountCreateRequest, AccountCreateResponse, CommitWriteRequest,
+    CommitWriteResponse, CommitsReadResponse, DeviceLabelRequest, DeviceSeen, DevicesResponse,
+    HeadRef, HeadsResponse, HttpMethod, JTI_LEN, MAX_INVITE_LEN, MailboxCreateRequest,
+    MailboxCreateResponse, MailboxKind, MailboxReadResponse, PAIRING_BLOB_INFO,
+    PAIRING_OFFLINE_SERVER, PAIRING_TRANSCRIPT_LABEL, PROOF_CLOCK_WINDOW_SECS, PairingPayload,
+    PairingQr, RECOVERY_PROOF_LABEL, REQUEST_PROOF_LABEL, ReceiptVault, RecoveryProof,
+    RegistryAppendRequest, RegistryAppendResponse, RegistryResponse, RequestProof,
+    SealedPairingPayload, ServerInfo, ServerLimits, ServerReceipt, SignupMode,
     SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, UploadChunkRequest,
-    UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION, WireRecord, WireRecordState, cbor,
-    pairing_aad, pairing_transcript_hash, pairing_verification_code,
+    UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION, WireRecord, WireRecordState,
+    append_vault_heads_digest, cbor, pairing_aad, pairing_transcript_hash,
+    pairing_verification_code,
 };
 use astra_vault::{AccountId, DeviceId, ID_LEN, ItemId, VaultId};
 use data_encoding::BASE64URL_NOPAD;
@@ -2727,6 +2729,45 @@ fn non_canonical_cbor_vectors_match() {
             failure["error"].as_str(),
             "{}",
             failure["name"]
+        );
+    }
+}
+
+#[test]
+fn append_vault_heads_vectors_match() {
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../../spec/vectors/sync/append-vault-heads.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        vectors["label"].as_str().unwrap().as_bytes(),
+        APPEND_VAULT_HEADS_LABEL
+    );
+    for case in vectors["cases"].as_array().unwrap() {
+        let account = AccountId(unhex_array(&case["account_hex"]));
+        let heads: Vec<VaultPin> = case["vaults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|head| VaultPin {
+                vault: VaultId(unhex_array(&head["vault_hex"])),
+                seq: head["seq"].as_str().unwrap().parse().unwrap(),
+                hash: unhex_array(&head["hash_hex"]),
+            })
+            .collect();
+        let digest = append_vault_heads_digest(account, &heads);
+        assert_eq!(
+            sha256(&unhex(&case["input_hex"])),
+            digest,
+            "{}",
+            case["name"]
+        );
+        assert_eq!(hex::encode(digest), case["digest_hex"], "{}", case["name"]);
+        assert_eq!(
+            format!("vaults={}", hex::encode(digest)),
+            case["query"],
+            "{}",
+            case["name"]
         );
     }
 }

@@ -5,7 +5,7 @@ use astra_sync::{
     CommitWriteResponse, CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod,
     PushOutcome, ReceiptVault, RegistryAppendResponse, RegistryResponse, RequestProof,
     RequestStamp, ServerReceipt, SnapshotPageResponse, SyncError, SyncErrorBody, VaultHead,
-    WireRecordState,
+    VaultPin, WireRecordState, append_vault_heads_digest,
 };
 use astra_vault::{
     Protection, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError, VaultId,
@@ -1403,6 +1403,71 @@ fn rotate_keys(store: &mut VaultStore, client: &Client, server: &mut Server, vau
         .unwrap();
     store
         .install_outgoing(None, Some(RotationPassword::Current(PASSWORD)), &receipt)
+        .unwrap();
+}
+
+#[test]
+fn a_rotation_append_pins_exactly_the_vault_heads_its_install_accepts() {
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    store.create_folder(vault, "Kept", None).unwrap();
+    push_vault(&mut store, &mut client, &mut server, vault);
+    let outgoing = store
+        .rotate_keys_synced(Rotation {
+            recovery: RotationRecovery::None,
+            device_key: None,
+            password: Some(RotationPassword::Current(PASSWORD)),
+        })
+        .unwrap();
+    let request = client
+        .append_rotation(&store.sync_signer().unwrap(), &outgoing, server.stamp())
+        .unwrap();
+    let account = client.state().account();
+    let pin = |head: &ReceiptVault| VaultPin {
+        vault: head.vault,
+        seq: head.seq,
+        hash: head.hash,
+    };
+    let prepared = head(&client, vault);
+    let pinned = hex::encode(append_vault_heads_digest(account, &[pin(&prepared)]));
+    assert_eq!(
+        request.url(),
+        format!("{SERVER}/v1/registry?vaults={pinned}")
+    );
+    let proof = RequestProof::from_header(request.proof().unwrap()).unwrap();
+    assert_eq!(proof.htu(), request.url());
+
+    let pushed_by_peer = ReceiptVault {
+        seq: prepared.seq + 1,
+        hash: [0x55; 32],
+        ..prepared
+    };
+    assert_ne!(
+        hex::encode(append_vault_heads_digest(account, &[pin(&pushed_by_peer)])),
+        pinned
+    );
+    let raced = RegistryAppendResponse {
+        receipt: server
+            .receipt(&client, outgoing.head, vec![pushed_by_peer])
+            .to_cbor(),
+    };
+    let raced = client
+        .accept_rotation_append(&request, &raced.to_cbor().unwrap())
+        .unwrap();
+    assert_eq!(
+        store.install_outgoing(None, Some(RotationPassword::Current(PASSWORD)), &raced),
+        Err(VaultError::Rollback)
+    );
+
+    let landed = RegistryAppendResponse {
+        receipt: server
+            .receipt(&client, outgoing.head, vec![prepared])
+            .to_cbor(),
+    };
+    let landed = client
+        .accept_rotation_append(&request, &landed.to_cbor().unwrap())
+        .unwrap();
+    store
+        .install_outgoing(None, Some(RotationPassword::Current(PASSWORD)), &landed)
         .unwrap();
 }
 

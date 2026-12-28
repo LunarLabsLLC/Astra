@@ -53,4 +53,5 @@ pub use proof::{
     HttpMethod, MAX_PROOF_HEADER_LEN, PROOF_CLOCK_WINDOW_SECS, PROOF_VERSION, RECOVERY_PROOF_LABEL,
     REQUEST_PROOF_LABEL, RecoveryProof, RequestProof, check_proof_window,
 };
+pub use rotation::{APPEND_VAULT_HEADS_LABEL, append_vault_heads_digest};
 pub use url::{MAX_URL_LEN, validate_htu, validate_server_url};

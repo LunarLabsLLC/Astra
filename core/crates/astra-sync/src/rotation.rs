@@ -1,13 +1,40 @@
-use astra_vault::{DeviceId, OutgoingRotation, SyncSigner};
+use astra_vault::{AccountId, DeviceId, Hash, OutgoingRotation, SyncSigner};
 
 use crate::api::{
     DeviceLabelRequest, DevicesResponse, HeadsResponse, MailboxCreateRequest, MailboxKind,
-    MailboxReadResponse, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse,
+    MailboxReadResponse, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse, VaultPin,
 };
 use crate::client::{Client, ClientRequest, Operation, RequestStamp, check_pin, exact_head};
 use crate::{ServerReceipt, SyncError};
 
+pub const APPEND_VAULT_HEADS_LABEL: &[u8] = b"astra/v1/append-vault-heads";
+
+pub fn append_vault_heads_digest(account: AccountId, heads: &[VaultPin]) -> Hash {
+    let mut sorted = heads.to_vec();
+    sorted.sort_by_key(|pin| pin.vault.0);
+    let mut input = APPEND_VAULT_HEADS_LABEL.to_vec();
+    input.extend_from_slice(&account.0);
+    input.extend_from_slice(&(sorted.len() as u64).to_be_bytes());
+    for pin in sorted {
+        input.extend_from_slice(&pin.vault.0);
+        input.extend_from_slice(&pin.seq.to_be_bytes());
+        input.extend_from_slice(&pin.hash);
+    }
+    astra_crypto::sha256(&input)
+}
+
 impl Client {
+    pub fn vault_pins(&self) -> Vec<VaultPin> {
+        self.state
+            .vault_ids()
+            .filter(|vault| self.state.receipt(*vault).is_some())
+            .filter_map(|vault| {
+                let (seq, hash, _) = self.state.vault_head(vault)?;
+                Some(VaultPin { vault, seq, hash })
+            })
+            .collect()
+    }
+
     pub fn devices(
         &self,
         signer: &SyncSigner<'_>,
@@ -81,10 +108,14 @@ impl Client {
             entries: rotation.entries.clone(),
         }
         .to_cbor()?;
+        let digest = append_vault_heads_digest(self.state.account(), &self.vault_pins());
         self.request(
             Some(signer),
             Operation::RotationAppend,
-            "/registry",
+            &format!(
+                "/registry?vaults={}",
+                data_encoding::HEXLOWER.encode(&digest)
+            ),
             stamp,
             body,
         )

@@ -35,6 +35,7 @@ use crate::{
 const MAX_PLAN_LEN: usize = 128;
 pub(crate) const ROTATION_BLOB_INFO: &[u8] = b"astra/v1/rotation-blob";
 
+#[derive(Clone, Copy)]
 pub enum RotationRecovery<'a> {
     Entered(&'a RecoveryKey),
     Replace(&'a RecoveryKey),
@@ -47,6 +48,7 @@ pub enum RotationPassword<'a> {
     New(&'a [u8], Argon2Profile),
 }
 
+#[derive(Clone, Copy)]
 pub struct Rotation<'a> {
     pub recovery: RotationRecovery<'a>,
     pub device_key: Option<&'a dyn DeviceWrappingKey>,

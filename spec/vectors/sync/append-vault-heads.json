@@ -1,0 +1,110 @@
+{
+  "spec": [
+    "POST /v1/registry may carry the query vaults=<digest>: the vault heads the registry append was prepared against.",
+    "digest = SHA-256(label || account || count || heads), lowercase hex, exactly 64 characters.",
+    "label: the 27 ASCII bytes astra/v1/append-vault-heads, no terminator; v1 is the version.",
+    "account: the 16-byte account id of the request proof.",
+    "count: the number of heads as an unsigned 64-bit big-endian integer; 0 when no vault is listed.",
+    "heads: per vault, sorted by ascending vault id bytes: vault id (16 bytes) || seq (u64 big-endian) || head commit hash (32 bytes).",
+    "The client lists every vault it holds a signed receipt for, at its acknowledged head; the server lists every vault it reports in receipts.",
+    "The server compares the digest with its current heads in the transaction that appends and refuses with 409 head-moved when they differ.",
+    "Without a query the append is unchanged; any other query, including a repeated or uppercase parameter, is 400 invalid-request."
+  ],
+  "label": "astra/v1/append-vault-heads",
+  "cases": [
+    {
+      "name": "no acknowledged vaults",
+      "account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "vaults": [],
+      "input_hex": "61737472612f76312f617070656e642d7661756c742d68656164730a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0000000000000000",
+      "digest_hex": "72325f17f025d10236e46698e9d4c936037219a2260429ac2f24dbc558553a52",
+      "query": "vaults=72325f17f025d10236e46698e9d4c936037219a2260429ac2f24dbc558553a52"
+    },
+    {
+      "name": "one vault",
+      "account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "vaults": [
+        {
+          "vault_hex": "11111111111111111111111111111111",
+          "seq": "1",
+          "hash_hex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        }
+      ],
+      "input_hex": "61737472612f76312f617070656e642d7661756c742d68656164730a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0000000000000001111111111111111111111111111111110000000000000001a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "digest_hex": "6c3613fcd247f6f782f7522199f826528cac942d778b99bba600b67ae38d0648",
+      "query": "vaults=6c3613fcd247f6f782f7522199f826528cac942d778b99bba600b67ae38d0648"
+    },
+    {
+      "name": "the same vault after a peer push",
+      "account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "vaults": [
+        {
+          "vault_hex": "11111111111111111111111111111111",
+          "seq": "2",
+          "hash_hex": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+        }
+      ],
+      "input_hex": "61737472612f76312f617070656e642d7661756c742d68656164730a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0000000000000001111111111111111111111111111111110000000000000002a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+      "digest_hex": "1b2162bdd234480440981831d910d024ae25c2704e0c1eac1164980170b65937",
+      "query": "vaults=1b2162bdd234480440981831d910d024ae25c2704e0c1eac1164980170b65937"
+    },
+    {
+      "name": "three vaults listed out of order",
+      "account_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "vaults": [
+        {
+          "vault_hex": "80808080808080808080808080808080",
+          "seq": "7",
+          "hash_hex": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+        },
+        {
+          "vault_hex": "11111111111111111111111111111111",
+          "seq": "1",
+          "hash_hex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        },
+        {
+          "vault_hex": "00ff00ff00ff00ff00ff00ff00ff00ff",
+          "seq": "18446744073709551615",
+          "hash_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        }
+      ],
+      "input_hex": "61737472612f76312f617070656e642d7661756c742d68656164730a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a000000000000000300ff00ff00ff00ff00ff00ff00ff00ffffffffffffffffff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f111111111111111111111111111111110000000000000001a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1808080808080808080808080808080800000000000000007c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+      "digest_hex": "af8ca354afb80d0518d849c73e89575a131c32221d1768d04bd2b907dd296942",
+      "query": "vaults=af8ca354afb80d0518d849c73e89575a131c32221d1768d04bd2b907dd296942"
+    },
+    {
+      "name": "the same three vaults on another account",
+      "account_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "vaults": [
+        {
+          "vault_hex": "11111111111111111111111111111111",
+          "seq": "1",
+          "hash_hex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        },
+        {
+          "vault_hex": "00ff00ff00ff00ff00ff00ff00ff00ff",
+          "seq": "18446744073709551615",
+          "hash_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        },
+        {
+          "vault_hex": "80808080808080808080808080808080",
+          "seq": "7",
+          "hash_hex": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+        }
+      ],
+      "input_hex": "61737472612f76312f617070656e642d7661756c742d68656164730b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b000000000000000300ff00ff00ff00ff00ff00ff00ff00ffffffffffffffffff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f111111111111111111111111111111110000000000000001a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1808080808080808080808080808080800000000000000007c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+      "digest_hex": "2d092e479648f5f44f4f7e70961fb2c4084376d79f507992805d100be3e8d42a",
+      "query": "vaults=2d092e479648f5f44f4f7e70961fb2c4084376d79f507992805d100be3e8d42a"
+    }
+  ],
+  "refused_queries": [
+    "",
+    "vaults=",
+    "vaults=6c3613fcd247f6f782f7522199f826528cac942d778b99bba600b67ae38d064",
+    "vaults=6c3613fcd247f6f782f7522199f826528cac942d778b99bba600b67ae38d06480",
+    "vaults=6C3613FCD247F6F782F7522199F826528CAC942D778B99BBA600B67AE38D0648",
+    "vaults=6c3613fcd247f6f782f7522199f826528cac942d778b99bba600b67ae38d0648&vaults=6c3613fcd247f6f782f7522199f826528cac942d778b99bba600b67ae38d0648",
+    "vaults=6c3613fcd247f6f782f7522199f826528cac942d778b99bba600b67ae38d0648&after=1",
+    "after=1"
+  ]
+}

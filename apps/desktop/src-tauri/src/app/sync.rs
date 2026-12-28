@@ -668,7 +668,13 @@ impl Desktop {
                     .link(|link| link.stage_credential_rotation(store, rotation))
                     .map_err(sync_error)?;
                 transport
-                    .link(|link| link.complete_rotation(store, device_key, password))
+                    .link(|link| {
+                        let mut prepare = |store: &mut VaultStore| {
+                            store.rotate_keys_synced(rotation)?;
+                            Ok(())
+                        };
+                        link.complete_rotation(store, device_key, password, Some(&mut prepare))
+                    })
                     .map_err(sync_error)?;
                 Ok(())
             },
@@ -744,7 +750,13 @@ impl Desktop {
                     .map_err(sync_error)?;
                 staged.set(true);
                 transport
-                    .link(|link| link.complete_rotation(store, device_key, password))
+                    .link(|link| {
+                        let mut prepare = |store: &mut VaultStore| {
+                            store.rotate_keys_synced(rotation)?;
+                            Ok(())
+                        };
+                        link.complete_rotation(store, device_key, password, Some(&mut prepare))
+                    })
                     .map_err(sync_error)?;
                 Ok(())
             },
@@ -1065,7 +1077,7 @@ fn run_sync(
         }
     }
     transport
-        .link(|link| link.complete_rotation(store, device_key, password))
+        .link(|link| link.complete_rotation(store, device_key, password, None))
         .map_err(sync_error)
 }
 
