@@ -4971,6 +4971,9 @@ fn an_error_answer_to_a_rotation_append_never_discards_the_new_device_key() {
     let fresh = Arc::new(Mutex::new(Fresh::Unavailable));
     let old_head = Arc::new(Mutex::new(head));
     let appended = Arc::new(Mutex::new(None));
+    let forged = Arc::new(Mutex::new(Vec::new()));
+    let pages = Arc::new(Mutex::new(0usize));
+    let (forged_cb, pages_cb) = (forged.clone(), pages.clone());
     let mailboxes = Arc::new(Mutex::new(Vec::new()));
     let (appended_cb, mailboxes_cb) = (appended.clone(), mailboxes.clone());
     let appends = Arc::new(Mutex::new(0usize));
@@ -5145,7 +5148,20 @@ fn an_error_answer_to_a_rotation_append_never_discards_the_new_device_key() {
                 .clone();
             *appended_cb.lock().unwrap() =
                 Some((head.0 + entries.len() as u64, astra_crypto::sha256(&body)));
+            *forged_cb.lock().unwrap() = entries.last().unwrap().clone();
             return refused(409, SyncErrorCode::HeadMoved);
+        }
+        if request.url.contains("/v1/registry?after=") && proof.device() != old_device {
+            *pages_cb.lock().unwrap() += 1;
+            return Ok(SyncResponse {
+                status: 200,
+                body: astra_sync::RegistryResponse {
+                    entries: vec![forged_cb.lock().unwrap().clone(); 256],
+                    receipt: None,
+                }
+                .to_cbor()
+                .unwrap(),
+            });
         }
         if request.url.ends_with("/v1/mailboxes") {
             mailboxes_cb.lock().unwrap().push(proof.device());
@@ -5241,6 +5257,17 @@ fn an_error_answer_to_a_rotation_append_never_discards_the_new_device_key() {
     *fresh.lock().unwrap() = Fresh::Unavailable;
     let landed = appended.lock().unwrap().unwrap();
     assert!(mailboxes.lock().unwrap().is_empty());
+
+    *fresh.lock().unwrap() = Fresh::Landed((landed.0 + 1_000_000, [0x55; 32]));
+    assert_eq!(
+        store.continue_rotation(None, password(), None, transport.clone()),
+        Err(AstraError::SyncIntegrity)
+    );
+    assert_eq!(*pages.lock().unwrap(), 1);
+    assert!(matches!(
+        store.rotation_status().unwrap(),
+        RotationStatus::Unconfirmed { .. }
+    ));
 
     *fresh.lock().unwrap() = Fresh::Landed(landed);
     let landed_result = store.continue_rotation(None, password(), None, transport.clone());

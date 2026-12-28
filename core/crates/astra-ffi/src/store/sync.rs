@@ -376,7 +376,7 @@ fn pairing_registry(
     pending: &PendingPairing,
     transport: &dyn SyncTransport,
 ) -> Result<Vec<Vec<u8>>, AstraError> {
-    pairing_registry_range(None, pending.registry().seq, transport, |after| {
+    pairing_registry_range(None, pending.registry().seq, None, transport, |after| {
         Ok(pending.registry_request(after, now_ms()?, stamp()?)?)
     })
 }
@@ -384,6 +384,7 @@ fn pairing_registry(
 fn pairing_registry_range(
     mut after: Option<u64>,
     last_seq: u64,
+    mut verified: Option<astra_vault::RegistryTail>,
     transport: &dyn SyncTransport,
     request: impl Fn(Option<u64>) -> Result<RequestProof, AstraError>,
 ) -> Result<Vec<Vec<u8>>, AstraError> {
@@ -397,12 +398,21 @@ fn pairing_registry_range(
         }
         let first = after.map_or(0, |seq| seq + 1);
         let remaining = last_seq - first;
+        let take = usize::try_from(remaining)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1)
+            .min(batch.entries.len());
+        let page = &batch.entries[..take];
+        if let Some(verified) = verified.as_mut() {
+            verified
+                .receive(page)
+                .map_err(|_| AstraError::SyncIntegrity)?;
+        }
+        entries.extend_from_slice(page);
         if remaining < batch.entries.len() as u64 {
-            entries.extend(batch.entries.into_iter().take(remaining as usize + 1));
             return Ok(entries);
         }
         after = Some(first + batch.entries.len() as u64 - 1);
-        entries.extend(batch.entries);
     }
 }
 
@@ -425,14 +435,19 @@ fn pairing_snapshots(
             let batch = SnapshotPageResponse::from_cbor(response.body_for(&[200])?)?;
             let receipt = batch.parsed_receipt()?;
             if let Some(after) = bootstrap.snapshot_registry(&proof, &receipt)? {
-                let entries =
-                    pairing_registry_range(Some(after), receipt.registry.0, transport, |after| {
+                let entries = pairing_registry_range(
+                    Some(after),
+                    receipt.registry.0,
+                    Some(bootstrap.registry_tail()),
+                    transport,
+                    |after| {
                         Ok(bootstrap.registry_request(
                             after.ok_or(AstraError::Internal)?,
                             now_ms()?,
                             stamp()?,
                         )?)
-                    })?;
+                    },
+                )?;
                 bootstrap.advance_registry(&entries, receipt.registry)?;
             }
             bootstrap.verify_snapshot_receipt(&proof, &receipt)?;
@@ -1198,4 +1213,71 @@ fn pairing_retries_registry_without_consuming_the_mailbox_again() {
     let proofs = proofs.lock().unwrap();
     assert_eq!(proofs.len(), 3);
     assert_ne!(proofs[1], proofs[2]);
+}
+
+#[test]
+fn a_forged_registry_page_ends_the_pairing_catch_up_at_the_first_request() {
+    use std::sync::atomic::AtomicUsize;
+
+    struct RegistryTransport<F>(F);
+
+    impl<F> SyncTransport for RegistryTransport<F>
+    where
+        F: Fn(SyncRequest) -> Result<SyncResponse, SyncTransportError> + Send + Sync,
+    {
+        fn send(&self, request: SyncRequest) -> Result<SyncResponse, SyncTransportError> {
+            (self.0)(request)
+        }
+    }
+
+    let directory = std::env::temp_dir().join(format!(
+        "astra-ffi-unit-{}",
+        HEXLOWER.encode(&astra_crypto::random_bytes::<8>().unwrap())
+    ));
+    let store = AstraStore::new(
+        directory
+            .join("vault.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    store
+        .create(NewProtection::Password {
+            password: b"correct horse battery".to_vec().into(),
+            profile: PasswordProfile::Constrained,
+        })
+        .unwrap();
+    let verified = store.with(|session| Ok(session.store.base_tail())).unwrap();
+    let pages = Arc::new(AtomicUsize::new(0));
+    let seen = pages.clone();
+    let transport = RegistryTransport(move |_: SyncRequest| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        Ok(SyncResponse {
+            status: 200,
+            body: RegistryResponse {
+                entries: vec![vec![0xa0]; 256],
+                receipt: None,
+            }
+            .to_cbor()
+            .unwrap(),
+        })
+    });
+    let key = astra_crypto::SigningKey::generate().unwrap();
+    let result = pairing_registry_range(Some(0), 1_000_000, Some(verified), &transport, |after| {
+        Ok(RequestProof::sign(
+            &key,
+            HttpMethod::Get,
+            &format!(
+                "https://sync.example/astra/v1/registry?after={}",
+                after.unwrap()
+            ),
+            0,
+            [0; 16],
+            &[],
+            astra_vault::AccountId([0x22; 16]),
+            astra_vault::DeviceId([0x11; 16]),
+        )?)
+    });
+    assert_eq!(result.err(), Some(AstraError::SyncIntegrity));
+    assert_eq!(pages.load(Ordering::SeqCst), 1);
+    let _ = std::fs::remove_dir_all(directory);
 }

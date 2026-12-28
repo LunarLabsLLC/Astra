@@ -695,6 +695,10 @@ impl PairingBootstrap {
         Ok(None)
     }
 
+    pub fn registry_tail(&self) -> astra_vault::RegistryTail {
+        self.state.registry_tail()
+    }
+
     pub fn advance_registry(
         &mut self,
         entries: &[Vec<u8>],
