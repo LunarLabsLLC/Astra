@@ -1,6 +1,7 @@
 use super::*;
 use crate::commit::{Leaf, RekeyRecords, SealedRecord, verify_rekey};
 use crate::merge::{pick_scalar, remote_hlc_accepted};
+use crate::registry::RegistryTail;
 use crate::store::rotation::{
     EpochRecovery, ExpectedRotationBlob, RotationSeals, open_rotation_blob,
 };
@@ -492,6 +493,14 @@ impl SyncState {
 
     pub fn registry_head(&self) -> (u64, Hash) {
         self.registry.head()
+    }
+
+    pub fn device_key(&self, device: DeviceId) -> Option<VerifyingKey> {
+        self.registry.active(device)
+    }
+
+    pub fn registry_tail(&self) -> RegistryTail {
+        RegistryTail(self.registry.clone())
     }
 
     pub fn registry_entries(&self) -> &[Vec<u8>] {

@@ -500,7 +500,7 @@ impl SyncLink<'_> {
                 &fresh.signer(store),
                 fresh.device(),
                 &receipt,
-                outgoing.head.0,
+                (outgoing.head.0, store.outgoing_tail()?),
             )?;
             return Ok((receipt.to_cbor(), tail));
         }
@@ -523,7 +523,7 @@ impl SyncLink<'_> {
                 &store.sync_signer()?,
                 device,
                 &receipt,
-                outgoing.base.0,
+                (outgoing.base.0, store.base_tail()),
             )?;
             store
                 .cancel_superseded_rotation(receipt.registry, &tail)
@@ -538,7 +538,7 @@ impl SyncLink<'_> {
         signer: &astra_vault::SyncSigner<'_>,
         device: astra_vault::DeviceId,
         receipt: &astra_sync::ServerReceipt,
-        from: u64,
+        (from, mut verified): (u64, astra_vault::RegistryTail),
     ) -> Result<Vec<Vec<u8>>, AstraError> {
         let mut tail = Vec::new();
         let mut after = from;
@@ -556,7 +556,11 @@ impl SyncLink<'_> {
             if take == 0 {
                 return Err(AstraError::SyncIntegrity);
             }
-            tail.extend(entries.into_iter().take(take));
+            let page = &entries[..take];
+            verified
+                .receive(page)
+                .map_err(|_| AstraError::SyncIntegrity)?;
+            tail.extend_from_slice(page);
             after += take as u64;
         }
         Ok(tail)

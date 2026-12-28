@@ -424,6 +424,18 @@ struct DeviceRecord {
     last: BTreeMap<VaultId, u64>,
 }
 
+#[derive(Debug, Clone)]
+pub struct RegistryTail(pub(crate) Registry);
+
+impl RegistryTail {
+    pub fn receive(&mut self, entries: &[Vec<u8>]) -> Result<(), VaultError> {
+        for bytes in entries {
+            self.0.accept(&Entry::from_cbor(bytes)?)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Registry {
     over_cap: bool,

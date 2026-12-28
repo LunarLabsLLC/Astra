@@ -238,6 +238,7 @@ pub struct PairingScan {
 
 enum SenderPairing {
     Scanned(Box<astra_sync::PairingScan>),
+    Appending(Box<astra_sync::PairingAppend>, String),
     Confirmed(Box<astra_sync::PairingMailbox>, String),
 }
 
@@ -376,7 +377,7 @@ fn pairing_registry(
     pending: &PendingPairing,
     transport: &dyn SyncTransport,
 ) -> Result<Vec<Vec<u8>>, AstraError> {
-    pairing_registry_range(None, pending.registry().seq, transport, |after| {
+    pairing_registry_range(None, pending.registry().seq, None, transport, |after| {
         Ok(pending.registry_request(after, now_ms()?, stamp()?)?)
     })
 }
@@ -384,6 +385,7 @@ fn pairing_registry(
 fn pairing_registry_range(
     mut after: Option<u64>,
     last_seq: u64,
+    mut verified: Option<astra_vault::RegistryTail>,
     transport: &dyn SyncTransport,
     request: impl Fn(Option<u64>) -> Result<RequestProof, AstraError>,
 ) -> Result<Vec<Vec<u8>>, AstraError> {
@@ -397,12 +399,21 @@ fn pairing_registry_range(
         }
         let first = after.map_or(0, |seq| seq + 1);
         let remaining = last_seq - first;
+        let take = usize::try_from(remaining)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1)
+            .min(batch.entries.len());
+        let page = &batch.entries[..take];
+        if let Some(verified) = verified.as_mut() {
+            verified
+                .receive(page)
+                .map_err(|_| AstraError::SyncIntegrity)?;
+        }
+        entries.extend_from_slice(page);
         if remaining < batch.entries.len() as u64 {
-            entries.extend(batch.entries.into_iter().take(remaining as usize + 1));
             return Ok(entries);
         }
         after = Some(first + batch.entries.len() as u64 - 1);
-        entries.extend(batch.entries);
     }
 }
 
@@ -425,14 +436,19 @@ fn pairing_snapshots(
             let batch = SnapshotPageResponse::from_cbor(response.body_for(&[200])?)?;
             let receipt = batch.parsed_receipt()?;
             if let Some(after) = bootstrap.snapshot_registry(&proof, &receipt)? {
-                let entries =
-                    pairing_registry_range(Some(after), receipt.registry.0, transport, |after| {
+                let entries = pairing_registry_range(
+                    Some(after),
+                    receipt.registry.0,
+                    Some(bootstrap.registry_tail()),
+                    transport,
+                    |after| {
                         Ok(bootstrap.registry_request(
                             after.ok_or(AstraError::Internal)?,
                             now_ms()?,
                             stamp()?,
                         )?)
-                    })?;
+                    },
+                )?;
                 bootstrap.advance_registry(&entries, receipt.registry)?;
             }
             bootstrap.verify_snapshot_receipt(&proof, &receipt)?;
@@ -712,12 +728,27 @@ impl AstraStore {
                 let mut state = scan.state.lock().map_err(|_| AstraError::Internal)?;
                 let expected = match state.as_ref().ok_or(AstraError::PairingUsed)? {
                     SenderPairing::Scanned(scan) => scan.code()?.formatted(),
-                    SenderPairing::Confirmed(_, code) => code.clone(),
+                    SenderPairing::Appending(_, code) | SenderPairing::Confirmed(_, code) => {
+                        code.clone()
+                    }
                 };
                 check_code(&confirmed_code, &expected)?;
                 state.take().ok_or(AstraError::PairingUsed)?
             };
+            let keep = |append| -> Result<(), AstraError> {
+                *scan.state.lock().map_err(|_| AstraError::Internal)? =
+                    Some(SenderPairing::Appending(append, confirmed_code.clone()));
+                Ok(())
+            };
             let mailbox = match state {
+                SenderPairing::Appending(append, _) => self.resume_append(
+                    epoch,
+                    &mut client,
+                    store,
+                    append,
+                    &keep,
+                    transport.as_ref(),
+                )?,
                 SenderPairing::Confirmed(mut mailbox, _) => {
                     if let Err(error) = mailbox.refresh_request(&client, store, now_ms()?, stamp()?)
                     {
@@ -767,16 +798,14 @@ impl AstraStore {
                     if self.is_cancelled(epoch) {
                         return Err(AstraError::Locked);
                     }
-                    let response = self
-                        .send_sync(epoch, transport.as_ref(), append.request().into())
-                        .map_err(|_| AstraError::PairingIncomplete)?;
-                    Box::new(append.accept(
+                    self.send_append(
+                        epoch,
                         &mut client,
                         store,
-                        response.body_for(&[200, 201])?,
-                        now_ms()?,
-                        stamp()?,
-                    )?)
+                        Box::new(append),
+                        &keep,
+                        transport.as_ref(),
+                    )?
                 }
             };
             let request = mailbox.request(now_ms()?)?;
@@ -801,7 +830,115 @@ impl AstraStore {
     }
 }
 
+type KeepAppend<'a> = &'a dyn Fn(Box<astra_sync::PairingAppend>) -> Result<(), AstraError>;
+
+fn settle_append(
+    result: Result<
+        astra_sync::PairingMailbox,
+        (Box<astra_sync::PairingAppend>, astra_sync::SyncError),
+    >,
+    keep: KeepAppend<'_>,
+) -> Result<Box<astra_sync::PairingMailbox>, AstraError> {
+    match result {
+        Ok(mailbox) => Ok(Box::new(mailbox)),
+        Err((append, error)) => {
+            if error != astra_sync::SyncError::Expired {
+                keep(append)?;
+            }
+            Err(error.into())
+        }
+    }
+}
+
 impl AstraStore {
+    fn send_append(
+        &self,
+        epoch: u64,
+        client: &mut Client,
+        store: &mut VaultStore,
+        append: Box<astra_sync::PairingAppend>,
+        keep: KeepAppend<'_>,
+        transport: &dyn SyncTransport,
+    ) -> Result<Box<astra_sync::PairingMailbox>, AstraError> {
+        let response = match self.send_sync(epoch, transport, append.request().into()) {
+            Ok(response) if !matches!(response.status, 408 | 429 | 500..=599) => response,
+            _ => {
+                keep(append)?;
+                return Err(AstraError::PairingIncomplete);
+            }
+        };
+        let body = match response.body_for(&[200, 201]) {
+            Ok(body) => body,
+            Err(error) => {
+                keep(append)?;
+                return Err(error);
+            }
+        };
+        settle_append(
+            append.accept(client, store, body, now_ms()?, stamp()?),
+            keep,
+        )
+    }
+
+    fn resume_append(
+        &self,
+        epoch: u64,
+        client: &mut Client,
+        store: &mut VaultStore,
+        mut append: Box<astra_sync::PairingAppend>,
+        keep: KeepAppend<'_>,
+        transport: &dyn SyncTransport,
+    ) -> Result<Box<astra_sync::PairingMailbox>, AstraError> {
+        let (seq, hash) = append.head();
+        if let Some(found) = client.state().registry_entry_hash(seq) {
+            if found != hash {
+                return Err(AstraError::PairingIncomplete);
+            }
+            return settle_append(
+                append.deliver_landed(client, store, now_ms()?, stamp()?),
+                keep,
+            );
+        }
+        if let Err(error) = append.rebase(client) {
+            keep(append)?;
+            return Err(error.into());
+        }
+        let device = store.device_id();
+        let heads = (|| {
+            let request = client.rotation_heads(&store.sync_signer()?, device, stamp()?)?;
+            let response = self.send_sync(epoch, transport, (&request).into())?;
+            Ok::<_, AstraError>(client.accept_rotation_heads(
+                &request,
+                device,
+                response.body_for(&[200])?,
+            )?)
+        })();
+        let receipt = match heads {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                keep(append)?;
+                return Err(error);
+            }
+        };
+        if receipt.registry == append.head() {
+            return settle_append(
+                append.accept_landed(client, store, receipt, now_ms()?, stamp()?),
+                keep,
+            );
+        }
+        if receipt.registry != client.state().registry_head() {
+            keep(append)?;
+            return Err(AstraError::SyncHeadMoved);
+        }
+        if let Err(error) = append.refresh_request(client, store, now_ms()?, stamp()?) {
+            if error != astra_sync::SyncError::Expired {
+                keep(append)?;
+            }
+            return Err(error.into());
+        }
+        self.send_append(epoch, client, store, append, keep, transport)
+    }
+
     pub(super) fn send_sync(
         &self,
         epoch: u64,
@@ -1198,4 +1335,71 @@ fn pairing_retries_registry_without_consuming_the_mailbox_again() {
     let proofs = proofs.lock().unwrap();
     assert_eq!(proofs.len(), 3);
     assert_ne!(proofs[1], proofs[2]);
+}
+
+#[test]
+fn a_forged_registry_page_ends_the_pairing_catch_up_at_the_first_request() {
+    use std::sync::atomic::AtomicUsize;
+
+    struct RegistryTransport<F>(F);
+
+    impl<F> SyncTransport for RegistryTransport<F>
+    where
+        F: Fn(SyncRequest) -> Result<SyncResponse, SyncTransportError> + Send + Sync,
+    {
+        fn send(&self, request: SyncRequest) -> Result<SyncResponse, SyncTransportError> {
+            (self.0)(request)
+        }
+    }
+
+    let directory = std::env::temp_dir().join(format!(
+        "astra-ffi-unit-{}",
+        HEXLOWER.encode(&astra_crypto::random_bytes::<8>().unwrap())
+    ));
+    let store = AstraStore::new(
+        directory
+            .join("vault.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    store
+        .create(NewProtection::Password {
+            password: b"correct horse battery".to_vec().into(),
+            profile: PasswordProfile::Constrained,
+        })
+        .unwrap();
+    let verified = store.with(|session| Ok(session.store.base_tail())).unwrap();
+    let pages = Arc::new(AtomicUsize::new(0));
+    let seen = pages.clone();
+    let transport = RegistryTransport(move |_: SyncRequest| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        Ok(SyncResponse {
+            status: 200,
+            body: RegistryResponse {
+                entries: vec![vec![0xa0]; 256],
+                receipt: None,
+            }
+            .to_cbor()
+            .unwrap(),
+        })
+    });
+    let key = astra_crypto::SigningKey::generate().unwrap();
+    let result = pairing_registry_range(Some(0), 1_000_000, Some(verified), &transport, |after| {
+        Ok(RequestProof::sign(
+            &key,
+            HttpMethod::Get,
+            &format!(
+                "https://sync.example/astra/v1/registry?after={}",
+                after.unwrap()
+            ),
+            0,
+            [0; 16],
+            &[],
+            astra_vault::AccountId([0x22; 16]),
+            astra_vault::DeviceId([0x11; 16]),
+        )?)
+    });
+    assert_eq!(result.err(), Some(AstraError::SyncIntegrity));
+    assert_eq!(pages.load(Ordering::SeqCst), 1);
+    let _ = std::fs::remove_dir_all(directory);
 }
