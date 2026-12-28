@@ -26,6 +26,7 @@ const state = {
   status: null,
   protection: null,
   settings: null,
+  screenLockAvailable: false,
   library: null,
   rows: [],
   filter: { kind: "all" },
@@ -2030,8 +2031,9 @@ async function openSettings(pane = state.pane) {
   if (!state.library) return;
   state.view = "settings";
   state.pane = pane;
-  state.settings = await invoke("settings");
-  state.shortcut = await invoke("shortcut");
+  [state.settings, state.shortcut, state.screenLockAvailable] = await Promise.all([
+    invoke("settings"), invoke("shortcut"), invoke("screen_lock_available"),
+  ]);
   state.version ??= await invoke("version");
   closeMenu(false);
   await refreshStatus();
@@ -2666,6 +2668,18 @@ function syncPane() {
   const cloudCancel = button("Cancel", () => invoke("cloud_cancel"), "txt");
   cloudCancel.hidden = true;
   const connectCloud = async (control) => {
+    if (state.settings.lockAfter === 0) {
+      return confirmDialog(control, {
+        id: "cloud-lock-title",
+        title: "Astra will cancel sign-in",
+        sentences: [
+          "Lock after is set to Immediately. Switching to your browser will lock Astra and cancel Moonstead sign-in.",
+          "Choose a longer delay, then try again.",
+        ],
+        cancel: { label: "Cancel" },
+        confirm: { label: "Change lock delay", run: () => openLockAfter(control) },
+      });
+    }
     const linking = sync.registered;
     const done = busy(control);
     control.disabled = true;
@@ -2940,7 +2954,9 @@ function securityPane() {
       h("div", {}, h("dt", { text: "Master password" }), h("dd", {}, status.password ? "Set" : "Not set", setOne, leaked)),
       recovery ? h("div", {}, h("dt", { text: "Recovery Key" }), h("dd", {}, recovery)) : null,
       h("div", {}, h("dt", { text: "Lock after" }), h("dd", {}, lockAfterLabel(state.settings.lockAfter), change)),
-      h("div", {}, h("dt", { text: "Lock when the screen locks" }), h("dd", { text: "When the desktop reports it" })),
+      h("div", {}, h("dt", { text: "Lock when the screen locks" }), state.screenLockAvailable
+        ? h("dd", { text: WINDOWS ? "When Windows reports it" : "When the desktop reports it" })
+        : h("dd", { class: "flag", text: "Not available on this desktop" })),
     ),
     h("h3", { class: "slabel", text: "Codes" }),
     h(
@@ -3118,18 +3134,22 @@ function openLockAfter(opener) {
     });
     const done = async () => {
       state.settings = await invoke("set_lock_after", { seconds: choice });
+      if (state.pane === "sync") return close();
       close(false);
       await openSettings("security");
     };
+    const screenLock = state.screenLockAvailable
+      ? WINDOWS ? "Astra also locks when Windows reports a screen lock or sleep." : "Astra also locks when the desktop reports a screen lock or sleep. Some screen lockers don't report it."
+      : "Astra can't detect screen locks on this desktop. Lock Astra before you step away.";
     const node = h(
       "div",
-      { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "lock-title" },
+      { class: "pop", role: "dialog", "aria-modal": "true", "aria-labelledby": "lock-title", "aria-describedby": "lock-help" },
       titleBar("lock-title", "Lock after", () => close()),
-      h("div", { class: "pbody" }, group, h("span", { class: "help", text: "Counted from your last key press or click in Astra, including time asleep. Astra also locks when the desktop reports a screen lock or sleep. Some screen lockers don't report it." })),
+      h("div", { class: "pbody" }, group, h("span", { class: "help", id: "lock-help", text: `Timed delays count from your last key press or click in Astra, including time asleep. ${screenLock}` })),
       h("div", { class: "pfoot" }, h("button", { type: "button", onclick: done }, kbd("Enter"), "Done"), h("span", { class: "grow" }), h("button", { type: "button", onclick: () => close() }, "Cancel", kbd("Esc"))),
     );
     node.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
+      if (event.key === "Enter" && group.contains(event.target)) {
         event.preventDefault();
         done();
       }
