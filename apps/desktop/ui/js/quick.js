@@ -1,6 +1,7 @@
 import { h, icon, kbd, replace, WINDOWS } from "./dom.js";
 import { applyTheme, invoke, listen, watchActivity } from "./ipc.js";
 import { Board, ref, rowNode } from "./rows.js";
+import { loadServiceIcons } from "./services.js";
 import { passwordField, unlockErrors } from "./forms.js";
 
 const root = document.getElementById("app");
@@ -160,7 +161,7 @@ window.addEventListener("keydown", (event) => {
 });
 
 (async () => {
-  await applyTheme();
+  await Promise.all([applyTheme(), loadServiceIcons()]);
   watchActivity();
   await listen("astra://lock", () => render());
   await render();

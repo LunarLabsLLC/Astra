@@ -51,6 +51,7 @@ macro_rules! commands {
             shell::ipc::rename_folder,
             shell::ipc::delete_folder,
             shell::ipc::version,
+            shell::ipc::service_icons,
             shell::ipc::end_replacement,
             shell::ipc::pairing_start,
             shell::ipc::pairing_code,

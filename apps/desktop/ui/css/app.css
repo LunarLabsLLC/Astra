@@ -58,6 +58,9 @@ input::placeholder{color:var(--text-tertiary)}
 .mono{width:40px;height:40px;flex:none;border-radius:12px;display:grid;place-items:center;background:var(--accent-subtle);font:700 18px/24px var(--font-heading);color:var(--accent)}
 .mono.org{border-radius:12px}
 .drow .mono{width:36px;height:36px;border-radius:10px}
+.mono.service{--brand:var(--brand-light,var(--text-primary));color:var(--brand);background:color-mix(in srgb,var(--brand) 7%,var(--bg-surface))}
+.t-dark .mono.service{--brand:var(--brand-dark,var(--text-primary));background:color-mix(in srgb,var(--brand) 12%,var(--bg-sunken))}
+.mono.service svg{width:20px;height:20px;fill:currentColor}
 .tone-1{color:#177366;background:#DCF5EF}
 .tone-2{color:#9B3E17;background:#FDEAD9}
 .tone-3{color:#7141B1;background:#EFE7FF}
@@ -99,6 +102,7 @@ input::placeholder{color:var(--text-tertiary)}
 .dpane{flex:1;min-width:0;padding:32px clamp(20px,3vw,56px);display:flex;flex-direction:column;overflow-y:auto;overflow-wrap:anywhere}
 .dhead{display:flex;align-items:center;gap:16px}
 .dhead .mono{width:52px;height:52px;border-radius:16px;font-size:24px}
+.dhead .mono.service svg{width:28px;height:28px}
 .dhead>span:last-child{display:grid;min-width:0}
 .dhead .rsub{white-space:normal;overflow-wrap:anywhere}
 .dacts .btn.d{min-height:40px}
