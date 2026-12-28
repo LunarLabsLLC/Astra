@@ -367,6 +367,7 @@ package struct RecoveryKeySheet: View {
                         if let submit {
                             error = await submit(Data(key.uppercased().utf8))
                             key = ""
+                            if error != nil { focused = false }
                             if error == nil && dismissOnSuccess { dismiss() }
                         } else {
                             error = await model.unlock(recoveryKey: key.uppercased())

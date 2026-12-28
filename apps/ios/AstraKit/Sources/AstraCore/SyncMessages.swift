@@ -32,9 +32,21 @@ package enum SyncMessages {
             "Sync reached a size limit. Your codes still work on this iPhone."
         case .SyncHeadMoved: "The sync data changed while Astra was checking it. Try again."
         case .Unsupported: "This server isn’t compatible with this version of Astra."
-        case .PairingIncomplete: "Astra couldn’t finish sending the pairing data. The new device may already have been added."
+        case .PairingIncomplete: "The new device may already have been added. Try again to finish pairing."
         case .RecoveryKeyUnconfirmed: "Create a Recovery Key for this vault before turning on sync."
         default: "Astra couldn’t complete the sync request."
+        }
+    }
+
+    static let wrongPassword = "That password isn’t right."
+    static let wrongRecoveryKey = "That Recovery Key isn’t right. Check each group against your copy."
+    package static let pairingUnavailable = "Pairing needs a master password or Recovery Key on this iPhone. Approve from another device."
+
+    package static func pairingCredentialFailure(_ error: AstraError, credential: Credential?) -> String? {
+        switch (error, credential) {
+        case (.WrongCredential, .password?): wrongPassword
+        case (.WrongCredential, .recoveryKey?), (.RecoveryKeyMistyped, .recoveryKey?), (.InvalidInput, .recoveryKey?): wrongRecoveryKey
+        default: nil
         }
     }
 

@@ -31,6 +31,7 @@ run -resultBundlePath "$build/tests.xcresult" \
   -only-testing:AstraCodesTests \
   -only-testing:AstraUITests/AstraUITests/testCreateAddCopyLockAndUnlock \
   -only-testing:AstraUITests/AstraUITests/testSyncSetupRequiresInviteAndHTTPS \
+  -only-testing:AstraUITests/AstraUITests/testSyncHidesVaultActionsButKeepsFoldersAvailable \
   -only-testing:AstraUITests/AstraUITests/testImportShowsProgressThenImported \
   -only-testing:AstraUITests/AstraUITests/testLeavingReviewAndLockingDuringImportClearsTheFlow \
   -only-testing:AstraUITests/AstraUITests/testRevokeADeviceFromTheList

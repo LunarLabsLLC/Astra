@@ -1,12 +1,17 @@
 package gg.scala.astra.core.sync
 
 import gg.scala.astra.ffi.AstraException
+import gg.scala.astra.ffi.Credential
 import java.net.URI
 import java.text.DateFormat
 import java.util.Date
 
 object SyncText {
     const val DEFAULT_SERVER = "https://sync.lunarlabs.dev/astra"
+
+    const val WRONG_PASSWORD = "That password isn’t right."
+    const val WRONG_RECOVERY_KEY = "That Recovery Key isn’t right. Check each group against your copy."
+    const val PAIRING_UNAVAILABLE = "Pairing needs a master password or Recovery Key on this phone. Approve from another device."
 
     fun addressError(address: String): String? = when {
         address.toByteArray().size > 2048 -> "That server address is too long."
@@ -27,9 +32,18 @@ object SyncText {
         error is AstraException.SyncHeadMoved -> "The sync data changed while Astra was checking it. Try again."
         error is AstraException.Unsupported -> "This server isn’t compatible with this version of Astra."
         error is AstraException.PairingIncomplete ->
-            "Astra couldn’t finish sending the pairing data. The new device may already have been added."
+            "The new device may already have been added. Try again to finish pairing."
         error is AstraException.RecoveryKeyUnconfirmed -> "Create a Recovery Key for this vault before turning on sync."
         else -> "Astra couldn’t complete the sync request."
+    }
+
+    fun pairingFailure(error: AstraException, server: String, credential: Credential?): String = when {
+        error is AstraException.PairingExpired -> "This pairing code expired. Start pairing again on the new device."
+        error is AstraException.PairingUsed -> "This pairing code was already used. Start pairing again on the new device."
+        credential is Credential.Password && error is AstraException.WrongCredential -> WRONG_PASSWORD
+        credential is Credential.RecoveryKey && (error is AstraException.WrongCredential ||
+            error is AstraException.RecoveryKeyMistyped || error is AstraException.InvalidInput) -> WRONG_RECOVERY_KEY
+        else -> failure(error, server)
     }
 
     fun deleteFailure(error: AstraException, server: String): String = when (error) {
