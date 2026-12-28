@@ -485,6 +485,12 @@ class Run:
             (self.data() / "vault.anchored").touch()
         elif name == "unanchored":
             (self.data() / "vault.anchored").unlink()
+        elif name == "screensaver":
+            from gi.repository import Gio, GLib
+            flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+            self.saver = Gio.DBusConnection.new_for_address_sync(self.env["DBUS_SESSION_BUS_ADDRESS"], flags, None, None)
+            self.saver.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
+                                 GLib.Variant("(su)", ("org.freedesktop.ScreenSaver", 0)), None, Gio.DBusCallFlags.NONE, 5000, None)
         elif name == "screenlock" and WINDOWS:
             self.check(windows.lock_signal(), "Astra listens for the Windows lock signal")
         elif name == "screenlock":

@@ -3,11 +3,18 @@ package gg.scala.astra.core
 import gg.scala.astra.core.keys.UnlockMethod
 import gg.scala.astra.ffi.AstraException
 import gg.scala.astra.ffi.AstraStore
+import gg.scala.astra.ffi.Credential
 import gg.scala.astra.ffi.DeviceKeyException
 import gg.scala.astra.ffi.EntryKind
+import gg.scala.astra.ffi.NoHandle
 import gg.scala.astra.ffi.OtpAlgorithm
+import gg.scala.astra.ffi.PairingScan
 import gg.scala.astra.ffi.ProtectionLevel
 import gg.scala.astra.ffi.RotationStatus
+import gg.scala.astra.ffi.SyncStatus
+import gg.scala.astra.ffi.SyncTransport
+import gg.scala.astra.ffi.UnlockMethods
+import gg.scala.astra.ffi.VaultView
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
@@ -244,6 +251,42 @@ class AppModelTest {
         assertEquals("Account ID copied.", model.toast?.text)
         assertEquals("Sync isn’t set up on this phone.", model.deleteSyncAccount())
         assertEquals(1, model.entries.size)
+    }
+
+    @Test
+    fun softwarePairingKeepsTheScanAndCodeAfterAWrongPasswordAndALostReply() = runTest(dispatcher) {
+        val pending = PairingScan(NoHandle)
+        val attempts = mutableListOf<Credential>()
+        val store = object : AstraStore(NoHandle) {
+            override fun exists() = true
+            override fun unlockMethods() = UnlockMethods(deviceKey = true, password = true, recoveryKey = true)
+            override fun deviceProtection() = ProtectionLevel.SOFTWARE
+            override fun syncStatus() = SyncStatus("demo", "https://sync.example/astra", true, emptyList())
+            override fun syncReady() = throw AstraException.Busy()
+            override fun vaults() = emptyList<VaultView>()
+            override fun pendingNewRecoveryKey() = null
+            override fun pairingConfirm(scan: PairingScan, confirmedCode: String, credential: Credential, transport: SyncTransport) {
+                assertTrue(scan === pending)
+                assertEquals("428 152", confirmedCode)
+                attempts += credential
+                if (attempts.size == 1) throw AstraException.WrongCredential()
+                if (attempts.size == 2) throw AstraException.PairingIncomplete()
+            }
+        }
+        val model = AppModel(store, keys, directory, {}, "Test phone", dispatcher)
+        model.enterVault()
+        assertTrue(model.canApprovePairing)
+        suspend fun approve(credential: Credential?) = model.approvePairing(pending, "428 152", credential)
+        assertTrue(runCatching { approve(null) }.exceptionOrNull() is AstraException.CredentialTooWeak)
+        assertTrue(attempts.isEmpty())
+        val password = Credential.Password("mistake".toByteArray())
+        val key = Credential.RecoveryKey("test key".toByteArray())
+        assertTrue(runCatching { approve(password) }.exceptionOrNull() is AstraException.WrongCredential)
+        assertTrue(runCatching { approve(key) }.exceptionOrNull() is AstraException.PairingIncomplete)
+        assertEquals(listOf(password, key), attempts)
+        approve(key)
+        assertEquals(listOf(password, key, key), attempts)
+        assertEquals(0, keys.prompts)
     }
 
     @Test

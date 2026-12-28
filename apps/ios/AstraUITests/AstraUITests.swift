@@ -203,6 +203,19 @@ final class AstraUITests: XCTestCase {
         }
     }
 
+    func testSyncHidesVaultActionsButKeepsFoldersAvailable() {
+        createVault(seed: true, arguments: ["-astra-devices-demo", "list"])
+        app.tabBars.buttons["Settings"].tap()
+        app.staticTexts["Vaults and folders"].tap()
+        let reason = app.staticTexts["You can’t add or delete vaults while sync is on."]
+        XCTAssertTrue(reason.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["New vault"].exists)
+        app.staticTexts["Calder Works"].tap()
+        XCTAssertTrue(app.buttons["New folder"].waitForExistence(timeout: 5))
+        XCTAssertTrue(reason.exists)
+        XCTAssertFalse(app.buttons["Delete vault"].exists)
+    }
+
     func testRevokeADeviceFromTheList() {
         openDevices("list")
         let laptop = element(Self.laptop)

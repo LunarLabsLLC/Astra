@@ -15,7 +15,7 @@ use super::{
     pinned_counters,
 };
 use crate::cbor::{decode_canonical, encode};
-use crate::registry::{EntryKind, Hash};
+use crate::registry::{EntryKind, Hash, RegistryTail};
 use crate::{DeviceId, FORMAT_VERSION, ID_LEN, VaultError, WrapContext};
 
 const MAX_OUTGOING_LEN: usize = 512 * 1024;
@@ -234,13 +234,19 @@ impl VaultStore {
         Ok(plan.reason == Reason::ReplaceRecoveryKey && self.has_master_password()?)
     }
 
-    pub fn install_outgoing_at(
-        &mut self,
-        device_key: Option<&dyn DeviceWrappingKey>,
-        password: Option<RotationPassword<'_>>,
-        receipt: &[u8],
-        tail: &[Vec<u8>],
-    ) -> Result<(), VaultError> {
+    pub fn base_tail(&self) -> RegistryTail {
+        RegistryTail(self.registry.clone())
+    }
+
+    pub fn outgoing_tail(&self) -> Result<RegistryTail, VaultError> {
+        let wire = self.current_outgoing()?;
+        let entries: Vec<Vec<u8>> = wire.entries.iter().map(|entry| entry.to_vec()).collect();
+        Ok(RegistryTail(
+            self.received_registry(&self.connection, &entries)?,
+        ))
+    }
+
+    fn current_outgoing(&self) -> Result<WireOutgoing, VaultError> {
         let bytes = db::slot(&self.connection, OUTGOING_EPOCH_SLOT)?.ok_or(VaultError::NotFound)?;
         let wire: WireOutgoing = decode_canonical(&bytes, MAX_OUTGOING_LEN)?;
         if wire.v != FORMAT_VERSION
@@ -248,6 +254,17 @@ impl VaultStore {
         {
             return Err(VaultError::Stale);
         }
+        Ok(wire)
+    }
+
+    pub fn install_outgoing_at(
+        &mut self,
+        device_key: Option<&dyn DeviceWrappingKey>,
+        password: Option<RotationPassword<'_>>,
+        receipt: &[u8],
+        tail: &[Vec<u8>],
+    ) -> Result<(), VaultError> {
+        let wire = self.current_outgoing()?;
         let plan = Plan::from_cbor(
             &db::slot(&self.connection, PENDING_EPOCH_SLOT)?.ok_or(VaultError::NotFound)?,
         )?;

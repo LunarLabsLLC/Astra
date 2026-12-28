@@ -638,7 +638,7 @@ fn exercise_pairing(forked: bool) {
     let receipt = RegistryAppendResponse {
         receipt: server.receipt(&client, pin, vec![]).to_cbor(),
     };
-    let mut mailbox = pairing
+    let mut mailbox = Box::new(pairing)
         .accept(
             &mut client,
             &mut store,
@@ -646,6 +646,7 @@ fn exercise_pairing(forked: bool) {
             now,
             server.stamp(),
         )
+        .map_err(|(_, error)| error)
         .unwrap();
     assert_eq!(Client::open(&store).unwrap().state().registry_head(), pin);
     assert!(

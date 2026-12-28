@@ -131,7 +131,7 @@ package enum Messages {
     }
 
     package static let syncBusy = "Astra is syncing. Wait a moment, then try again."
-    package static let vaultsWhileSynced = "With sync on, vaults can't be added or deleted on this iPhone. Nothing was changed."
+    package static let vaultsWhileSynced = "You can’t add or delete vaults while sync is on."
 
     package static let badAccountText = "Astra can't keep that service or account. It is too long, or pasted text brought characters that don't show. Type it again."
     package static let noRecoveryKeyWayBack = "Without your Recovery Key, Astra can't open this vault. Scala Studios can't either."

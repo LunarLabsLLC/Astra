@@ -36,6 +36,7 @@ macro_rules! commands {
             shell::ipc::restore,
             shell::ipc::settings,
             shell::ipc::set_theme,
+            shell::ipc::screen_lock_available,
             shell::ipc::set_lock_after,
             shell::ipc::open_main,
             shell::ipc::close_quick,

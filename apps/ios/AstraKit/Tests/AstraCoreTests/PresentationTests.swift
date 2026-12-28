@@ -17,6 +17,21 @@ final class PresentationTests: XCTestCase {
         XCTAssertFalse(SyncMessages.isUploadLimit(.SyncHttp(status: 429)))
     }
 
+    func testPairingOnlyRetriesMistakesInTheSubmittedCredential() {
+        let password = Credential.password(password: Data())
+        let key = Credential.recoveryKey(recoveryKey: Data())
+        XCTAssertEqual(SyncMessages.pairingCredentialFailure(.WrongCredential, credential: password), "That password isn’t right.")
+        for error in [AstraError.WrongCredential, .RecoveryKeyMistyped, .InvalidInput] {
+            XCTAssertEqual(SyncMessages.pairingCredentialFailure(error, credential: key), "That Recovery Key isn’t right. Check each group against your copy.")
+        }
+        XCTAssertNil(SyncMessages.pairingCredentialFailure(.WrongCredential, credential: nil))
+        XCTAssertNil(SyncMessages.pairingCredentialFailure(.InvalidInput, credential: password))
+        XCTAssertNil(SyncMessages.pairingCredentialFailure(.PairingExpired, credential: key))
+        XCTAssertNil(SyncMessages.pairingCredentialFailure(.PairingIncomplete, credential: password))
+        XCTAssertEqual(SyncMessages.failure(.PairingIncomplete, server: SyncMessages.defaultServer),
+                       "The new device may already have been added. Try again to finish pairing.")
+    }
+
     func testSyncDeleteFailureMessages() {
         XCTAssertEqual(
             SyncMessages.deleteFailure(.Unsupported, server: SyncMessages.defaultServer),

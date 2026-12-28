@@ -29,6 +29,7 @@
     "allow-restore",
     "allow-settings",
     "allow-set-theme",
+    "allow-screen-lock-available",
     "allow-set-lock-after",
     "allow-unlock-with-recovery-key",
     "allow-set-master-password",

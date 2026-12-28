@@ -2,6 +2,7 @@ import AstraAdd
 import AstraCore
 import AstraDesign
 import AstraFFI
+import AstraOnboarding
 import SwiftUI
 import UIKit
 
@@ -14,7 +15,10 @@ struct PairingFlow: View {
     @State private var scannedQr: Data?
     @State private var matches = false
     @State private var approving = false
+    @State private var verifying = false
+    @State private var useRecoveryKey = false
     @State private var approved = false
+    @State private var incomplete = false
     @State private var needsRescan = false
     @State private var approvalFailed = false
     @State private var errorText: String?
@@ -103,6 +107,7 @@ struct PairingFlow: View {
             }
         } bottom: {
             RowDivider()
+            if incomplete { InlineError(text: SyncMessages.failure(.PairingIncomplete, server: server)) }
             Button("Cancel") { dismiss() }.astraButton(.secondary).disabled(approving)
             if needsRescan {
                 Button("Scan again") {
@@ -115,9 +120,29 @@ struct PairingFlow: View {
                 }
                 .astraButton(.primary)
             } else if !approvalFailed {
-                Button(approving ? "Approving…" : "Approve pairing") { approve(scan, code: code) }
-                    .astraButton(.primary, busy: approving)
-                    .disabled(!matches || approving || model.syncBusy || model.syncOffline || model.syncStopped)
+                Button(approving ? "Approving…" : incomplete ? "Try again" : "Approve pairing") {
+                    Task { await approve(scan, code: code, credential: nil) }
+                }
+                .astraButton(.primary, busy: approving)
+                .disabled(!matches || approving || model.syncBusy || model.syncOffline || model.syncStopped)
+            }
+        }
+        .sheet(isPresented: $verifying) {
+            let reason = "Astra can’t verify hardware protection for this iPhone’s key."
+            if useRecoveryKey {
+                RecoveryKeySheet(intro: ("Enter your Recovery Key", reason), button: "Approve pairing") { key in
+                    await approve(scan, code: code, credential: .recoveryKey(recoveryKey: key))
+                }
+                .disabled(approving)
+                .interactiveDismissDisabled(approving)
+            } else {
+                PasswordSheet(
+                    intro: ("Enter your master password", reason),
+                    button: "Approve pairing",
+                    alternative: model.methods.recoveryKey ? ("Use your Recovery Key instead", { useRecoveryKey = true }) : nil
+                ) { password in
+                    await approve(scan, code: code, credential: .password(password: password))
+                }
             }
         }
         .navigationTitle("Confirm pairing")
@@ -147,39 +172,52 @@ struct PairingFlow: View {
         }
     }
 
-    private func approve(_ scan: PairingScan, code: String) {
-        guard matches, !approving else { return }
+    @discardableResult
+    private func approve(_ scan: PairingScan, code: String, credential: Credential?) async -> String? {
+        guard matches, !approving else { return nil }
+        if model.syncBusy { return Messages.syncBusy }
+        if model.syncOffline { return "Connect to the internet to pair a new device." }
         approving = true
+        incomplete = false
         errorText = nil
-        Task {
-            defer { approving = false }
-            do {
-                try await model.approvePairing(scan: scan, code: code, server: server)
-                approved = true
-                UIAccessibility.post(notification: .announcement, argument: "Device approved")
-            } catch DeviceKeyError.Cancelled {
-                matches = false
-            } catch is DeviceKeyError {
-                matches = false
-                errorText = "Astra couldn’t verify your identity on this iPhone."
-            } catch AstraError.SyncHeadMoved {
-                matches = false
-                needsRescan = true
-                errorText = "Sync data changed while Astra was checking it. Sync this iPhone, then scan a new QR code."
-            } catch AstraError.PairingExpired, AstraError.PairingUsed, AstraError.SyncHttp(status: 404), AstraError.SyncHttp(status: 410) {
-                needsRescan = true
-                errorText = "This pairing code expired or was already used. Show a new QR code on the other device and scan it again."
-            } catch AstraError.SyncHttp(status: 429) {
-                needsRescan = true
-                errorText = "Too many pairing attempts. Wait a few minutes before trying again."
-            } catch {
-                matches = false
+        defer { approving = false }
+        do {
+            try await model.approvePairing(scan: scan, code: code, server: server, credential: credential)
+            approved = true
+            UIAccessibility.post(notification: .announcement, argument: "Device approved")
+        } catch AstraError.CredentialTooWeak {
+            if model.methods.password || model.methods.recoveryKey {
+                useRecoveryKey = !model.methods.password
+                verifying = true
+            } else {
                 approvalFailed = true
-                errorText = "Astra couldn’t approve pairing. The new device may already have been added."
-                if let failure = error as? AstraError, failure == .PairingIncomplete {
-                    errorText = SyncMessages.failure(failure, server: server)
-                }
+                errorText = SyncMessages.pairingUnavailable
             }
+        } catch DeviceKeyError.Cancelled {
+            matches = false
+        } catch is DeviceKeyError {
+            matches = false
+            errorText = "Astra couldn’t verify your identity on this iPhone."
+        } catch AstraError.SyncHeadMoved {
+            matches = false
+            needsRescan = true
+            errorText = "Sync data changed while Astra was checking it. Sync this iPhone, then scan a new QR code."
+        } catch AstraError.PairingExpired, AstraError.PairingUsed, AstraError.SyncHttp(status: 404), AstraError.SyncHttp(status: 410) {
+            needsRescan = true
+            errorText = "This pairing code expired or was already used. Show a new QR code on the other device and scan it again."
+        } catch AstraError.SyncHttp(status: 429) {
+            needsRescan = true
+            errorText = "Too many pairing attempts. Wait a few minutes before trying again."
+        } catch AstraError.PairingIncomplete {
+            incomplete = true
+        } catch {
+            if let failure = error as? AstraError, let message = SyncMessages.pairingCredentialFailure(failure, credential: credential) {
+                return message
+            }
+            matches = false
+            approvalFailed = true
+            errorText = "Astra couldn’t approve pairing. The new device may already have been added."
         }
+        return nil
     }
 }

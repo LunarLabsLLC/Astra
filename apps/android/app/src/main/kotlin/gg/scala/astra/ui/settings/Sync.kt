@@ -18,10 +18,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import gg.scala.astra.core.AppModel
-import gg.scala.astra.core.CodeText
 import gg.scala.astra.core.sync.SyncText
 import gg.scala.astra.ffi.AstraException
+import gg.scala.astra.ffi.Credential
 import gg.scala.astra.ffi.DeviceKeyException
 import gg.scala.astra.ffi.PairingScan
 import gg.scala.astra.ffi.RotationStatus
@@ -157,7 +159,8 @@ private fun SyncOnScreen(model: AppModel, back: () -> Unit, pair: () -> Unit) {
         AstraButton("Sync now", {
             scope.launch { runCatching { model.syncNow(server) } }
         }, busy = model.syncBusy, enabled = !model.syncStopped && !deleting)
-        AstraButton("Pair a new device", pair, kind = ButtonKind.SECONDARY, enabled = model.methods.deviceKey && !model.syncBusy && !deleting)
+        AstraButton("Pair a new device", pair, kind = ButtonKind.SECONDARY, enabled = model.canApprovePairing && !model.syncBusy && !deleting)
+        if (!model.canApprovePairing) Body(SyncText.PAIRING_UNAVAILABLE)
     }) {
         Heading(model.syncSummary)
         Body("${SyncText.host(server)} · ${SyncText.receipt(last)}")
@@ -395,33 +398,78 @@ private fun PairingScreen(model: AppModel, close: () -> Unit) {
             Body("Encrypted keys were sent for the new device.")
         }
         current != null && code != null -> {
+            var verifying by remember { mutableStateOf(false) }
+            var incomplete by remember { mutableStateOf(false) }
+            var useRecoveryKey by remember { mutableStateOf(!model.methods.password) }
+            var secret by remember { mutableStateOf("") }
+            val ready = !verifying || if (useRecoveryKey) secret.isNotBlank() else secret.isNotEmpty()
+            val action = when {
+                incomplete -> "Try again"
+                verifying -> "Approve pairing"
+                else -> "The codes match"
+            }
             Screen("Pair a new device", close, bottom = {
-                AstraButton("The codes match", {
+                AstraButton(action, {
                     busy = true
+                    incomplete = false
                     error = null
                     scope.launch {
-                        try {
-                            model.approvePairing(current, code)
-                            approved = true
-                        } catch (failure: AstraException.PairingExpired) {
-                            error = "This pairing code expired. Start pairing again on the new device."
-                        } catch (failure: AstraException.PairingUsed) {
-                            error = "This pairing code was already used. Start pairing again on the new device."
-                        } catch (failure: AstraException) {
-                            error = SyncText.failure(failure, model.syncStatus?.serverUrl ?: "")
-                        } catch (_: Exception) {
-                            error = null
+                        val entered = if (useRecoveryKey) secret.trim().toByteArray() else secret.toByteArray()
+                        secret = ""
+                        val credential = when {
+                            !verifying -> null
+                            useRecoveryKey -> Credential.RecoveryKey(entered)
+                            else -> Credential.Password(entered)
                         }
-                        busy = false
+                        try {
+                            model.approvePairing(current, code, credential)
+                            approved = true
+                        } catch (_: AstraException.CredentialTooWeak) {
+                            if (model.methods.password || model.methods.recoveryKey) verifying = true
+                            else error = SyncText.PAIRING_UNAVAILABLE
+                        } catch (failure: AstraException) {
+                            if (failure is AstraException.PairingIncomplete) {
+                                verifying = false
+                                incomplete = true
+                            }
+                            error = SyncText.pairingFailure(failure, model.syncStatus?.serverUrl ?: "", credential)
+                        } catch (failure: CancellationException) {
+                            throw failure
+                        } catch (_: DeviceKeyException.Cancelled) {
+                            error = null
+                        } catch (_: Exception) {
+                            error = "Astra couldn’t verify your identity on this phone."
+                        } finally {
+                            entered.fill(0)
+                            busy = false
+                        }
                     }
-                }, busy = busy)
-                AstraButton("They don't match", close, kind = ButtonKind.TEXT)
+                }, busy = busy, enabled = ready && !model.syncBusy && !model.syncStopped)
+                AstraButton(if (verifying || incomplete) "Cancel" else "They don't match", close, kind = ButtonKind.TEXT, enabled = !busy)
             }) {
-                Heading("Check this code on both devices", Type.title2)
+                Heading(if (verifying) "Confirm it’s you" else "Check this code on both devices", Type.title2)
                 Text("Verification code", style = Type.labelSmall, color = Palette.textSecondary)
-                Text(CodeText.grouped(code), style = Type.codeHero, color = Palette.text)
-                Body("Approve only if the new device shows the same code.")
-                error?.let { InlineError(it) }
+                Text(code, style = Type.codeHero, color = Palette.text, modifier = Modifier.clearAndSetSemantics {
+                    contentDescription = code.filter(Char::isDigit).toList().joinToString(", ")
+                })
+                if (verifying) {
+                    Body("Astra can’t verify hardware protection for this phone’s key.")
+                    if (useRecoveryKey) {
+                        TextInput("Recovery Key", secret, { secret = it }, mono = true, singleLine = false, error = error)
+                    } else {
+                        TextInput("Master password", secret, { secret = it }, secure = true, error = error)
+                    }
+                    if (model.methods.password && model.methods.recoveryKey) {
+                        AstraButton(if (useRecoveryKey) "Use master password" else "Use your Recovery Key instead", {
+                            secret = ""
+                            error = null
+                            useRecoveryKey = !useRecoveryKey
+                        }, kind = ButtonKind.TEXT, enabled = !busy)
+                    }
+                } else {
+                    Body("Approve only if the new device shows the same code.")
+                    error?.let { InlineError(it) }
+                }
             }
         }
         busy -> Screen("Pair a new device", close) {
