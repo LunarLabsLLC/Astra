@@ -2,7 +2,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ashpd::zbus::{self, MatchRule, MessageStream, message::Type};
+use ashpd::zbus::{self, MatchRule, MessageStream, OwnedFd, message::Type};
 use futures_util::StreamExt;
 
 type OnLock = Arc<dyn Fn() + Send + Sync>;
@@ -57,14 +57,7 @@ pub fn watch(on_lock: OnLock) {
         let on_sleep = on_sleep.clone();
         async move {
             let connection = zbus::Connection::system().await?;
-            follow(
-                &connection,
-                "org.freedesktop.login1.Manager",
-                "PrepareForSleep",
-                None,
-                on_sleep,
-            )
-            .await
+            lock_before_sleep(&connection, on_sleep).await
         }
     });
     keep("org.freedesktop.login1.Session", move || {
@@ -97,6 +90,46 @@ where
     });
 }
 
+async fn delay_sleep(connection: &zbus::Connection) -> Option<OwnedFd> {
+    let held = async {
+        connection
+            .call_method(
+                Some("org.freedesktop.login1"),
+                "/org/freedesktop/login1",
+                Some("org.freedesktop.login1.Manager"),
+                "Inhibit",
+                &("sleep", "Astra", "Lock the vault before sleep", "delay"),
+            )
+            .await?
+            .body()
+            .deserialize()
+    };
+    held.await
+        .inspect_err(|error: &zbus::Error| {
+            eprintln!("astra: sleep does not wait for the vault to lock ({error})")
+        })
+        .ok()
+}
+
+async fn lock_before_sleep(connection: &zbus::Connection, on_lock: OnLock) -> zbus::Result<()> {
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .interface("org.freedesktop.login1.Manager")
+        .member("PrepareForSleep")
+        .build()?;
+    let mut stream = MessageStream::for_match_rule(rule, connection, None).await?;
+    let mut delay = delay_sleep(connection).await;
+    while let Some(message) = stream.next().await {
+        if message?.body().deserialize::<bool>().unwrap_or(false) {
+            on_lock();
+            drop(delay.take());
+        } else {
+            delay = delay_sleep(connection).await;
+        }
+    }
+    Ok(())
+}
+
 async fn follow(
     connection: &zbus::Connection,
     interface: &'static str,
@@ -120,4 +153,93 @@ async fn follow(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{ErrorKind, Read};
+    use std::os::unix::net::UnixStream;
+    use std::sync::Mutex;
+
+    async fn serve_inhibitor(
+        calls: &mut MessageStream,
+        login: &zbus::Connection,
+    ) -> zbus::Result<UnixStream> {
+        let call = calls.next().await.expect("an Inhibit call")?;
+        assert_eq!(
+            call.header().member().map(|name| name.as_str()),
+            Some("Inhibit")
+        );
+        let (kept, given) = UnixStream::pair()?;
+        kept.set_nonblocking(true)?;
+        let given = std::os::fd::OwnedFd::from(given);
+        login.reply(&call.header(), &OwnedFd::from(given)).await?;
+        Ok(kept)
+    }
+
+    fn held(mut inhibitor: &UnixStream) -> bool {
+        match inhibitor.read(&mut [0]) {
+            Err(error) => error.kind() == ErrorKind::WouldBlock,
+            Ok(read) => read > 0,
+        }
+    }
+
+    #[test]
+    fn sleep_waits_for_the_lock_and_is_delayed_again_after_waking() {
+        tauri::async_runtime::block_on(async {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let guid = zbus::Guid::generate();
+            let (astra, login) = futures_util::future::join(
+                zbus::connection::Builder::unix_stream(ours).p2p().build(),
+                zbus::connection::Builder::unix_stream(theirs)
+                    .server(guid)
+                    .p2p()
+                    .build(),
+            )
+            .await;
+            let (astra, login) = (astra.unwrap(), login.unwrap());
+            let mut calls = MessageStream::from(&login);
+            let inhibitor = Arc::new(Mutex::new(None));
+            let (seen, mut locked) = tokio::sync::mpsc::unbounded_channel();
+            let during = inhibitor.clone();
+            let watching = tokio::spawn(async move {
+                lock_before_sleep(
+                    &astra,
+                    Arc::new(move || {
+                        let _ = seen.send(during.lock().unwrap().as_ref().is_some_and(held));
+                    }),
+                )
+                .await
+            });
+            let prepare = async |sleeping: bool| {
+                login
+                    .emit_signal(
+                        None::<&str>,
+                        "/org/freedesktop/login1",
+                        "org.freedesktop.login1.Manager",
+                        "PrepareForSleep",
+                        &sleeping,
+                    )
+                    .await
+                    .unwrap();
+            };
+            for _ in 0..2 {
+                *inhibitor.lock().unwrap() =
+                    Some(serve_inhibitor(&mut calls, &login).await.unwrap());
+                prepare(true).await;
+                let waited = tokio::time::timeout(Duration::from_secs(5), locked.recv()).await;
+                assert_eq!(waited.unwrap(), Some(true));
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while inhibitor.lock().unwrap().as_ref().is_some_and(held) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("the delay is released after the lock");
+                prepare(false).await;
+            }
+            watching.abort();
+        });
+    }
 }

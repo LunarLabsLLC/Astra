@@ -39,6 +39,9 @@ futures-util = "0.3.34"
 gtk = "0.18.2"
 oo7 = { version = "0.7.3", default-features = false, features = ["tokio", "native_crypto"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "6.9.0", default-features = false, features = ["p2p", "tokio"] }
+
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3.7.0", default-features = false }
 astra-session-lock = { version = "0.0.0", path = "../session-lock" }
