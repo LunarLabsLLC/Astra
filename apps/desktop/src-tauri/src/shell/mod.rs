@@ -19,6 +19,7 @@ use crate::platform::{SystemClipboard, SystemKeystore, screen_lock};
 
 pub const MAIN: &str = "main";
 pub const QUICK: &str = "quick";
+const LOCK_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub struct Shell {
@@ -73,10 +74,13 @@ pub fn setup(app: &AppHandle, quick_first: bool) -> tauri::Result<()> {
     let locker = app.clone();
     screen_lock::watch(Arc::new(move || {
         let app = locker.clone();
+        let (done, locked) = std::sync::mpsc::channel();
         let _ = locker.run_on_main_thread(move || {
             close_quick(&app);
             lock(&app);
+            let _ = done.send(());
         });
+        let _ = locked.recv_timeout(LOCK_WAIT);
     }));
     #[cfg(target_os = "linux")]
     if is_wayland() {
