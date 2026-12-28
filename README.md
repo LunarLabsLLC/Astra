@@ -6,6 +6,8 @@
 
 <p align="center">
   <a href="#status"><img src="https://img.shields.io/badge/status-early%20development-1f8fff?style=flat&amp;labelColor=0a1633" alt="Status: early development"></a>
+  <a href="https://github.com/LunarLabsLLC/Astra/releases/latest"><img src="https://img.shields.io/github/v/release/LunarLabsLLC/Astra?style=flat&amp;label=release&amp;labelColor=0a1633&amp;color=1f8fff" alt="Latest release"></a>
+  <a href="https://aur.archlinux.org/packages/astra-authenticator-git"><img src="https://img.shields.io/badge/AUR-astra--authenticator--git-1f8fff?style=flat&amp;labelColor=0a1633" alt="AUR package: astra-authenticator-git"></a>
   <a href="#apps"><img src="https://img.shields.io/badge/apps-iPhone%20%C2%B7%20Android%20%C2%B7%20Linux%20%C2%B7%20Windows-57534d?style=flat&amp;labelColor=0a1633" alt="Apps: iPhone, Android, Linux and Windows"></a>
   <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/core-Rust-57534d?style=flat&amp;labelColor=0a1633" alt="Core written in Rust"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-LOSL--1.0-57534d?style=flat&amp;labelColor=0a1633" alt="LOSL 1.0 license"></a>
@@ -37,9 +39,29 @@ Astra keeps the one-time codes you use to sign in inside an encrypted vault on y
 > [!IMPORTANT]
 > Astra is in early development. The 0.x releases are for trying it out, and no independent security audit has taken place. The apps cannot export or restore a backup yet, so do not rely on Astra as your only copy of an account.
 
-The Linux and Windows apps can be downloaded. The iPhone and Android apps are with internal testers.
+The Linux and Windows apps can be downloaded, and Arch Linux users can install Astra from the AUR. The iPhone and Android apps are with internal testers.
 
 ## Install
+
+### Arch Linux
+
+Astra is on the AUR as [`astra-authenticator-git`](https://aur.archlinux.org/packages/astra-authenticator-git):
+
+```sh
+yay -S astra-authenticator-git
+```
+
+Or without an AUR helper:
+
+```sh
+git clone https://aur.archlinux.org/astra-authenticator-git.git
+cd astra-authenticator-git
+makepkg -si
+```
+
+The package builds the latest code from `main`, so it can be newer than the latest release. To update, run `yay -S astra-authenticator-git` again, or `git pull` and `makepkg -si` in that folder, then quit Astra from its tray menu and open it again.
+
+### Windows and other Linux systems
 
 Get the file for your system from the [latest release](https://github.com/LunarLabsLLC/Astra/releases/latest). All builds are for 64-bit Intel and AMD computers.
 
@@ -49,11 +71,10 @@ Get the file for your system from the [latest release](https://github.com/LunarL
 | Any Linux | `Astra_*_amd64.AppImage` | `chmod +x Astra_*.AppImage`, then open it |
 | Debian, Ubuntu | `Astra_*_amd64.deb` | `sudo apt install ./Astra_*_amd64.deb` |
 | Fedora | `Astra-*.x86_64.rpm` | `sudo dnf install ./Astra-*.x86_64.rpm` |
-| Arch Linux | [AUR](https://aur.archlinux.org/packages/astra-authenticator-git) | `yay -S astra-authenticator-git` |
 
 The Windows installer is not code-signed yet, so Windows may show "Windows protected your PC". Check the download first with the steps in [SECURITY.md](SECURITY.md#verifying-releases), then choose **More info** and **Run anyway**.
 
-Astra does not update itself yet. Install the newer file over the old one, and your vault stays. The AUR package builds the latest code from `main`.
+Astra does not update itself yet. To update, install the newer file over the old one. Your vault stays.
 
 ## Why Astra
 
