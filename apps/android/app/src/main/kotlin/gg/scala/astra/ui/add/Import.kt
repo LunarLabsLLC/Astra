@@ -37,6 +37,7 @@ import gg.scala.astra.ui.components.TextInput
 import gg.scala.astra.ui.theme.Palette
 import gg.scala.astra.ui.theme.Space
 import gg.scala.astra.ui.theme.Type
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -44,9 +45,15 @@ import kotlinx.coroutines.withContext
 
 private const val MAX_FILE_BYTES = 64 * 1024 * 1024
 
-private fun readLimited(stream: InputStream): ByteArray? {
-    val bytes = stream.readNBytes(MAX_FILE_BYTES + 1)
-    return if (bytes.size > MAX_FILE_BYTES) null else bytes
+internal fun readLimited(stream: InputStream, limit: Int = MAX_FILE_BYTES): ByteArray? {
+    val bytes = ByteArrayOutputStream()
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    while (true) {
+        val count = stream.read(buffer)
+        if (count < 0) return bytes.toByteArray()
+        if (bytes.size() + count > limit) return null
+        bytes.write(buffer, 0, count)
+    }
 }
 
 fun importFailure(reason: ImportFailure): String = when (reason) {
