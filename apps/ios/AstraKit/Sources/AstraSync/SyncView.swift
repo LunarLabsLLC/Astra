@@ -265,7 +265,7 @@ package struct SyncView: View {
     }
 
     private var status: some View {
-        let canPair = !(model.syncOffline || model.syncStopped || model.syncBusy || !model.syncReady || !model.methods.deviceKey || !hasVerifiedVaults)
+        let canPair = !(model.syncOffline || model.syncStopped || model.syncBusy || !model.syncReady || !model.canApprovePairing || !hasVerifiedVaults)
         let revoked = model.devices.thisDeviceRevoked
         return Group {
             if !revoked {
@@ -457,7 +457,7 @@ package struct SyncView: View {
     private var pairingHelp: String {
         if model.syncStopped { return "Review the sync security alert before pairing a new device." }
         if model.syncOffline { return "Connect to the internet to pair a new device." }
-        if !model.methods.deviceKey { return "Set up this iPhone to unlock Astra before pairing." }
+        if !model.canApprovePairing { return SyncMessages.pairingUnavailable }
         if !hasVerifiedVaults { return "Sync your vaults before pairing a new device." }
         return "Scan the pairing QR code shown in Astra on a new device."
     }

@@ -1,6 +1,7 @@
 package gg.scala.astra.core.sync
 
 import gg.scala.astra.ffi.AstraException
+import gg.scala.astra.ffi.Credential
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -33,6 +34,21 @@ class HttpSyncTransportTest {
         assertEquals(
             "Enter only the server address, without a username, query or fragment.",
             SyncText.addressError("https://user@example.com"),
+        )
+    }
+
+    @Test
+    fun pairingDistinguishesAWrongPasswordOrKeyFromAnExpiredScan() {
+        val password = Credential.Password(byteArrayOf())
+        val key = Credential.RecoveryKey(byteArrayOf())
+        assertEquals("That password isn’t right.", SyncText.pairingFailure(AstraException.WrongCredential(), server, password))
+        for (error in listOf(AstraException.WrongCredential(), AstraException.RecoveryKeyMistyped(), AstraException.InvalidInput())) {
+            assertEquals("That Recovery Key isn’t right. Check each group against your copy.", SyncText.pairingFailure(error, server, key))
+        }
+        assertTrue(SyncText.pairingFailure(AstraException.PairingExpired(), server, key).contains("expired"))
+        assertEquals(
+            "The new device may already have been added. Try again to finish pairing.",
+            SyncText.pairingFailure(AstraException.PairingIncomplete(), server, password),
         )
     }
 

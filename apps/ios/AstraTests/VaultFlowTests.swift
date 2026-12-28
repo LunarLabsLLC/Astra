@@ -43,6 +43,23 @@ final class VaultFlowTests: XCTestCase {
         try store.unlock(credential: .password(password: replacement))
     }
 
+    @MainActor
+    func testPairingWithAKeychainKeyRequestsTheRecoveryKeyBeforeUsingTheScan() async throws {
+        let model = AppModel(directory: directory)
+        let key = KeychainWrappingKey(SymmetricKey(size: .bits256))
+        try model.store.create(protection: .device(key: .wrapping(key: key)))
+        model.refreshMethods()
+        model.enterVault()
+        XCTAssertTrue(model.canApprovePairing)
+        XCTAssertTrue(model.methods.recoveryKey)
+        XCTAssertFalse(model.methods.password)
+        do {
+            try await model.approvePairing(scan: PairingScan(noHandle: .init()), code: "428 152",
+                                           server: "https://sync.example/astra", credential: nil)
+            XCTFail("A Keychain key cannot approve pairing")
+        } catch AstraError.CredentialTooWeak {}
+    }
+
     func testAManualAccountMakesCodesAndSurvivesLockAndUnlock() throws {
         let key = KeychainWrappingKey(SymmetricKey(size: .bits256))
         let (store, _) = try newStore(key)

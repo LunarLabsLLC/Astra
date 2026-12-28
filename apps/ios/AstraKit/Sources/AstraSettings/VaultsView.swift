@@ -21,8 +21,12 @@ struct VaultsView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                Text("A vault you create is private whatever it is called.").textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
-                Button { creating = true } label: { Label("New vault", systemImage: "plus") }.astraButton(.secondary)
+                if model.syncStatus?.registered == true {
+                    InfoBox(title: Messages.vaultsWhileSynced)
+                } else {
+                    Text("A vault you create is private whatever it is called.").textStyle(.bodySmall).foregroundStyle(Palette.textSecondary)
+                    Button { creating = true } label: { Label("New vault", systemImage: "plus") }.astraButton(.secondary)
+                }
             }
             .padding(Space.s4)
         }
@@ -103,7 +107,11 @@ struct VaultDetailView: View {
                         }
                         Button { newFolder = FolderTarget(parent: nil) } label: { Label("New folder", systemImage: "folder.badge.plus") }.astraButton(.secondary)
                         if !vault.personal {
-                            Button("Delete vault") { deletingVault = true }.astraButton(.textDanger)
+                            if model.syncStatus?.registered == true {
+                                InfoBox(title: Messages.vaultsWhileSynced)
+                            } else {
+                                Button("Delete vault") { deletingVault = true }.astraButton(.textDanger)
+                            }
                         }
                     }
                     .padding(Space.s4)

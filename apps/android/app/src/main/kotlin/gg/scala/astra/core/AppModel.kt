@@ -645,9 +645,9 @@ class AppModel(
         } catch (error: DeviceKeyException) {
             return if (error is DeviceKeyException.Cancelled) null else "Astra couldn't confirm it's you. Nothing was changed."
         } catch (_: AstraException.WrongCredential) {
-            return if (password != null) "That password isn’t right." else "That Recovery Key isn’t right. Check each group against your copy."
+            return if (password != null) SyncText.WRONG_PASSWORD else SyncText.WRONG_RECOVERY_KEY
         } catch (_: AstraException.RecoveryKeyMistyped) {
-            return "That Recovery Key isn’t right. Check each group against your copy."
+            return SyncText.WRONG_RECOVERY_KEY
         } catch (_: AstraException.CredentialTooWeak) {
             return "This phone's key isn't hardware-backed. Use your master password or Recovery Key."
         } catch (_: AstraException) {
@@ -774,18 +774,18 @@ class AppModel(
             store.pairingScanCode(scan, transport)
         }
 
-    suspend fun approvePairing(scan: PairingScan, code: String) {
+    val canApprovePairing: Boolean
+        get() = methods.password || methods.recoveryKey || (methods.deviceKey && hardwareProtected)
+
+    suspend fun approvePairing(scan: PairingScan, code: String, credential: Credential?) {
         val server = syncedServer()
-        val method = keys.method ?: throw AstraException.NotAllowed()
-        promptOpen = true
-        try {
-            keys.authenticate("Approve pairing a new device", method)
-        } finally {
-            promptOpen = false
+        val approval = credential ?: run {
+            if (!methods.deviceKey || !hardwareProtected) throw AstraException.CredentialTooWeak()
+            val key = promptDeviceKey("Approve pairing a new device") ?: throw AstraException.CredentialTooWeak()
+            Credential.Device(key)
         }
-        val key = keys.load() ?: throw AstraException.NotAllowed()
         performSync(server, reportStatus = false) { store, transport ->
-            store.pairingConfirm(scan, code, Credential.Device(key), transport)
+            store.pairingConfirm(scan, code, approval, transport)
         }
     }
 

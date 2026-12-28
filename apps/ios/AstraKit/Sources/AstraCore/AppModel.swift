@@ -749,6 +749,10 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    package var canApprovePairing: Bool {
+        methods.password || methods.recoveryKey || (methods.deviceKey && hardwareProtected)
+    }
+
     package func scanPairing(_ qr: Data, server: String) async throws -> PairingScan {
         try await performSync(server: server, reportStatus: false) { store, transport in
             try store.pairingScan(qr: qr, transport: transport)
@@ -761,10 +765,17 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    package func approvePairing(scan: PairingScan, code: String, server: String) async throws {
-        guard phase == .open, !syncBusy, !syncStopped, !syncOffline, methods.deviceKey else {
+    package func approvePairing(scan: PairingScan, code: String, server: String, credential: Credential?) async throws {
+        guard phase == .open, !syncBusy, !syncStopped, !syncOffline else {
             throw AstraError.NotAllowed
         }
+        func confirm(_ credential: Credential) async throws {
+            try await performSync(server: server, reportStatus: false) { store, transport in
+                try store.pairingConfirm(scan: scan, confirmedCode: code, credential: credential, transport: transport)
+            }
+        }
+        if let credential { return try await confirm(credential) }
+        guard methods.deviceKey, hardwareProtected else { throw AstraError.CredentialTooWeak }
         let session = sessionGeneration
         systemPromptOpen = true
         defer {
@@ -774,10 +785,7 @@ public final class AppModel: ObservableObject {
         let context = try await keys.authenticate(reason: "Approve pairing a new device")
         defer { context.invalidate() }
         guard phase == .open, session == sessionGeneration else { throw AstraError.Locked }
-        let key = try keys.load(context: context)
-        try await performSync(server: server, reportStatus: false) { store, transport in
-            try store.pairingConfirm(scan: scan, confirmedCode: code, credential: .device(key: key), transport: transport)
-        }
+        try await confirm(.device(key: keys.load(context: context)))
     }
 
     package func replaceLeakedPassword(_ password: Data, recoveryKey: Data) async -> String? {

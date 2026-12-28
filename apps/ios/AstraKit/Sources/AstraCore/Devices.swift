@@ -243,7 +243,7 @@ package final class DevicesModel: ObservableObject {
             switch error as? AstraError {
             case .WrongCredential?, .RecoveryKeyMistyped?, .InvalidInput?:
                 guard recoveryKey != nil else { break }
-                reentryRecoveryError = "That Recovery Key isn’t right. Check each group against your copy."
+                reentryRecoveryError = SyncMessages.wrongRecoveryKey
                 reentryRecoveryKey = nil
                 return reentryRecoveryError
             default:
@@ -335,8 +335,8 @@ package final class DevicesModel: ObservableObject {
         case .CredentialTooWeak?:
             return .useFallback
         case .WrongCredential?, .RecoveryKeyMistyped?, .InvalidInput?:
-            if case .password = credential { return .wrongCredential("That password isn’t right.") }
-            return .wrongCredential("That Recovery Key isn’t right. Check each group against your copy.")
+            if case .password = credential { return .wrongCredential(SyncMessages.wrongPassword) }
+            return .wrongCredential(SyncMessages.wrongRecoveryKey)
         case let astra? where Self.transient(astra):
             switch await stillActive(device) {
             case true?:
