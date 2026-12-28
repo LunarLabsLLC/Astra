@@ -408,7 +408,7 @@ fn paired_device(
     cloud.entries.extend(appended);
     cloud.registry = advanced.registry_head();
     let receipt = cloud.sign(append.request(), Vec::new());
-    let mailbox = append
+    let mailbox = Box::new(append)
         .accept(
             &mut first.client,
             &mut first.store,
@@ -420,6 +420,7 @@ fn paired_device(
             now,
             cloud.stamp(),
         )
+        .map_err(|(_, error)| error)
         .unwrap();
     let create = MailboxCreateRequest::from_cbor(mailbox.request(now).unwrap().body()).unwrap();
     mailbox

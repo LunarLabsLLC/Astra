@@ -832,6 +832,24 @@ impl AstraStore {
 
 type KeepAppend<'a> = &'a dyn Fn(Box<astra_sync::PairingAppend>) -> Result<(), AstraError>;
 
+fn settle_append(
+    result: Result<
+        astra_sync::PairingMailbox,
+        (Box<astra_sync::PairingAppend>, astra_sync::SyncError),
+    >,
+    keep: KeepAppend<'_>,
+) -> Result<Box<astra_sync::PairingMailbox>, AstraError> {
+    match result {
+        Ok(mailbox) => Ok(Box::new(mailbox)),
+        Err((append, error)) => {
+            if error != astra_sync::SyncError::Expired {
+                keep(append)?;
+            }
+            Err(error.into())
+        }
+    }
+}
+
 impl AstraStore {
     fn send_append(
         &self,
@@ -849,13 +867,17 @@ impl AstraStore {
                 return Err(AstraError::PairingIncomplete);
             }
         };
-        Ok(Box::new(append.accept(
-            client,
-            store,
-            response.body_for(&[200, 201])?,
-            now_ms()?,
-            stamp()?,
-        )?))
+        let body = match response.body_for(&[200, 201]) {
+            Ok(body) => body,
+            Err(error) => {
+                keep(append)?;
+                return Err(error);
+            }
+        };
+        settle_append(
+            append.accept(client, store, body, now_ms()?, stamp()?),
+            keep,
+        )
     }
 
     fn resume_append(
@@ -867,6 +889,20 @@ impl AstraStore {
         keep: KeepAppend<'_>,
         transport: &dyn SyncTransport,
     ) -> Result<Box<astra_sync::PairingMailbox>, AstraError> {
+        let (seq, hash) = append.head();
+        if let Some(found) = client.state().registry_entry_hash(seq) {
+            if found != hash {
+                return Err(AstraError::PairingIncomplete);
+            }
+            return settle_append(
+                append.deliver_landed(client, store, now_ms()?, stamp()?),
+                keep,
+            );
+        }
+        if let Err(error) = append.rebase(client) {
+            keep(append)?;
+            return Err(error.into());
+        }
         let device = store.device_id();
         let heads = (|| {
             let request = client.rotation_heads(&store.sync_signer()?, device, stamp()?)?;
@@ -885,13 +921,10 @@ impl AstraStore {
             }
         };
         if receipt.registry == append.head() {
-            return Ok(Box::new(append.accept_landed(
-                client,
-                store,
-                receipt,
-                now_ms()?,
-                stamp()?,
-            )?));
+            return settle_append(
+                append.accept_landed(client, store, receipt, now_ms()?, stamp()?),
+                keep,
+            );
         }
         if receipt.registry != client.state().registry_head() {
             keep(append)?;

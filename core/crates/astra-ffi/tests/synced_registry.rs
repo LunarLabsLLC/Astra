@@ -102,6 +102,16 @@ impl DeviceWrappingKey for ShadowKey {
     }
 }
 
+#[derive(Default)]
+struct Pairing {
+    challenge: Option<Vec<u8>>,
+    reveal: Option<Vec<u8>>,
+    delivered: Vec<[u8; 16]>,
+    lose_answer: bool,
+    drop_append: bool,
+    answer_lost: bool,
+}
+
 fn device_key(key: &Arc<SoftwareKey>) -> DeviceKey {
     DeviceKey::Wrapping { key: key.clone() }
 }
@@ -111,6 +121,8 @@ struct Cloud {
     path: PathBuf,
     device: Option<Arc<SoftwareKey>>,
     registry: Option<(u64, Hash)>,
+    entries: Vec<Vec<u8>>,
+    pairing: Pairing,
     vaults: BTreeMap<VaultId, (u64, Hash, u64)>,
     counters: BTreeMap<(DeviceId, VaultId), u64>,
     commits: BTreeMap<VaultId, Vec<Vec<u8>>>,
@@ -179,6 +191,20 @@ impl Cloud {
                 .unwrap(),
             };
         }
+        if path.starts_with("/v1/mailboxes/") {
+            let blob = self.pairing.challenge.clone().unwrap();
+            return SyncResponse {
+                status: 200,
+                body: astra_sync::MailboxReadResponse { blob }.to_cbor().unwrap(),
+            };
+        }
+        if path.starts_with("/v1/pairing/reveals/") && post {
+            self.pairing.reveal = Some(request.body.clone());
+            return SyncResponse {
+                status: 204,
+                body: Vec::new(),
+            };
+        }
         let local = self.shadow().sync_state().unwrap();
         if path == "/v1/accounts" {
             let entries = AccountCreateRequest::from_cbor(&request.body)
@@ -188,6 +214,7 @@ impl Cloud {
                 entries.len() as u64 - 1,
                 astra_crypto::sha256(entry_body(entries.last().unwrap())),
             ));
+            self.entries = entries;
             let receipt = self.receipt(local.account(), local.device(), [0; 16]);
             return SyncResponse {
                 status: 201,
@@ -268,6 +295,83 @@ impl Cloud {
                     .unwrap(),
                 }
             }
+            (false, reveal) if reveal.starts_with("/v1/pairing/reveals/") => SyncResponse {
+                status: 200,
+                body: self.pairing.reveal.clone().unwrap(),
+            },
+            (false, read) if read.starts_with("/v1/registry?after=") => {
+                let after: usize = read["/v1/registry?after=".len()..].parse().unwrap();
+                SyncResponse {
+                    status: 200,
+                    body: astra_sync::RegistryResponse {
+                        entries: self.entries[after + 1..].to_vec(),
+                        receipt: None,
+                    }
+                    .to_cbor()
+                    .unwrap(),
+                }
+            }
+            (true, "/v1/registry") => {
+                let entries = astra_sync::RegistryAppendRequest::from_cbor(&request.body)
+                    .unwrap()
+                    .entries;
+                let body: ciborium::Value = ciborium::from_reader(entry_body(&entries[0])).unwrap();
+                let prev = body
+                    .as_map()
+                    .unwrap()
+                    .iter()
+                    .find(|(key, _)| key.as_text() == Some("prev"))
+                    .and_then(|(_, value)| value.as_bytes())
+                    .unwrap()
+                    .clone();
+                if prev != self.registry.unwrap().1 {
+                    return SyncResponse {
+                        status: 409,
+                        body: astra_sync::SyncErrorBody {
+                            error: astra_sync::SyncErrorCode::HeadMoved,
+                            head: None,
+                            retry_after: None,
+                        }
+                        .to_cbor()
+                        .unwrap(),
+                    };
+                }
+                for entry in entries {
+                    let (seq, _) = self.registry.unwrap();
+                    self.registry = Some((seq + 1, astra_crypto::sha256(entry_body(&entry))));
+                    self.entries.push(entry);
+                }
+                self.pairing.answer_lost = std::mem::take(&mut self.pairing.lose_answer);
+                let receipt = self.receipt(account, device, jti);
+                SyncResponse {
+                    status: 201,
+                    body: astra_sync::RegistryAppendResponse { receipt }
+                        .to_cbor()
+                        .unwrap(),
+                }
+            }
+            (true, "/v1/mailboxes") => {
+                let mailbox = astra_sync::MailboxCreateRequest::from_cbor(&request.body).unwrap();
+                let id = match mailbox.kind {
+                    astra_sync::MailboxKind::PairingChallenge { id, .. } => {
+                        self.pairing.challenge = Some(mailbox.blob);
+                        id
+                    }
+                    astra_sync::MailboxKind::Pairing { id, .. } => {
+                        self.pairing.delivered.push(id);
+                        id
+                    }
+                    _ => panic!("unexpected mailbox"),
+                };
+                SyncResponse {
+                    status: 201,
+                    body: astra_sync::MailboxCreateResponse {
+                        id,
+                        expires_at: Some(now_ms() + 300_000),
+                    }
+                    .to_cbor(),
+                }
+            }
             other => panic!("unhandled route {other:?}"),
         }
     }
@@ -286,22 +390,43 @@ struct Transport(Arc<Mutex<Cloud>>);
 
 impl SyncTransport for Transport {
     fn send(&self, request: SyncRequest) -> Result<SyncResponse, SyncTransportError> {
-        Ok(self.0.lock().unwrap().handle(&request))
+        let mut cloud = self.0.lock().unwrap();
+        if request.url.ends_with("/v1/registry") && std::mem::take(&mut cloud.pairing.drop_append) {
+            return Err(SyncTransportError::Failed);
+        }
+        let response = cloud.handle(&request);
+        if std::mem::take(&mut cloud.pairing.answer_lost) {
+            return Err(SyncTransportError::Failed);
+        }
+        Ok(response)
     }
 }
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
 fn cloud(path: PathBuf, device: Option<Arc<SoftwareKey>>) -> Arc<dyn SyncTransport> {
-    Arc::new(Transport(Arc::new(Mutex::new(Cloud {
+    Arc::new(Transport(cloud_state(path, device)))
+}
+
+fn cloud_state(path: PathBuf, device: Option<Arc<SoftwareKey>>) -> Arc<Mutex<Cloud>> {
+    Arc::new(Mutex::new(Cloud {
         key: SigningKey::from_seed(SymmetricKey::from_bytes([0x72; 32])),
         path,
         device,
         registry: None,
+        entries: Vec::new(),
+        pairing: Pairing::default(),
         vaults: BTreeMap::new(),
         counters: BTreeMap::new(),
         commits: BTreeMap::new(),
         records: BTreeMap::new(),
         time: 0,
-    }))))
+    }))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -314,6 +439,7 @@ struct Rig {
     _directory: TempDir,
     store: Arc<AstraStore>,
     transport: Arc<dyn SyncTransport>,
+    cloud: Arc<Mutex<Cloud>>,
     recovery: Arc<RecoveryKeyDisplay>,
     key: Arc<SoftwareKey>,
     protection: Protection,
@@ -355,13 +481,14 @@ impl Rig {
                 )
                 .unwrap();
         }
-        let transport = cloud(
+        let cloud = cloud_state(
             path,
             match protection {
                 Protection::Password => None,
                 Protection::Device => Some(key.clone()),
             },
         );
+        let transport: Arc<dyn SyncTransport> = Arc::new(Transport(cloud.clone()));
         if synced {
             store
                 .turn_on_sync(SERVER.to_owned(), None, transport.clone())
@@ -371,6 +498,7 @@ impl Rig {
             _directory: directory,
             store,
             transport,
+            cloud,
             recovery,
             key,
             protection,
@@ -712,4 +840,142 @@ fn a_synced_store_still_creates_a_backup_and_imports_entries() {
         .unwrap();
     assert!(matches!(added, AddResult::Added { .. }));
     rig.assert_sync_still_works();
+}
+
+impl Rig {
+    fn scan(&self, qr: SecretBytes) -> Arc<astra_ffi::PairingScan> {
+        self.store.pairing_scan(qr, self.transport.clone()).unwrap()
+    }
+
+    fn pair(&self) -> (Arc<astra_ffi::PairingScan>, String) {
+        let offer = astra_ffi::pairing_offer(SERVER.to_owned(), self.transport.clone()).unwrap();
+        let scan = self.scan(offer.qr().unwrap());
+        let code = offer.pairing_code(self.transport.clone()).unwrap().unwrap();
+        self.check_code(&scan, &code);
+        (scan, code)
+    }
+
+    fn check_code(&self, scan: &Arc<astra_ffi::PairingScan>, code: &str) {
+        assert_eq!(
+            self.store
+                .pairing_scan_code(scan.clone(), self.transport.clone())
+                .unwrap()
+                .as_deref(),
+            Some(code)
+        );
+    }
+
+    fn confirm(&self, scan: &Arc<astra_ffi::PairingScan>, code: &str) -> Result<(), AstraError> {
+        self.store.pairing_confirm(
+            scan.clone(),
+            code.to_owned(),
+            self.credential(),
+            self.transport.clone(),
+        )
+    }
+
+    fn registry_seq(&self) -> u64 {
+        self.cloud.lock().unwrap().registry.unwrap().0
+    }
+
+    fn delivered(&self) -> usize {
+        self.cloud.lock().unwrap().pairing.delivered.len()
+    }
+}
+
+#[test]
+fn a_landed_pairing_append_finishes_after_a_sync_pulled_it() {
+    let rig = Rig::synced(Protection::Password);
+    let base = rig.registry_seq();
+    let (scan, code) = rig.pair();
+    rig.cloud.lock().unwrap().pairing.lose_answer = true;
+    assert_eq!(
+        rig.confirm(&scan, &code),
+        Err(AstraError::PairingIncomplete)
+    );
+    assert_eq!(rig.registry_seq(), base + 1);
+    assert_eq!(rig.delivered(), 0);
+    rig.sync().unwrap();
+    assert_eq!(rig.confirm(&scan, &code), Ok(()));
+    assert_eq!(rig.registry_seq(), base + 1);
+    assert_eq!(rig.delivered(), 1);
+    rig.assert_sync_still_works();
+}
+
+#[test]
+fn an_unsent_pairing_append_is_rebased_after_a_local_change_and_a_sync() {
+    let rig = Rig::synced(Protection::Password);
+    let base = rig.registry_seq();
+    let (scan, code) = rig.pair();
+    rig.cloud.lock().unwrap().pairing.drop_append = true;
+    assert_eq!(
+        rig.confirm(&scan, &code),
+        Err(AstraError::PairingIncomplete)
+    );
+    assert_eq!(rig.registry_seq(), base);
+    rig.store
+        .add_from_uri(rig.personal.clone(), TOTP.to_vec().into(), false)
+        .unwrap();
+    rig.sync().unwrap();
+    assert_eq!(rig.confirm(&scan, &code), Ok(()));
+    assert_eq!(rig.registry_seq(), base + 1);
+    assert_eq!(rig.delivered(), 1);
+    rig.assert_sync_still_works();
+}
+
+#[test]
+fn a_landed_pairing_append_finishes_after_the_head_moved_past_it() {
+    let rig = Rig::synced(Protection::Password);
+    let base = rig.registry_seq();
+    let (scan, code) = rig.pair();
+    rig.cloud.lock().unwrap().pairing.lose_answer = true;
+    assert_eq!(
+        rig.confirm(&scan, &code),
+        Err(AstraError::PairingIncomplete)
+    );
+    rig.sync().unwrap();
+    let (other, other_code) = rig.pair();
+    assert_eq!(rig.confirm(&other, &other_code), Ok(()));
+    assert_eq!(rig.registry_seq(), base + 2);
+    assert_eq!(rig.delivered(), 1);
+    assert_eq!(rig.confirm(&scan, &code), Ok(()));
+    assert_eq!(rig.registry_seq(), base + 2);
+    assert_eq!(rig.delivered(), 2);
+}
+
+#[test]
+fn an_expired_offer_never_gets_the_mailbox_after_a_lost_append_answer() {
+    let rig = Rig::synced(Protection::Password);
+    let info = ServerInfo {
+        versions: vec![1],
+        signup_mode: SignupMode::Open,
+        connect_url: None,
+        receipt_key: rig.cloud.lock().unwrap().key.verifying_key(),
+        limits: ServerLimits::default(),
+        pairing_commit_reveal: true,
+        account_delete: true,
+    };
+    let created = now_ms() - astra_sync::PAIRING_TTL_MS + 45_000;
+    let mut offer = astra_sync::PairingOffer::new(SERVER.to_owned(), created, &info).unwrap();
+    let scan = rig.scan(offer.qr().to_cbor().unwrap().to_vec().into());
+    let blob = rig.cloud.lock().unwrap().pairing.challenge.clone().unwrap();
+    let challenge = astra_sync::MailboxReadResponse { blob }.to_cbor().unwrap();
+    let (_, body, code) = offer.reveal(&challenge, now_ms()).unwrap();
+    rig.cloud.lock().unwrap().pairing.reveal = Some(body);
+    let formatted = code.formatted();
+    offer.accept_reveal(204, code).unwrap();
+    let code = formatted;
+    rig.check_code(&scan, &code);
+    rig.cloud.lock().unwrap().pairing.lose_answer = true;
+    assert_eq!(
+        rig.confirm(&scan, &code),
+        Err(AstraError::PairingIncomplete)
+    );
+    rig.sync().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(
+        (created + astra_sync::PAIRING_TTL_MS + 500).saturating_sub(now_ms()),
+    ));
+    assert_eq!(rig.confirm(&scan, &code), Err(AstraError::PairingExpired));
+    assert_eq!(rig.confirm(&scan, &code), Err(AstraError::PairingUsed));
+    assert_eq!(rig.delivered(), 0);
 }

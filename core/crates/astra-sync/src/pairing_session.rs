@@ -443,46 +443,121 @@ impl PairingAppend {
         Ok(())
     }
 
+    pub fn rebase(&mut self, client: &Client) -> Result<(), SyncError> {
+        let entry = self
+            .candidate
+            .registry_entries()
+            .last()
+            .ok_or(SyncError::InvalidField)?
+            .clone();
+        let mut candidate = client.state().clone();
+        if candidate
+            .registry_receipt()
+            .is_none_or(|receipt| receipt.registry != candidate.registry_head())
+        {
+            return Err(SyncError::StaleResponse);
+        }
+        candidate.receive_registry(&[entry])?;
+        exact_head(self.head(), candidate.registry_head())?;
+        self.candidate = candidate;
+        Ok(())
+    }
+
     pub fn accept(
-        self,
+        self: Box<Self>,
         client: &mut Client,
         store: &mut VaultStore,
         response: &[u8],
         now_ms: u64,
         mailbox_stamp: RequestStamp,
-    ) -> Result<PairingMailbox, SyncError> {
-        check_server(client, &self.qr)?;
-        let receipt = RegistryAppendResponse::from_cbor(response)?.parsed_receipt()?;
-        client.verify_receipt(&self.request, &receipt)?;
-        self.accept_landed(client, store, receipt, now_ms, mailbox_stamp)
+    ) -> Result<PairingMailbox, (Box<Self>, SyncError)> {
+        let receipt = (|| {
+            check_server(client, &self.qr)?;
+            let receipt = RegistryAppendResponse::from_cbor(response)?.parsed_receipt()?;
+            client.verify_receipt(&self.request, &receipt)?;
+            Ok(receipt)
+        })();
+        match receipt {
+            Ok(receipt) => self.accept_landed(client, store, receipt, now_ms, mailbox_stamp),
+            Err(error) => Err((self, error)),
+        }
     }
 
     pub fn accept_landed(
-        self,
+        self: Box<Self>,
         client: &mut Client,
         store: &mut VaultStore,
         receipt: ServerReceipt,
         now_ms: u64,
         mailbox_stamp: RequestStamp,
-    ) -> Result<PairingMailbox, SyncError> {
-        check_server(client, &self.qr)?;
-        exact_head(self.candidate.registry_head(), receipt.registry)?;
-        let request = client.request(
-            Some(&store.sync_signer()?),
-            Operation::PairingMailbox,
-            "/mailboxes",
-            mailbox_stamp,
-            self.mailbox,
-        )?;
-        let mut candidate = self.candidate;
-        store.persist_sync(&mut candidate, &receipt.to_cbor(), SyncScope::Pairing)?;
-        client.state = candidate;
-        check_expiry(&self.qr, now_ms)?;
-        Ok(PairingMailbox {
-            qr: self.qr,
-            request,
-            receipt,
-        })
+    ) -> Result<PairingMailbox, (Box<Self>, SyncError)> {
+        let request = (|| {
+            check_server(client, &self.qr)?;
+            exact_head(self.candidate.registry_head(), receipt.registry)?;
+            let request = client.request(
+                Some(&store.sync_signer()?),
+                Operation::PairingMailbox,
+                "/mailboxes",
+                mailbox_stamp,
+                self.mailbox.clone(),
+            )?;
+            let mut candidate = self.candidate.clone();
+            store.persist_sync(&mut candidate, &receipt.to_cbor(), SyncScope::Pairing)?;
+            client.state = candidate;
+            check_expiry(&self.qr, now_ms)?;
+            Ok(request)
+        })();
+        match request {
+            Ok(request) => Ok(PairingMailbox {
+                qr: self.qr,
+                request,
+                receipt,
+            }),
+            Err(error) => Err((self, error)),
+        }
+    }
+
+    pub fn deliver_landed(
+        self: Box<Self>,
+        client: &Client,
+        store: &VaultStore,
+        now_ms: u64,
+        mailbox_stamp: RequestStamp,
+    ) -> Result<PairingMailbox, (Box<Self>, SyncError)> {
+        let prepared = (|| {
+            check_expiry(&self.qr, now_ms)?;
+            check_server(client, &self.qr)?;
+            let state = client.state();
+            let (seq, hash) = self.head();
+            let receipt = state
+                .registry_receipt()
+                .filter(|receipt| receipt.registry.0 >= seq)
+                .ok_or(SyncError::StaleResponse)?
+                .clone();
+            if state.registry_entry_hash(seq) != Some(hash)
+                || state.device_key(DeviceId(*self.qr.pairing_id())) != Some(self.qr.dsk_pub())
+                || state.epoch() != self.candidate.epoch()
+                || !state.vault_ids().eq(self.candidate.vault_ids())
+            {
+                return Err(SyncError::HeadAdvanced);
+            }
+            let request = client.request(
+                Some(&store.sync_signer()?),
+                Operation::PairingMailbox,
+                "/mailboxes",
+                mailbox_stamp,
+                self.mailbox.clone(),
+            )?;
+            Ok((request, receipt))
+        })();
+        match prepared {
+            Ok((request, receipt)) => Ok(PairingMailbox {
+                qr: self.qr,
+                request,
+                receipt,
+            }),
+            Err(error) => Err((self, error)),
+        }
     }
 }
 

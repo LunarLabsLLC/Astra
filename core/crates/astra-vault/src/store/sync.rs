@@ -495,6 +495,10 @@ impl SyncState {
         self.registry.head()
     }
 
+    pub fn device_key(&self, device: DeviceId) -> Option<VerifyingKey> {
+        self.registry.active(device)
+    }
+
     pub fn registry_tail(&self) -> RegistryTail {
         RegistryTail(self.registry.clone())
     }
